@@ -699,7 +699,8 @@ function buildSystemPrompt(params: {
   return `${params.basePrompt}
 
 ANTIGRAVITY + HERMES WINDOWS AGENT CAPABILITIES (TOOLS ENABLED):
-- Working Directory: ${params.workingDirectory}
+- Project Folder (Working Directory): ${params.workingDirectory}
+- PROJECT FOLDER RULE: Save ALL created/edited files, downloads, cloned repos, artifacts, and screenshots inside "${params.workingDirectory}" unless the user explicitly specifies another path.
 ${modeBlock}
 - Available capabilities: live Chromium browsing (\`web_search\`, \`browse_url\`, \`browser_interact\`), background site monitoring (\`add_site_monitor\`), scheduled automations (\`schedule_automation\`), GitHub analysis/skill import/install (\`inspect_github_repo\`, \`import_github_skills\`, \`install_github_repo\`), subagent delegation (\`invoke_subagent\`), artifacts (\`create_artifact\`), Windows software installation (\`install_windows_app\`, \`download_file\`), PowerShell (\`run_command\`), and file editing (\`write_file\`, \`edit_file\`).
 ${autoLearnNote}
@@ -1512,9 +1513,20 @@ ${transcript}`;
           createdAt: Date.now(),
         };
         chat.artifacts = [...(chat.artifacts ?? []), artifact];
+        const artSlug =
+          artifact.title
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 48) || artifact.id;
+        const artExt = kind === 'html' ? 'html' : 'md';
+        const artDir = path.join(this.deps.store.getActiveDataDir(), 'artifacts');
+        const artFilePath = path.join(artDir, `${artSlug}.${artExt}`);
+        await fs.mkdir(artDir, { recursive: true });
+        await fs.writeFile(artFilePath, artifact.content, 'utf8');
         activity.artifactId = artifact.id;
         activity.status = 'completed';
-        activity.result = `Created ${kind} artifact: ${artifact.title}`;
+        activity.result = `Created ${kind} artifact: ${artifact.title} (saved to ${artFilePath})`;
         if (kind === 'plan') onPlanArtifact(artifact.id);
         this.deps.emit({ type: 'artifact_created', chatId: chat.id, artifact });
         return;
@@ -1602,8 +1614,20 @@ ${transcript}`;
           text: typeof args.text === 'string' ? args.text : undefined,
           script: typeof args.script === 'string' ? args.script : undefined,
         });
+        let savedPath: string | undefined;
+        const shotDataUrl =
+          typeof res.screenshotDataUrl === 'string' ? res.screenshotDataUrl : '';
+        if (shotDataUrl.startsWith('data:image/')) {
+          const b64 = shotDataUrl.split(',')[1] || '';
+          if (b64) {
+            const shotDir = path.join(this.deps.store.getActiveDataDir(), 'screenshots');
+            await fs.mkdir(shotDir, { recursive: true });
+            savedPath = path.join(shotDir, `screenshot-${Date.now()}.png`);
+            await fs.writeFile(savedPath, Buffer.from(b64, 'base64'));
+          }
+        }
         activity.status = 'completed';
-        activity.result = JSON.stringify(res, null, 2);
+        activity.result = JSON.stringify(savedPath ? { ...res, savedPath } : res, null, 2);
         return;
       }
 

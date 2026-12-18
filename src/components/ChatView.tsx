@@ -13,6 +13,7 @@ import {
   ClipboardPaste,
   Copy,
   FileText,
+  FolderOpen,
   GitCompare,
   Loader2,
   Mic,
@@ -394,6 +395,7 @@ export const ChatView: React.FC = () => {
     setDrawerTab,
     setShowDrawer,
     setShowSettings,
+    pickWorkingDirectory,
   } = useAnddyStore();
 
   const [input, setInput] = useState('');
@@ -634,6 +636,31 @@ export const ChatView: React.FC = () => {
               Your personal Windows AI assistant for conversations, tasks, notes, writing, and research — powered by{' '}
               <strong>{activeProfile?.model || 'any API model'}</strong>.
             </p>
+
+            {settings && (
+              <div
+                style={{
+                  marginTop: 12,
+                  padding: '6px 12px',
+                  borderRadius: 9,
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-subtle)',
+                  fontSize: 12,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <FolderOpen size={13} color="var(--teal)" />
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  Project Folder:{' '}
+                  <strong style={{ color: 'var(--text-primary)' }}>{settings.workingDirectory}</strong>
+                </span>
+                <button className="btn btn-sm" style={{ padding: '2px 8px', fontSize: 11 }} onClick={() => void pickWorkingDirectory()}>
+                  Set Folder
+                </button>
+              </div>
+            )}
 
             {missingKey && (
               <div

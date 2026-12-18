@@ -130,6 +130,7 @@ const DEFAULT_SETTINGS: AnddySettings = {
 
 export class AnddyStore {
   private userDataDir: string;
+  private globalBaseDir: string;
   private baseDir: string;
   private settingsPath: string;
   private chatsDir: string;
@@ -143,11 +144,13 @@ export class AnddyStore {
   private automationsPath: string;
   private safeStorage?: SafeStorageLike;
   private migrated = false;
+  private activeWorkingDir = os.homedir();
 
   constructor(userDataDir: string, safeStorage?: SafeStorageLike) {
     this.userDataDir = userDataDir;
-    this.baseDir = path.join(userDataDir, 'andy');
-    this.settingsPath = path.join(this.baseDir, 'settings.json');
+    this.globalBaseDir = path.join(userDataDir, 'andy');
+    this.baseDir = this.globalBaseDir;
+    this.settingsPath = path.join(this.globalBaseDir, 'settings.json');
     this.chatsDir = path.join(this.baseDir, 'chats');
     this.tasksPath = path.join(this.baseDir, 'tasks.json');
     this.notesPath = path.join(this.baseDir, 'notes.json');
@@ -158,6 +161,50 @@ export class AnddyStore {
     this.monitorsPath = path.join(this.baseDir, 'monitors.json');
     this.automationsPath = path.join(this.baseDir, 'automations.json');
     this.safeStorage = safeStorage;
+  }
+
+  private setActiveDataDir(workingDir?: string) {
+    const resolvedWork = workingDir?.trim() ? path.resolve(workingDir.trim()) : path.resolve(os.homedir());
+    this.activeWorkingDir = resolvedWork;
+    const isCustomProject = resolvedWork.toLowerCase() !== path.resolve(os.homedir()).toLowerCase();
+    this.baseDir = isCustomProject ? path.join(resolvedWork, '.andy') : this.globalBaseDir;
+    this.chatsDir = path.join(this.baseDir, 'chats');
+    this.tasksPath = path.join(this.baseDir, 'tasks.json');
+    this.notesPath = path.join(this.baseDir, 'notes.json');
+    this.skillsPath = path.join(this.baseDir, 'skills.json');
+    this.skillsDir = path.join(this.baseDir, 'skills');
+    this.memoriesPath = path.join(this.baseDir, 'brain-memories.json');
+    this.memoryMdPath = path.join(this.baseDir, 'MEMORY.md');
+    this.monitorsPath = path.join(this.baseDir, 'monitors.json');
+    this.automationsPath = path.join(this.baseDir, 'automations.json');
+  }
+
+  getActiveDataDir(): string {
+    return this.baseDir;
+  }
+
+  getWorkingDirectory(): string {
+    return this.activeWorkingDir;
+  }
+
+  private async seedProjectFromGlobalIfNeeded() {
+    if (path.resolve(this.baseDir).toLowerCase() === path.resolve(this.globalBaseDir).toLowerCase()) {
+      return;
+    }
+    const pairs: Array<[string, string]> = [
+      [path.join(this.globalBaseDir, 'skills.json'), this.skillsPath],
+      [path.join(this.globalBaseDir, 'brain-memories.json'), this.memoriesPath],
+      [path.join(this.globalBaseDir, 'MEMORY.md'), this.memoryMdPath],
+    ];
+    for (const [src, dst] of pairs) {
+      const dstExists = await fs.access(dst).then(() => true).catch(() => false);
+      if (!dstExists) {
+        const srcExists = await fs.access(src).then(() => true).catch(() => false);
+        if (srcExists) {
+          await fs.copyFile(src, dst).catch(() => {});
+        }
+      }
+    }
   }
 
   private async ensureDirs() {
@@ -173,16 +220,18 @@ export class AnddyStore {
           const legacySettings = path.join(legacyDir, 'settings.json');
           const hasLegacy = await fs.access(legacySettings).then(() => true).catch(() => false);
           if (hasLegacy) {
-            await fs.mkdir(this.baseDir, { recursive: true });
-            await fs.cp(legacyDir, this.baseDir, { recursive: true, force: false });
+            await fs.mkdir(this.globalBaseDir, { recursive: true });
+            await fs.cp(legacyDir, this.globalBaseDir, { recursive: true, force: false });
             break;
           }
         }
       }
     }
+    await fs.mkdir(this.globalBaseDir, { recursive: true });
     await fs.mkdir(this.baseDir, { recursive: true });
     await fs.mkdir(this.chatsDir, { recursive: true });
     await fs.mkdir(this.skillsDir, { recursive: true });
+    await this.seedProjectFromGlobalIfNeeded();
   }
 
   private encryptSecret(plain: string): string {
@@ -224,6 +273,12 @@ export class AnddyStore {
       const personas = (parsed.personas && parsed.personas.length > 0 ? parsed.personas : DEFAULT_PERSONAS).map((p) =>
         p.id === 'persona-anddy' && p.name === 'Anddy' ? { ...p, name: 'Andy' } : p,
       );
+      const workingDir =
+        typeof parsed.workingDirectory === 'string' && parsed.workingDirectory.trim()
+          ? parsed.workingDirectory
+          : os.homedir();
+      this.setActiveDataDir(workingDir);
+      await this.ensureDirs();
       return {
         profiles,
         activeProfileId:
@@ -237,10 +292,7 @@ export class AnddyStore {
             : personas[0].id,
         enableAssistantTools: parsed.enableAssistantTools ?? true,
         alwaysOnTop: Boolean(parsed.alwaysOnTop),
-        workingDirectory:
-          typeof parsed.workingDirectory === 'string' && parsed.workingDirectory.trim()
-            ? parsed.workingDirectory
-            : os.homedir(),
+        workingDirectory: workingDir,
         autoApproveActions: Boolean(parsed.autoApproveActions),
         thinkingEffort:
           parsed.thinkingEffort === 'off' ||
@@ -263,6 +315,7 @@ export class AnddyStore {
   }
 
   async saveSettings(settings: AnddySettings): Promise<AnddySettings> {
+    this.setActiveDataDir(settings.workingDirectory);
     await this.ensureDirs();
     const cleanedSettings: AnddySettings = {
       ...settings,

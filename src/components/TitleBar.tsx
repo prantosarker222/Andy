@@ -50,11 +50,11 @@ export const TitleBar: React.FC = () => {
         <button
           className="pill-btn"
           onClick={() => void pickWorkingDirectory()}
-          title={`Agent Working Folder: ${settings?.workingDirectory || ''}`}
+          title={`Project Folder (all files, chats, artifacts & data save here):\n${settings?.workingDirectory || ''}`}
         >
           <FolderOpen size={12} color="var(--teal)" />
-          <span style={{ maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {folderName}
+          <span style={{ maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            Project: {folderName}
           </span>
         </button>
       </div>

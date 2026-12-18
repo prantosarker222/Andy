@@ -112,4 +112,28 @@ describe('AnddyStore', () => {
       await fs.rm(parent, { recursive: true, force: true });
     }
   });
+
+  it('scopes chats, tasks, notes, skills, and MEMORY.md inside <ProjectFolder>/.andy when workingDirectory is set', async () => {
+    const projectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'andy-proj-'));
+    try {
+      const s = await store.getSettings();
+      await store.saveSettings({ ...s, workingDirectory: projectDir });
+
+      expect(store.getActiveDataDir()).toBe(path.join(projectDir, '.andy'));
+      await store.addTask('Project-scoped task');
+      await store.saveNote({ title: 'Project Note', content: 'Stored in project folder' });
+      await store.addMemory('fact', 'Project uses TypeScript', ['ts']);
+      const chat = await store.createChat();
+      expect(chat.id).toBeTruthy();
+
+      const tasksRaw = await fs.readFile(path.join(projectDir, '.andy', 'tasks.json'), 'utf8');
+      expect(tasksRaw).toContain('Project-scoped task');
+      const memoryMd = await fs.readFile(path.join(projectDir, '.andy', 'MEMORY.md'), 'utf8');
+      expect(memoryMd).toContain('Project uses TypeScript');
+      const chatFiles = await fs.readdir(path.join(projectDir, '.andy', 'chats'));
+      expect(chatFiles.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      await fs.rm(projectDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -758,7 +758,34 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!settings) return;
     const folder = await window.anddy.dialog.pickFolder();
     if (!folder) return;
-    setSettings(await window.anddy.settings.save({ ...settings, workingDirectory: folder }));
+    const saved = await window.anddy.settings.save({ ...settings, workingDirectory: folder });
+    setSettings(saved);
+    const [chatList, t, n, sk, mem, mon, autoJobs] = await Promise.all([
+      window.anddy.chats.list(),
+      window.anddy.tasks.list(),
+      window.anddy.notes.list(),
+      window.anddy.skills.list(),
+      window.anddy.brain.listMemories(),
+      window.anddy.monitors.list(),
+      window.anddy.automations.list(),
+    ]);
+    setChats(chatList);
+    setTasks(t);
+    setNotes(n);
+    setSkills(sk);
+    setMemories(mem);
+    setMonitors(mon);
+    setAutomations(autoJobs);
+    if (chatList.length > 0) {
+      const first = await window.anddy.chats.get(chatList[0].id);
+      if (first) {
+        setActiveChat(first);
+        return;
+      }
+    }
+    const created = await window.anddy.chats.create(saved.activePersonaId, saved.activeProfileId);
+    setActiveChat(created);
+    setChats(await window.anddy.chats.list());
   }, [settings]);
 
   return (
