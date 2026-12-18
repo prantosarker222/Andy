@@ -136,4 +136,27 @@ describe('AnddyStore', () => {
       await fs.rm(projectDir, { recursive: true, force: true });
     }
   });
+
+  it('auto-connects all NVIDIA Multi-Model Chain profiles using the single primary NVIDIA API key', async () => {
+    const s = await store.getSettings();
+    const updatedProfiles = s.profiles.map((p) =>
+      p.id === 'profile-nvidia-nim' ? { ...p, apiKey: 'test-nv-key-123' } : p,
+    );
+    await store.saveSettings({ ...s, profiles: updatedProfiles });
+
+    const reloaded = await store.getSettings();
+    const nvidiaIds = [
+      'profile-nvidia-nim',
+      'profile-nvidia-research',
+      'profile-nvidia-coder',
+      'profile-nvidia-vision',
+      'profile-nvidia-image',
+      'profile-nvidia-stt',
+    ];
+    for (const id of nvidiaIds) {
+      const prof = reloaded.profiles.find((p) => p.id === id);
+      expect(prof).toBeDefined();
+      expect(prof?.apiKey).toBe('test-nv-key-123');
+    }
+  });
 });

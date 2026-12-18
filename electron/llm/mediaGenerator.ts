@@ -95,41 +95,50 @@ export async function generateImageWithProfile(params: {
 
   // 2. NVIDIA NIM GenAI endpoint (https://ai.api.nvidia.com/v1/genai/<model>)
   if (baseUrl.includes('ai.api.nvidia.com') && baseUrl.includes('/genai')) {
-    const url = `${baseUrl}/${modelName}`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-        ...(profile.customHeaders ?? {}),
-      },
-      body: JSON.stringify({
-        prompt,
-        ...(profile.extraBody ?? {}),
-      }),
-      signal: signal ?? AbortSignal.timeout(60000),
-    });
-    if (!res.ok) {
-      const err = await res.text().catch(() => res.statusText);
-      return { ok: false, modelUsed: modelName, message: `NVIDIA Image API error (${res.status}): ${err.slice(0, 220)}` };
+    const candidates = Array.from(
+      new Set([modelName, 'black-forest-labs/flux.1-dev', 'stabilityai/stable-diffusion-3-medium', 'stabilityai/sdxl-turbo']),
+    );
+    let lastErr = '';
+    for (const candidate of candidates) {
+      const url = `${baseUrl}/${candidate}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+          ...(profile.customHeaders ?? {}),
+        },
+        body: JSON.stringify({
+          prompt,
+          ...(profile.extraBody ?? {}),
+        }),
+        signal: signal ?? AbortSignal.timeout(60000),
+      });
+      if (!res.ok) {
+        const err = await res.text().catch(() => res.statusText);
+        lastErr = `NVIDIA Image API error (${res.status} on ${candidate}): ${err.slice(0, 180)}`;
+        continue;
+      }
+      const json = (await res.json()) as {
+        artifacts?: Array<{ base64?: string }>;
+        image?: string;
+      };
+      const b64 = json.artifacts?.[0]?.base64 || json.image;
+      if (!b64) {
+        lastErr = `NVIDIA Image API (${candidate}) returned no image data.`;
+        continue;
+      }
+      await fs.writeFile(targetPath, Buffer.from(b64, 'base64'));
+      return {
+        ok: true,
+        filePath: targetPath,
+        mimeType: 'image/png',
+        modelUsed: candidate,
+        message: `Generated image via ${profile.name} (${candidate}) and saved to ${targetPath}`,
+      };
     }
-    const json = (await res.json()) as {
-      artifacts?: Array<{ base64?: string }>;
-      image?: string;
-    };
-    const b64 = json.artifacts?.[0]?.base64 || json.image;
-    if (!b64) {
-      return { ok: false, modelUsed: modelName, message: 'NVIDIA Image API returned no image data.' };
-    }
-    await fs.writeFile(targetPath, Buffer.from(b64, 'base64'));
-    return {
-      ok: true,
-      filePath: targetPath,
-      mimeType: 'image/png',
-      modelUsed: modelName,
-      message: `Generated image via ${profile.name} (${modelName}) and saved to ${targetPath}`,
-    };
+    return { ok: false, modelUsed: modelName, message: lastErr || 'NVIDIA Image API failed.' };
   }
 
   // 3. OpenAI-compatible (/images/generations)

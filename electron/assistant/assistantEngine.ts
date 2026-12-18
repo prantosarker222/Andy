@@ -95,6 +95,28 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
     },
   },
   {
+    name: 'run_model_chain',
+    description:
+      'Execute a sequential multi-model chain (e.g. NVIDIA Research DeepSeek R1 -> NVIDIA Fast Coder Qwen 2.5 -> NVIDIA Image Gen FLUX) where each step receives the previous model output.',
+    parameters: {
+      type: 'object',
+      properties: {
+        steps: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              profileName: { type: 'string', description: 'Profile name or model ID (e.g. "Research", "Coder", "FLUX", "Nemotron").' },
+              instruction: { type: 'string', description: 'Task instruction for this model in the chain.' },
+            },
+            required: ['profileName', 'instruction'],
+          },
+        },
+      },
+      required: ['steps'],
+    },
+  },
+  {
     name: 'analyze_image',
     description:
       'Analyze any image file on disk using the two-model Vision pipeline: NVIDIA nemotron-graphic-elements-v1 (chart/graphic element detector) + Vision-Language Model.',
@@ -2313,6 +2335,55 @@ ${transcript}`;
         );
         activity.status = 'completed';
         activity.result = `[${targetProf.name} (${targetProf.model})]:\n${res.text.trim()}`;
+        return;
+      }
+
+      case 'run_model_chain': {
+        const rawSteps = Array.isArray(args.steps) ? args.steps : [];
+        if (rawSteps.length === 0) throw new Error('steps array is required.');
+        const latestSettings = await this.deps.store.getSettings();
+        const streamFn = this.deps.llmStreamFn ?? streamCompletion;
+        let prevOutput = '';
+        const chainLog: string[] = [];
+
+        for (let i = 0; i < rawSteps.length; i++) {
+          const item = rawSteps[i] as { profileName?: unknown; instruction?: unknown };
+          const hint = String(item.profileName ?? '').trim().toLowerCase();
+          const instruction = String(item.instruction ?? '').trim();
+          const targetProf = latestSettings.profiles.find(
+            (p) => p.name.toLowerCase().includes(hint) || p.model.toLowerCase().includes(hint),
+          );
+          if (!targetProf) {
+            throw new Error(`Chain step ${i + 1}: model profile "${item.profileName}" not found.`);
+          }
+          streamOutput(`[Chain ${i + 1}/${rawSteps.length}] Running ${targetProf.name} (${targetProf.model})...\n`);
+          if (targetProf.capability === 'image') {
+            const imgPrompt = prevOutput ? `${instruction}\n\nContext from previous model:\n${prevOutput.slice(0, 600)}` : instruction;
+            const imgRes = await generateImageWithProfile({
+              prompt: imgPrompt,
+              profile: targetProf,
+              outputDir: workingDir,
+              signal,
+            });
+            if (!imgRes.ok) throw new Error(imgRes.message);
+            prevOutput = imgRes.message;
+            chainLog.push(`### Step ${i + 1}: ${targetProf.name}\n${imgRes.message}`);
+          } else {
+            const stepPrompt = prevOutput
+              ? `${instruction}\n\nInput from previous model in chain:\n${prevOutput}`
+              : instruction;
+            const res = await streamFn(
+              targetProf,
+              { messages: [{ role: 'user', content: stepPrompt }], thinkingEffort: 'medium' },
+              {},
+              signal,
+            );
+            prevOutput = res.text.trim();
+            chainLog.push(`### Step ${i + 1}: ${targetProf.name} (${targetProf.model})\n${prevOutput}`);
+          }
+        }
+        activity.status = 'completed';
+        activity.result = chainLog.join('\n\n');
         return;
       }
 

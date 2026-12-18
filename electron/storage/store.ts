@@ -36,8 +36,9 @@ export function sanitizeApiKey(raw: string): string {
 const DEFAULT_PROFILES: ModelProfile[] = [
   {
     id: 'profile-nvidia-nim',
-    name: 'NVIDIA NIM (Nemotron)',
+    name: 'NVIDIA NIM (Nemotron Ultra)',
     protocol: 'openai-compatible',
+    capability: 'text',
     baseUrl: 'https://integrate.api.nvidia.com/v1',
     apiKey: '',
     model: 'nvidia/nemotron-3-ultra-550b-a55b',
@@ -45,6 +46,59 @@ const DEFAULT_PROFILES: ModelProfile[] = [
     topP: 0.95,
     maxTokens: 16384,
     extraBody: { chat_template_kwargs: { enable_thinking: true } },
+  },
+  {
+    id: 'profile-nvidia-research',
+    name: 'NVIDIA Research (DeepSeek R1)',
+    protocol: 'openai-compatible',
+    capability: 'text',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    apiKey: '',
+    model: 'deepseek-ai/deepseek-r1',
+    temperature: 0.6,
+    topP: 0.95,
+    maxTokens: 8192,
+  },
+  {
+    id: 'profile-nvidia-coder',
+    name: 'NVIDIA Fast Coder (Qwen 2.5)',
+    protocol: 'openai-compatible',
+    capability: 'text',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    apiKey: '',
+    model: 'qwen/qwen2.5-coder-32b-instruct',
+    temperature: 0.2,
+    topP: 0.9,
+    maxTokens: 8192,
+  },
+  {
+    id: 'profile-nvidia-vision',
+    name: 'NVIDIA Vision (Nemotron VL)',
+    protocol: 'openai-compatible',
+    capability: 'vision',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    apiKey: '',
+    model: 'nvidia/nemotron-nano-12b-v2-vl',
+    temperature: 0.2,
+    maxTokens: 4096,
+  },
+  {
+    id: 'profile-nvidia-image',
+    name: 'NVIDIA Image Gen (FLUX.1-dev)',
+    protocol: 'openai-compatible',
+    capability: 'image',
+    baseUrl: 'https://ai.api.nvidia.com/v1/genai',
+    apiKey: '',
+    model: 'black-forest-labs/flux.1-dev',
+  },
+  {
+    id: 'profile-nvidia-stt',
+    name: 'NVIDIA Voice STT (Whisper v3)',
+    protocol: 'openai-compatible',
+    capability: 'audio',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    apiKey: '',
+    model: 'openai/whisper-large-v3',
   },
   {
     id: 'profile-gemini-default',
@@ -268,8 +322,24 @@ export class AnddyStore {
     try {
       const raw = await fs.readFile(this.settingsPath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<AnddySettings>;
-      const profiles = (parsed.profiles && parsed.profiles.length > 0 ? parsed.profiles : DEFAULT_PROFILES).map(
+      const loadedProfiles = (parsed.profiles && parsed.profiles.length > 0 ? parsed.profiles : DEFAULT_PROFILES).map(
         (p) => ({ ...p, apiKey: this.decryptSecret(p.apiKey || '') }),
+      );
+      // Ensure all NVIDIA Multi-Model Chain profiles exist and inherit the primary NVIDIA key when empty
+      const nvidiaChainDefaults = DEFAULT_PROFILES.filter((d) => d.id.startsWith('profile-nvidia-'));
+      for (const def of nvidiaChainDefaults) {
+        if (!loadedProfiles.some((p) => p.id === def.id)) {
+          loadedProfiles.push({ ...def });
+        }
+      }
+      const primaryNvidiaKey =
+        loadedProfiles.find((p) => p.id === 'profile-nvidia-nim' && p.apiKey.trim())?.apiKey.trim() ||
+        loadedProfiles.find((p) => p.baseUrl.toLowerCase().includes('nvidia.com') && p.apiKey.trim())?.apiKey.trim() ||
+        '';
+      const profiles = loadedProfiles.map((p) =>
+        p.baseUrl.toLowerCase().includes('nvidia.com') && !p.apiKey.trim() && primaryNvidiaKey
+          ? { ...p, apiKey: primaryNvidiaKey }
+          : p,
       );
       const personas = (parsed.personas && parsed.personas.length > 0 ? parsed.personas : DEFAULT_PERSONAS).map((p) =>
         p.id === 'persona-anddy' && p.name === 'Anddy' ? { ...p, name: 'Andy' } : p,
