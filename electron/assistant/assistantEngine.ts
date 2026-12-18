@@ -30,6 +30,7 @@ import {
   inspectGitHubRepo,
 } from '../github/githubInspector';
 import { streamCompletion } from '../llm/client';
+import { generateImageWithProfile, generateVideoWithProfile } from '../llm/mediaGenerator';
 import type { LlmMessage, LlmToolDefinition } from '../llm/types';
 import type { SiteMonitorService } from '../monitor/siteMonitor';
 import { AnddyStore } from '../storage/store';
@@ -51,6 +52,48 @@ const MID_TASK_NARRATION_REGEX =
   /\b(next[,]?\s+i\s+will|now\s+i\s+will|let\s+me\s+now|proceeding\s+to|i'll\s+now|now\s+let's|going\s+to\s+run|next\s+step\s+is|i\s+will\s+now)\b/i;
 
 export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
+  {
+    name: 'generate_image',
+    description:
+      'Generate an image using a configured Image Generation API (Google Imagen 3, OpenAI gpt-image-1/dall-e-3, NVIDIA NIM FLUX/SD3) and save it in the Project Folder.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: 'Detailed visual prompt for the image.' },
+        profileName: { type: 'string', description: 'Optional specific image profile name or model.' },
+        savePath: { type: 'string', description: 'Optional relative path inside the Project Folder.' },
+        aspectRatio: { type: 'string', description: 'Optional aspect ratio (e.g. "16:9", "1:1", "9:16").' },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'generate_video',
+    description:
+      'Generate a video using a configured Video Generation API (Google Veo 2 or custom video API) and save the MP4 in the Project Folder.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: 'Detailed motion/scene prompt for the video.' },
+        profileName: { type: 'string', description: 'Optional specific video profile name or model.' },
+        savePath: { type: 'string', description: 'Optional relative path inside the Project Folder.' },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'call_model_profile',
+    description:
+      'Delegate a specialized prompt to another configured Text/Reasoning/Vision model profile (multi-model orchestration) and return its response.',
+    parameters: {
+      type: 'object',
+      properties: {
+        profileName: { type: 'string', description: 'Name or model ID of the configured profile to invoke.' },
+        prompt: { type: 'string', description: 'Prompt to send to that model.' },
+      },
+      required: ['profileName', 'prompt'],
+    },
+  },
   {
     name: 'analyze_image',
     description:
@@ -545,6 +588,7 @@ export async function runPowerShellCommand(
   signal: AbortSignal,
   onOutputDelta?: (chunk: string) => void,
   timeoutMs = 90000,
+  checkIntervalMs = 10000,
 ): Promise<{ exitCode: number; output: string }> {
   return new Promise((resolve, reject) => {
     const fullCommand = `${POWERSHELL_PRELUDE}; ${command}`;
@@ -558,6 +602,8 @@ export async function runPowerShellCommand(
     let stderr = '';
     let settled = false;
     let postExitTimer: ReturnType<typeof setTimeout> | null = null;
+    const startedAt = Date.now();
+    let lastOutputAt = startedAt;
     const maxBytes = 64 * 1024;
     const append = (cur: string, chunk: Buffer) =>
       cur.length >= maxBytes ? cur : (cur + chunk.toString('utf8')).slice(0, maxBytes);
@@ -565,6 +611,7 @@ export async function runPowerShellCommand(
     const cleanup = () => {
       signal.removeEventListener('abort', onAbort);
       clearTimeout(hardTimer);
+      clearInterval(checkTimer);
       if (postExitTimer) clearTimeout(postExitTimer);
     };
 
@@ -590,18 +637,38 @@ export async function runPowerShellCommand(
     };
 
     proc.stdout.on('data', (d: Buffer) => {
+      lastOutputAt = Date.now();
       stdout = append(stdout, d);
       onOutputDelta?.(d.toString('utf8'));
     });
     proc.stderr.on('data', (d: Buffer) => {
+      lastOutputAt = Date.now();
       stderr = append(stderr, d);
       onOutputDelta?.(d.toString('utf8'));
     });
 
+    // Every 10 seconds: check if process already exited or is stalled with no output
+    const checkTimer = setInterval(() => {
+      if (settled) return;
+      if (proc.exitCode !== null) {
+        finish(proc.exitCode, '[10s check: process already exited]');
+        return;
+      }
+      const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+      const idleMs = Date.now() - lastOutputAt;
+      onOutputDelta?.(`\n[10s check @ ${elapsedSec}s: running...]\n`);
+      // If completely silent for 2 consecutive 10s checks (20s idle) and timeoutMs <= 30s, or idle >= 30s
+      const idleLimitMs = Math.max(checkIntervalMs * 2, Math.min(timeoutMs, 30000));
+      if (idleMs >= idleLimitMs) {
+        killTree();
+        finish(124, `[10s check: command idle for ${Math.round(idleMs / 1000)}s — timed out cleanly]`);
+      }
+    }, Math.max(1000, checkIntervalMs));
+
     const hardTimer = setTimeout(() => {
       killTree();
       finish(124, `[Command timed out after ${Math.round(timeoutMs / 1000)}s — partial output returned]`);
-    }, Math.max(5000, timeoutMs));
+    }, Math.max(2000, timeoutMs));
 
     const onAbort = () => {
       if (settled) return;
@@ -721,6 +788,7 @@ function buildSystemPrompt(params: {
   memories: MemoryFact[];
   skills: SkillItem[];
   projectSnapshot?: string;
+  configuredModelsSummary?: string;
 }): string {
   if (!params.toolsEnabled) return params.basePrompt;
 
@@ -768,6 +836,10 @@ function buildSystemPrompt(params: {
     ? `\n<project_workspace>\n${params.projectSnapshot}\n</project_workspace>`
     : '';
 
+  const modelsBlock = params.configuredModelsSummary
+    ? `\n<configured_models>\n${params.configuredModelsSummary}\nYou can orchestrate multiple models from one prompt using generate_image, generate_video, analyze_image, and call_model_profile.\n</configured_models>`
+    : '';
+
   return `${params.basePrompt}
 
 ANTIGRAVITY + HERMES WINDOWS AGENT CAPABILITIES (TOOLS ENABLED):
@@ -782,7 +854,7 @@ ${modeBlock}
 - Available capabilities: live Chromium browsing (\`web_search\`, \`browse_url\`, \`browser_interact\`), background site monitoring (\`add_site_monitor\`), scheduled automations (\`schedule_automation\`), GitHub analysis/skill import/install (\`inspect_github_repo\`, \`import_github_skills\`, \`install_github_repo\`), subagent delegation (\`invoke_subagent\`), artifacts (\`create_artifact\`), Windows software installation (\`install_windows_app\`, \`download_file\`), PowerShell (\`run_command\`), and file editing (\`list_files\`, \`search_files\`, \`read_file\`, \`write_file\`, \`edit_file\`).
 ${autoLearnNote}
 ${reasoningInstruction}
-- Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${projectBlock}${memoryBlock}${skillsBlock}`;
+- Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${projectBlock}${modelsBlock}${memoryBlock}${skillsBlock}`;
 }
 
 function buildLlmMessages(
@@ -1227,6 +1299,10 @@ ${transcript}`;
       settings.personas.find((p) => p.id === settings.activePersonaId) ??
       settings.personas[0];
 
+    const configuredModelsSummary = settings.profiles
+      .map((p) => `- ${p.name} [${p.capability || 'text'}] (${p.model}) ${p.apiKey?.trim() || p.baseUrl.includes('localhost') ? 'READY' : 'NO_KEY'}`)
+      .join('\n');
+
     const streamFn = this.deps.llmStreamFn ?? streamCompletion;
     const tools = settings.enableAssistantTools ? ASSISTANT_TOOLS : undefined;
     const systemPrompt = buildSystemPrompt({
@@ -1239,6 +1315,7 @@ ${transcript}`;
       memories,
       skills,
       projectSnapshot,
+      configuredModelsSummary,
     });
 
     const passNativeImages = isNativelyMultimodalProfile(profile);
@@ -2121,6 +2198,96 @@ ${transcript}`;
         const matches = await this.deps.store.searchNotes(String(args.query ?? ''));
         activity.status = 'completed';
         activity.result = matches.length === 0 ? 'No matching notes found.' : JSON.stringify(matches, null, 2);
+        return;
+      }
+
+      case 'generate_image': {
+        const prompt = String(args.prompt ?? '').trim();
+        if (!prompt) throw new Error('prompt is required.');
+        const latestSettings = await this.deps.store.getSettings();
+        const hint = typeof args.profileName === 'string' ? args.profileName.trim().toLowerCase() : '';
+        const imgProfile =
+          (hint
+            ? latestSettings.profiles.find(
+                (p) => p.name.toLowerCase().includes(hint) || p.model.toLowerCase().includes(hint),
+              )
+            : undefined) ??
+          latestSettings.profiles.find(
+            (p) => p.capability === 'image' && (Boolean(p.apiKey?.trim()) || p.baseUrl.includes('localhost')),
+          ) ??
+          latestSettings.profiles.find((p) => p.capability === 'image');
+
+        if (!imgProfile) {
+          throw new Error(
+            'No Image Generation model profile configured. Add Imagen 3, OpenAI Image, or NVIDIA FLUX in Settings → API Models.',
+          );
+        }
+        const res = await generateImageWithProfile({
+          prompt,
+          profile: imgProfile,
+          outputDir: workingDir,
+          savePath: typeof args.savePath === 'string' ? args.savePath : undefined,
+          aspectRatio: typeof args.aspectRatio === 'string' ? args.aspectRatio : undefined,
+          signal,
+        });
+        if (!res.ok) throw new Error(res.message);
+        activity.status = 'completed';
+        activity.result = res.message;
+        return;
+      }
+
+      case 'generate_video': {
+        const prompt = String(args.prompt ?? '').trim();
+        if (!prompt) throw new Error('prompt is required.');
+        const latestSettings = await this.deps.store.getSettings();
+        const hint = typeof args.profileName === 'string' ? args.profileName.trim().toLowerCase() : '';
+        const vidProfile =
+          (hint
+            ? latestSettings.profiles.find(
+                (p) => p.name.toLowerCase().includes(hint) || p.model.toLowerCase().includes(hint),
+              )
+            : undefined) ??
+          latestSettings.profiles.find(
+            (p) => p.capability === 'video' && (Boolean(p.apiKey?.trim()) || p.baseUrl.includes('localhost')),
+          ) ??
+          latestSettings.profiles.find((p) => p.capability === 'video');
+
+        if (!vidProfile) {
+          throw new Error(
+            'No Video Generation model profile configured. Add Google Veo 2 or a custom Video API in Settings → API Models.',
+          );
+        }
+        const res = await generateVideoWithProfile({
+          prompt,
+          profile: vidProfile,
+          outputDir: workingDir,
+          savePath: typeof args.savePath === 'string' ? args.savePath : undefined,
+          signal,
+        });
+        if (!res.ok) throw new Error(res.message);
+        activity.status = 'completed';
+        activity.result = res.message;
+        return;
+      }
+
+      case 'call_model_profile': {
+        const targetHint = String(args.profileName ?? '').trim().toLowerCase();
+        const prompt = String(args.prompt ?? '').trim();
+        if (!targetHint || !prompt) throw new Error('profileName and prompt are required.');
+        const latestSettings = await this.deps.store.getSettings();
+        const targetProf = latestSettings.profiles.find(
+          (p) => p.name.toLowerCase().includes(targetHint) || p.model.toLowerCase().includes(targetHint),
+        );
+        if (!targetProf) throw new Error(`Model profile not found: "${args.profileName}"`);
+        const streamFn = this.deps.llmStreamFn ?? streamCompletion;
+        const res = await streamFn(
+          targetProf,
+          { messages: [{ role: 'user', content: prompt }], thinkingEffort: 'medium' },
+          {},
+          signal,
+        );
+        activity.status = 'completed';
+        activity.result = `[${targetProf.name} (${targetProf.model})]:\n${res.text.trim()}`;
         return;
       }
 

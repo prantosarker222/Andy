@@ -67,7 +67,7 @@ export async function readSseStream(
   body: ReadableStream<Uint8Array>,
   onEvent: (eventName: string | null, data: string) => void,
   signal?: AbortSignal,
-  chunkTimeoutMs = 90000,
+  chunkTimeoutMs = 30000,
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8');

@@ -4,6 +4,7 @@ import {
   AnddySettings,
   ApiProtocol,
   MODEL_PRESETS,
+  ModelCapability,
   ModelPreset,
   ModelProfile,
   Persona,
@@ -66,6 +67,7 @@ export const SettingsModal: React.FC = () => {
       id: `profile_${Date.now()}`,
       name: preset.name,
       protocol: preset.protocol,
+      capability: preset.capability ?? 'text',
       baseUrl: preset.baseUrl,
       apiKey: '',
       model: preset.defaultModel,
@@ -282,7 +284,7 @@ export const SettingsModal: React.FC = () => {
                     </button>
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
                     <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                       <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Name</span>
                       <input
@@ -290,6 +292,20 @@ export const SettingsModal: React.FC = () => {
                         value={currentProfile.name}
                         onChange={(e) => updateProfile({ name: e.target.value })}
                       />
+                    </label>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Role / Capability</span>
+                      <select
+                        className="select"
+                        value={currentProfile.capability || 'text'}
+                        onChange={(e) => updateProfile({ capability: e.target.value as ModelCapability })}
+                      >
+                        <option value="text">Text / Agent Reasoning</option>
+                        <option value="image">Image Generation (Imagen 3 / Flux / DALL-E)</option>
+                        <option value="video">Video Generation (Veo 2 / Custom)</option>
+                        <option value="vision">Vision / Image Analysis</option>
+                        <option value="audio">Audio / Speech-to-Text</option>
+                      </select>
                     </label>
                     <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                       <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Protocol</span>

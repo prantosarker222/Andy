@@ -1,5 +1,7 @@
 export type ApiProtocol = 'openai-compatible' | 'gemini' | 'anthropic';
 
+export type ModelCapability = 'text' | 'image' | 'video' | 'vision' | 'audio';
+
 export type ThinkingEffort = 'off' | 'low' | 'medium' | 'high';
 
 export type AgentMode = 'agent' | 'plan' | 'goal';
@@ -8,6 +10,7 @@ export interface ModelProfile {
   id: string;
   name: string;
   protocol: ApiProtocol;
+  capability?: ModelCapability;
   baseUrl: string;
   apiKey: string;
   model: string;
@@ -23,6 +26,7 @@ export interface ModelPreset {
   name: string;
   description: string;
   protocol: ApiProtocol;
+  capability?: ModelCapability;
   baseUrl: string;
   defaultModel: string;
   requiresApiKey: boolean;
@@ -116,6 +120,46 @@ export const MODEL_PRESETS: ModelPreset[] = [
     protocol: 'openai-compatible',
     baseUrl: 'https://api.groq.com/openai/v1',
     defaultModel: 'llama-3.3-70b-versatile',
+    requiresApiKey: true,
+  },
+  {
+    id: 'preset-imagen3',
+    name: 'Google Imagen 3 (Image Gen)',
+    description: 'High-quality image generation via Gemini API (imagen-3.0-generate-002)',
+    protocol: 'gemini',
+    capability: 'image',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    defaultModel: 'imagen-3.0-generate-002',
+    requiresApiKey: true,
+  },
+  {
+    id: 'preset-openai-image',
+    name: 'OpenAI Image (gpt-image-1)',
+    description: 'Image generation via OpenAI Images API (gpt-image-1 / dall-e-3)',
+    protocol: 'openai-compatible',
+    capability: 'image',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-image-1',
+    requiresApiKey: true,
+  },
+  {
+    id: 'preset-nvidia-flux',
+    name: 'NVIDIA NIM Image (FLUX.1-dev)',
+    description: 'NVIDIA NIM image generation (black-forest-labs/flux.1-dev)',
+    protocol: 'openai-compatible',
+    capability: 'image',
+    baseUrl: 'https://ai.api.nvidia.com/v1/genai',
+    defaultModel: 'black-forest-labs/flux.1-dev',
+    requiresApiKey: true,
+  },
+  {
+    id: 'preset-veo2',
+    name: 'Google Veo 2 (Video Gen)',
+    description: 'AI video generation via Gemini API (veo-2.0-generate-001)',
+    protocol: 'gemini',
+    capability: 'video',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    defaultModel: 'veo-2.0-generate-001',
     requiresApiKey: true,
   },
   {
