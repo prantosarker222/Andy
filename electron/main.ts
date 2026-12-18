@@ -88,7 +88,7 @@ async function createWindow() {
     alwaysOnTop: isSmokeTest ? false : settings.alwaysOnTop,
     frame: false,
     titleBarStyle: 'hidden',
-    backgroundColor: '#0a0d12',
+    backgroundColor: '#09090b',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,

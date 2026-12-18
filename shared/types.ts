@@ -443,6 +443,16 @@ export type ChatStreamEvent =
       jobs: ScheduledJob[];
     }
   | {
+      type: 'subagent_update';
+      subagent: {
+        id: string;
+        role: string;
+        status: 'running' | 'completed' | 'error';
+        summary?: string;
+        startedAt: number;
+      };
+    }
+  | {
       type: 'tasks_updated';
       tasks: TaskItem[];
     }

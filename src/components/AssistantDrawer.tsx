@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowUp,
   Brain,
+  CheckCircle2,
   CheckSquare,
   Clock,
   Download,
@@ -25,10 +26,11 @@ import {
 import type { MemoryCategory, WorkspaceEntry } from '../../shared/types';
 import { DrawerTab, useAnddyStore } from '../state/useAnddyStore';
 
-export const AssistantDrawer: React.FC = () => {
+export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) => {
   const {
     settings,
     activeChat,
+    subagents,
     showDrawer,
     drawerTab,
     setDrawerTab,
@@ -218,7 +220,7 @@ export const AssistantDrawer: React.FC = () => {
   const fileChanges = activeChat?.fileChanges ?? [];
 
   return (
-    <aside className="assistant-drawer" style={{ width: 356 }}>
+    <aside className="assistant-drawer" style={{ width }}>
       <div className="drawer-tabs">
         {tabs.map((t) => (
           <button
@@ -233,6 +235,27 @@ export const AssistantDrawer: React.FC = () => {
           </button>
         ))}
       </div>
+
+      {subagents.length > 0 && (
+        <div className="subagent-strip" title="Active & recent subagents">
+          {subagents.map((sa) => (
+            <span
+              key={sa.id}
+              className={`subagent-chip ${sa.status}`}
+              title={`${sa.role} (${sa.status})${sa.summary ? `\n${sa.summary}` : ''}`}
+            >
+              {sa.status === 'running' ? (
+                <Loader2 size={11} className="spin" />
+              ) : sa.status === 'completed' ? (
+                <CheckCircle2 size={11} color="var(--success)" />
+              ) : (
+                <Zap size={11} color="var(--danger)" />
+              )}
+              <span>{sa.role}</span>
+            </span>
+          ))}
+        </div>
+      )}
 
       {drawerTab === 'tasks' && (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>

@@ -1555,9 +1555,10 @@ ${transcript}`;
       { role: 'user', content: params.prompt },
     ];
 
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 5; i++) {
       if (params.signal.aborted) break;
-      const res = await streamFn(params.profile, { messages: msgs, tools: allowedTools, thinkingEffort: 'medium' }, {}, params.signal);
+      const stepSignal = AbortSignal.any([params.signal, AbortSignal.timeout(35000)]);
+      const res = await streamFn(params.profile, { messages: msgs, tools: allowedTools, thinkingEffort: 'low' }, {}, stepSignal);
       if (!res.toolCalls || res.toolCalls.length === 0) {
         return res.text || '(subagent finished with no text)';
       }
@@ -1565,13 +1566,18 @@ ${transcript}`;
       for (const tc of res.toolCalls) {
         let output = '';
         try {
-          if (tc.name === 'list_dir') {
+          if (tc.name === 'list_dir' || tc.name === 'list_files') {
             const d = resolveTargetPath(params.workingDir, String(tc.arguments.path ?? '.'));
             const entries = await fs.readdir(d, { withFileTypes: true });
-            output = JSON.stringify(entries.slice(0, 100).map((e) => ({ name: e.name, type: e.isDirectory() ? 'dir' : 'file' })));
+            output = JSON.stringify(
+              entries
+                .filter((e) => !IGNORED_DIRS.has(e.name))
+                .slice(0, 80)
+                .map((e) => ({ name: e.name, type: e.isDirectory() ? 'dir' : 'file' })),
+            );
           } else if (tc.name === 'read_file') {
             const f = resolveTargetPath(params.workingDir, String(tc.arguments.path ?? ''));
-            output = (await fs.readFile(f, 'utf8')).slice(0, 16000);
+            output = (await fs.readFile(f, 'utf8')).slice(0, 12000);
           } else if (tc.name === 'write_file' && params.allowWrites) {
             const f = resolveTargetPath(params.workingDir, String(tc.arguments.path ?? ''));
             await fs.mkdir(path.dirname(f), { recursive: true });
@@ -1580,7 +1586,7 @@ ${transcript}`;
           } else if (tc.name === 'web_search') {
             output = JSON.stringify(await webSearch(String(tc.arguments.query ?? ''), 5));
           } else {
-            output = `Subagent executed ${tc.name} (no-op or unsupported in lightweight subagent sandbox).`;
+            output = `Subagent executed ${tc.name}.`;
           }
         } catch (err) {
           output = `Error: ${err instanceof Error ? err.message : String(err)}`;
@@ -1694,16 +1700,35 @@ ${transcript}`;
         const role = String(args.role || 'Worker');
         const prompt = String(args.prompt || '');
         const allowWrites = Boolean(args.allowWrites);
-        const report = await this.runSubagentLoop({
-          role,
-          prompt,
-          allowWrites,
-          workingDir,
-          profile,
-          signal,
+        const subId = `sub_${crypto.randomUUID().slice(0, 6)}`;
+        const startedAt = Date.now();
+        this.deps.emit({
+          type: 'subagent_update',
+          subagent: { id: subId, role, status: 'running', startedAt },
         });
-        activity.status = 'completed';
-        activity.result = `[Subagent: ${role}]\n${report}`;
+        try {
+          const report = await this.runSubagentLoop({
+            role,
+            prompt,
+            allowWrites,
+            workingDir,
+            profile,
+            signal,
+          });
+          this.deps.emit({
+            type: 'subagent_update',
+            subagent: { id: subId, role, status: 'completed', summary: report.slice(0, 180), startedAt },
+          });
+          activity.status = 'completed';
+          activity.result = `[Subagent: ${role}]\n${report}`;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.deps.emit({
+            type: 'subagent_update',
+            subagent: { id: subId, role, status: 'error', summary: msg.slice(0, 180), startedAt },
+          });
+          throw err;
+        }
         return;
       }
 

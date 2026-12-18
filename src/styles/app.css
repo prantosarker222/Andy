@@ -741,6 +741,51 @@ textarea {
   object-fit: cover;
 }
 
+.resize-handle {
+  width: 5px;
+  cursor: col-resize;
+  background: transparent;
+  flex-shrink: 0;
+  transition: background 0.15s;
+}
+
+.resize-handle:hover {
+  background: var(--teal);
+}
+
+.subagent-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.subagent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.subagent-chip.running {
+  border-color: var(--teal);
+  color: var(--text-primary);
+}
+
+.composer-input {
+  min-height: 44px;
+  max-height: 240px;
+  overflow-y: auto;
+  resize: vertical;
+}
+
 @media (max-width: 768px) {
   .titlebar {
     padding: env(safe-area-inset-top, 4px) 10px 4px;

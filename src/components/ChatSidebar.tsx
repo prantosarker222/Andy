@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Download, MessageSquare, Pin, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
 import { useAnddyStore } from '../state/useAnddyStore';
 
-export const ChatSidebar: React.FC = () => {
+export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
   const {
     settings,
     chats,
@@ -44,7 +44,7 @@ export const ChatSidebar: React.FC = () => {
   );
 
   return (
-    <aside className="chat-sidebar">
+    <aside className="chat-sidebar" style={{ width }}>
       <div style={{ padding: 10, display: 'flex', gap: 6, borderBottom: '1px solid var(--border-subtle)' }}>
         <button className="btn btn-primary" style={{ flex: 1 }} onClick={() => void createChat()}>
           <Plus size={14} /> New Chat

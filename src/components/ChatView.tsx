@@ -506,6 +506,13 @@ export const ChatView: React.FC = () => {
   };
 
   useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(240, Math.max(44, el.scrollHeight))}px`;
+  }, [input]);
+
+  useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }

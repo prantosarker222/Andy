@@ -12,8 +12,9 @@ import {
 import { useAnddyStore } from '../state/useAnddyStore';
 
 export const SettingsModal: React.FC = () => {
-  const { settings, showSettings, setShowSettings, saveSettings } = useAnddyStore();
-  const [tab, setTab] = useState<'models' | 'personas'>('models');
+  const { settings, showSettings, setShowSettings, saveSettings, setShowCommandPalette, toggleTheme, toggleAlwaysOnTop } =
+    useAnddyStore();
+  const [tab, setTab] = useState<'models' | 'personas' | 'general'>('models');
   const [draft, setDraft] = useState<AnddySettings | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState('');
   const [selectedPersonaId, setSelectedPersonaId] = useState('');
@@ -202,13 +203,87 @@ export const SettingsModal: React.FC = () => {
             >
               Personas
             </button>
+            <button
+              className={`pill-btn ${tab === 'general' ? 'active' : ''}`}
+              onClick={() => setTab('general')}
+            >
+              General
+            </button>
           </div>
           <button className="icon-btn" onClick={() => setShowSettings(false)}>
             <X size={16} />
           </button>
         </div>
 
-        {tab === 'models' ? (
+        {tab === 'general' ? (
+          <div style={{ flex: 1, padding: 20, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>Appearance & Window</div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                className={`btn ${draft.theme !== 'light' ? 'btn-primary' : ''}`}
+                onClick={() => {
+                  setDraft({ ...draft, theme: 'dark' });
+                  if (settings?.theme === 'light') void toggleTheme();
+                }}
+              >
+                Dark Theme (Black)
+              </button>
+              <button
+                className={`btn ${draft.theme === 'light' ? 'btn-primary' : ''}`}
+                onClick={() => {
+                  setDraft({ ...draft, theme: 'light' });
+                  if (settings?.theme !== 'light') void toggleTheme();
+                }}
+              >
+                White (Light) Theme
+              </button>
+              <button
+                className={`btn ${draft.alwaysOnTop ? 'btn-primary' : ''}`}
+                onClick={() => {
+                  setDraft({ ...draft, alwaysOnTop: !draft.alwaysOnTop });
+                  void toggleAlwaysOnTop();
+                }}
+              >
+                {draft.alwaysOnTop ? 'Pinned Always on Top' : 'Pin Always on Top'}
+              </button>
+              <button
+                className="btn"
+                onClick={() => {
+                  setShowSettings(false);
+                  setShowCommandPalette(true);
+                }}
+              >
+                Command Palette (Ctrl+K)
+              </button>
+            </div>
+
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Agent Behavior</div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={draft.enableAssistantTools}
+                onChange={(e) => setDraft({ ...draft, enableAssistantTools: e.target.checked })}
+              />
+              Enable Autonomous Agent Tools (Files, Terminal, Browser, Vision, Media Gen)
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={draft.autoApproveActions}
+                onChange={(e) => setDraft({ ...draft, autoApproveActions: e.target.checked })}
+              />
+              Auto-Run Commands Without Asking Approval
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={draft.autoLearnBrain}
+                onChange={(e) => setDraft({ ...draft, autoLearnBrain: e.target.checked })}
+              />
+              Hermes Brain Auto-Learn (Save preferences & skills automatically)
+            </label>
+          </div>
+        ) : tab === 'models' ? (
           <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
             <div
               style={{
@@ -543,7 +618,75 @@ export const SettingsModal: React.FC = () => {
             justifyContent: 'space-between',
           }}
         >
-          {tab === 'models' ? (
+          {tab === 'general' ? (
+          <div style={{ flex: 1, padding: 20, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>Appearance & Window</div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                className={`btn ${draft.theme !== 'light' ? 'btn-primary' : ''}`}
+                onClick={() => {
+                  setDraft({ ...draft, theme: 'dark' });
+                  if (settings?.theme === 'light') void toggleTheme();
+                }}
+              >
+                Dark Theme (Black)
+              </button>
+              <button
+                className={`btn ${draft.theme === 'light' ? 'btn-primary' : ''}`}
+                onClick={() => {
+                  setDraft({ ...draft, theme: 'light' });
+                  if (settings?.theme !== 'light') void toggleTheme();
+                }}
+              >
+                White (Light) Theme
+              </button>
+              <button
+                className={`btn ${draft.alwaysOnTop ? 'btn-primary' : ''}`}
+                onClick={() => {
+                  setDraft({ ...draft, alwaysOnTop: !draft.alwaysOnTop });
+                  void toggleAlwaysOnTop();
+                }}
+              >
+                {draft.alwaysOnTop ? 'Pinned Always on Top' : 'Pin Always on Top'}
+              </button>
+              <button
+                className="btn"
+                onClick={() => {
+                  setShowSettings(false);
+                  setShowCommandPalette(true);
+                }}
+              >
+                Command Palette (Ctrl+K)
+              </button>
+            </div>
+
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Agent Behavior</div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={draft.enableAssistantTools}
+                onChange={(e) => setDraft({ ...draft, enableAssistantTools: e.target.checked })}
+              />
+              Enable Autonomous Agent Tools (Files, Terminal, Browser, Vision, Media Gen)
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={draft.autoApproveActions}
+                onChange={(e) => setDraft({ ...draft, autoApproveActions: e.target.checked })}
+              />
+              Auto-Run Commands Without Asking Approval
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={draft.autoLearnBrain}
+                onChange={(e) => setDraft({ ...draft, autoLearnBrain: e.target.checked })}
+              />
+              Hermes Brain Auto-Learn (Save preferences & skills automatically)
+            </label>
+          </div>
+        ) : tab === 'models' ? (
             <button className="btn" onClick={() => void handleTest()} disabled={testing}>
               {testing && <Loader2 size={14} className="spin" />} Test Connection
             </button>

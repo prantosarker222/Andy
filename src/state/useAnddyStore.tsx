@@ -31,6 +31,14 @@ export interface ModelConnectionStatus {
   latencyMs?: number;
 }
 
+export interface SubagentBadge {
+  id: string;
+  role: string;
+  status: 'running' | 'completed' | 'error';
+  summary?: string;
+  startedAt: number;
+}
+
 interface AnddyContextValue {
   settings: AnddySettings | null;
   chats: ChatSessionSummary[];
@@ -41,6 +49,7 @@ interface AnddyContextValue {
   memories: MemoryFact[];
   monitors: SiteMonitor[];
   automations: ScheduledJob[];
+  subagents: SubagentBadge[];
   isStreaming: boolean;
   isReflecting: boolean;
   pendingApproval: ApprovalRequest | null;
@@ -145,6 +154,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [memories, setMemories] = useState<MemoryFact[]>([]);
   const [monitors, setMonitors] = useState<SiteMonitor[]>([]);
   const [automations, setAutomations] = useState<ScheduledJob[]>([]);
+  const [subagents, setSubagents] = useState<SubagentBadge[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [isReflecting, setIsReflecting] = useState(false);
   const [pendingApproval, setPendingApproval] = useState<ApprovalRequest | null>(null);
@@ -273,6 +283,16 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       if (event.type === 'automations_updated') {
         setAutomations(event.jobs);
+        return;
+      }
+      if (event.type === 'subagent_update') {
+        setSubagents((prev) => {
+          const idx = prev.findIndex((s) => s.id === event.subagent.id);
+          if (idx === -1) return [event.subagent, ...prev].slice(0, 8);
+          const next = [...prev];
+          next[idx] = event.subagent;
+          return next;
+        });
         return;
       }
 
@@ -814,6 +834,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         memories,
         monitors,
         automations,
+        subagents,
         isStreaming,
         isReflecting,
         pendingApproval,
