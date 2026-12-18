@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ChatStreamEvent } from '../shared/types';
-import { AssistantEngine } from '../electron/assistant/assistantEngine';
+import { AssistantEngine, buildProjectSnapshot } from '../electron/assistant/assistantEngine';
 import type { LlmResponse } from '../electron/llm/types';
 import { AnddyStore } from '../electron/storage/store';
 
@@ -210,5 +210,40 @@ describe('AssistantEngine', () => {
     const activities = updated?.messages.flatMap((m) => m.toolActivities ?? []) ?? [];
     expect(activities.find((a) => a.id === 'sys1')?.status).toBe('completed');
     expect(activities.find((a) => a.id === 'inst1')?.status).toBe('completed');
+  });
+
+  it('injects live <project_workspace> snapshot & Antigravity clean rules while hiding .andy metadata', async () => {
+    await fs.mkdir(path.join(workDir, 'src'), { recursive: true });
+    await fs.writeFile(path.join(workDir, 'src', 'index.ts'), 'export const x = 1;', 'utf8');
+    await fs.writeFile(path.join(workDir, 'README.md'), '# Existing Project', 'utf8');
+
+    const snapshot = await buildProjectSnapshot(workDir);
+    expect(snapshot).toContain('src/');
+    expect(snapshot).toContain('index.ts');
+    expect(snapshot).toContain('README.md');
+    expect(snapshot).not.toContain('.andy');
+
+    let capturedSystem = '';
+    const engine = new AssistantEngine({
+      store,
+      emit: () => {},
+      llmStreamFn: async (_profile, req): Promise<LlmResponse> => {
+        capturedSystem = req.messages.find((m) => m.role === 'system')?.content || '';
+        return { text: 'Inspected project.', thinking: '', toolCalls: [] };
+      },
+    });
+
+    const s = await store.getSettings();
+    const chat = await store.createChat(s.activePersonaId, s.activeProfileId);
+    await engine.send({
+      chatId: chat.id,
+      prompt: 'Check my project files',
+      personaId: s.activePersonaId,
+      modelProfileId: s.activeProfileId,
+    });
+
+    expect(capturedSystem).toContain('<project_workspace>');
+    expect(capturedSystem).toContain('index.ts');
+    expect(capturedSystem).toContain('ANTIGRAVITY CODEBASE & CLEAN ORGANIZATION RULES');
   });
 });

@@ -36,7 +36,7 @@ import { AnddyStore } from '../storage/store';
 import { analyzeImageWithNemotronPipeline, isNativelyMultimodalProfile } from '../vision/visionAnalyzer';
 import { computeLineDiff } from './diffUtil';
 
-const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'dist-electron', 'release', '__pycache__', '.venv']);
+const IGNORED_DIRS = new Set(['node_modules', '.git', '.andy', 'dist', 'dist-electron', 'release', '__pycache__', '.venv']);
 
 const PLAN_MODE_BLOCKED_TOOLS = new Set([
   'write_file',
@@ -644,6 +644,35 @@ function buildInstallCommand(
   }
 }
 
+export async function buildProjectSnapshot(workingDir: string): Promise<string> {
+  try {
+    const resolved = path.resolve(workingDir);
+    if (resolved.toLowerCase() === path.resolve(os.homedir()).toLowerCase()) {
+      return '';
+    }
+    const entries = await fs.readdir(resolved, { withFileTypes: true }).catch(() => []);
+    const lines: string[] = [];
+    for (const ent of entries) {
+      if (IGNORED_DIRS.has(ent.name)) continue;
+      if (ent.isDirectory()) {
+        lines.push(`${ent.name}/`);
+        const subEntries = await fs.readdir(path.join(resolved, ent.name), { withFileTypes: true }).catch(() => []);
+        for (const sub of subEntries.slice(0, 8)) {
+          if (IGNORED_DIRS.has(sub.name)) continue;
+          lines.push(`  ${sub.name}${sub.isDirectory() ? '/' : ''}`);
+        }
+      } else {
+        lines.push(ent.name);
+      }
+      if (lines.length >= 60) break;
+    }
+    if (lines.length === 0) return 'Project Folder is currently empty.';
+    return `Files in "${resolved}":\n${lines.join('\n')}`;
+  } catch {
+    return '';
+  }
+}
+
 function buildSystemPrompt(params: {
   basePrompt: string;
   workingDirectory: string;
@@ -653,6 +682,7 @@ function buildSystemPrompt(params: {
   mode: AgentMode;
   memories: MemoryFact[];
   skills: SkillItem[];
+  projectSnapshot?: string;
 }): string {
   if (!params.toolsEnabled) return params.basePrompt;
 
@@ -696,16 +726,25 @@ function buildSystemPrompt(params: {
     ? '- HERMES SELF-LEARNING LOOP IS ON: Save durable user preferences/fixes via `remember_fact` and reusable workflows via `save_skill`.'
     : '';
 
+  const projectBlock = params.projectSnapshot
+    ? `\n<project_workspace>\n${params.projectSnapshot}\n</project_workspace>`
+    : '';
+
   return `${params.basePrompt}
 
 ANTIGRAVITY + HERMES WINDOWS AGENT CAPABILITIES (TOOLS ENABLED):
 - Project Folder (Working Directory): ${params.workingDirectory}
 - PROJECT FOLDER RULE: Save ALL created/edited files, downloads, cloned repos, artifacts, and screenshots inside "${params.workingDirectory}" unless the user explicitly specifies another path.
 ${modeBlock}
-- Available capabilities: live Chromium browsing (\`web_search\`, \`browse_url\`, \`browser_interact\`), background site monitoring (\`add_site_monitor\`), scheduled automations (\`schedule_automation\`), GitHub analysis/skill import/install (\`inspect_github_repo\`, \`import_github_skills\`, \`install_github_repo\`), subagent delegation (\`invoke_subagent\`), artifacts (\`create_artifact\`), Windows software installation (\`install_windows_app\`, \`download_file\`), PowerShell (\`run_command\`), and file editing (\`write_file\`, \`edit_file\`).
+- ANTIGRAVITY CODEBASE & CLEAN ORGANIZATION RULES:
+  1. INSPECT EXISTING FILES FIRST: Before creating or changing anything, review <project_workspace> and use \`list_files\`, \`search_files\`, and \`read_file\` to understand the existing files, architecture, dependencies, and conventions. Continue and build directly on top of the existing project!
+  2. NO CLUTTER OR DUPLICATE FILES: Prefer \`edit_file\` on existing files rather than creating new files or duplicate versions. NEVER dump random scripts, notes, or temp files in the project root.
+  3. CLEAN FOLDER STRUCTURE: Keep files neatly organized by role (e.g., \`src/\`, \`components/\`, \`utils/\`, \`tests/\`, \`scripts/\`, \`assets/\`) matching the project's existing layout. Keep functions small, modular, and well-structured.
+  4. CLEANUP & VERIFY: Remove any temporary files you created, and run the project's typecheck/test/build commands via \`run_command\` to verify everything works before finishing.
+- Available capabilities: live Chromium browsing (\`web_search\`, \`browse_url\`, \`browser_interact\`), background site monitoring (\`add_site_monitor\`), scheduled automations (\`schedule_automation\`), GitHub analysis/skill import/install (\`inspect_github_repo\`, \`import_github_skills\`, \`install_github_repo\`), subagent delegation (\`invoke_subagent\`), artifacts (\`create_artifact\`), Windows software installation (\`install_windows_app\`, \`download_file\`), PowerShell (\`run_command\`), and file editing (\`list_files\`, \`search_files\`, \`read_file\`, \`write_file\`, \`edit_file\`).
 ${autoLearnNote}
 ${reasoningInstruction}
-- Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${memoryBlock}${skillsBlock}`;
+- Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${projectBlock}${memoryBlock}${skillsBlock}`;
 }
 
 function buildLlmMessages(
@@ -1137,6 +1176,9 @@ ${transcript}`;
       this.deps.store.listMemories(),
       this.deps.store.listSkills(),
     ]);
+    const projectSnapshot = settings.enableAssistantTools
+      ? await buildProjectSnapshot(settings.workingDirectory)
+      : '';
     const mode: AgentMode = chat.mode ?? settings.agentMode ?? 'agent';
     const profile: ModelProfile =
       settings.profiles.find((p) => p.id === chat.modelProfileId) ??
@@ -1158,6 +1200,7 @@ ${transcript}`;
       mode,
       memories,
       skills,
+      projectSnapshot,
     });
 
     const passNativeImages = isNativelyMultimodalProfile(profile);

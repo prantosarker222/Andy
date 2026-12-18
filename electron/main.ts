@@ -338,7 +338,7 @@ function registerIpc() {
     const target = dirPath ? path.resolve(s.workingDirectory, dirPath) : s.workingDirectory;
     const entries = await fs.readdir(target, { withFileTypes: true }).catch(() => []);
     const list: WorkspaceEntry[] = entries
-      .filter((ent) => ent.name !== 'node_modules' && ent.name !== '.git')
+      .filter((ent) => ent.name !== 'node_modules' && ent.name !== '.git' && ent.name !== '.andy')
       .slice(0, 200)
       .map((ent) => {
         const fullPath = path.join(target, ent.name);
