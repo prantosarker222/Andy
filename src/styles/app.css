@@ -251,6 +251,207 @@ textarea {
   color: var(--text-secondary);
 }
 
+.steps-bar {
+  margin: 10px 24px 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  max-width: 780px;
+  align-self: center;
+  width: calc(100% - 48px);
+}
+
+.tool-card {
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.tool-card-head {
+  padding: 7px 11px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.tool-card-head:hover {
+  background: var(--bg-hover);
+}
+
+.tool-card-body {
+  padding: 8px 11px;
+  border-top: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+  color: var(--text-secondary);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.approval-card {
+  margin: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.13);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.thinking-group {
+  display: inline-flex;
+  align-items: center;
+  height: 27px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  gap: 2px;
+}
+
+.thinking-chip {
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.thinking-chip:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.thinking-chip.active {
+  background: var(--violet-soft);
+  color: #ddd6fe;
+  border: 1px solid rgba(139, 92, 246, 0.45);
+}
+
+.drawer-tabs {
+  height: 40px;
+  padding: 0 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  overflow-x: auto;
+}
+
+.drawer-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.drawer-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.drawer-tab.active {
+  background: var(--teal-soft);
+  color: var(--text-primary);
+  border-color: rgba(20, 184, 166, 0.4);
+}
+
+.drawer-count {
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.16);
+}
+
+.drawer-card {
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+}
+
+.drawer-card:hover {
+  border-color: var(--border-strong);
+}
+
+.modal-head {
+  height: 46px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.focus-pill {
+  align-self: center;
+  margin-top: 8px;
+  padding: 4px 12px;
+  border-radius: 99px;
+  background: var(--bg-elevated);
+  border: 1px solid rgba(20, 184, 166, 0.35);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.plan-bar {
+  border-radius: 10px;
+  border: 1px solid rgba(20, 184, 166, 0.45);
+  background: var(--teal-soft);
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.slash-menu {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(780px, calc(100% - 48px));
+  margin-bottom: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 6px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  z-index: 30;
+}
+
+.thinking-chip.active-teal {
+  background: var(--teal-soft);
+  color: #99f6e4;
+  border: 1px solid rgba(20, 184, 166, 0.45);
+}
+
 .msg-actions {
   display: flex;
   align-items: center;

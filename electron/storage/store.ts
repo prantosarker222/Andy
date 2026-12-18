@@ -1,13 +1,19 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type {
   AnddySettings,
   ChatSession,
   ChatSessionSummary,
+  MemoryCategory,
+  MemoryFact,
   ModelProfile,
   NoteItem,
   Persona,
+  ScheduledJob,
+  SiteMonitor,
+  SkillItem,
   TaskItem,
 } from '../../shared/types';
 
@@ -63,11 +69,11 @@ const DEFAULT_PERSONAS: Persona[] = [
   {
     id: 'persona-anddy',
     name: 'Anddy',
-    description: 'Warm, sharp personal assistant for everyday tasks, notes, and answers.',
+    description: 'Autonomous Windows agent that runs commands, builds files, and manages tasks.',
     icon: 'sparkles',
     builtIn: true,
     systemPrompt:
-      'You are Anddy, a helpful, concise, and friendly Windows personal AI assistant. Help the user manage tasks, capture notes, brainstorm, draft messages, and solve problems clearly.',
+      'You are Anddy, an autonomous Windows AI agent and personal assistant. Follow the user’s instructions directly by executing commands, creating/editing files, opening apps or URLs, and managing tasks and notes.',
   },
   {
     id: 'persona-researcher',
@@ -105,6 +111,11 @@ const DEFAULT_SETTINGS: AnddySettings = {
   activePersonaId: DEFAULT_PERSONAS[0].id,
   enableAssistantTools: true,
   alwaysOnTop: false,
+  workingDirectory: os.homedir(),
+  autoApproveActions: false,
+  thinkingEffort: 'high',
+  autoLearnBrain: true,
+  agentMode: 'agent',
 };
 
 export class AnddyStore {
@@ -113,6 +124,12 @@ export class AnddyStore {
   private chatsDir: string;
   private tasksPath: string;
   private notesPath: string;
+  private skillsPath: string;
+  private skillsDir: string;
+  private memoriesPath: string;
+  private memoryMdPath: string;
+  private monitorsPath: string;
+  private automationsPath: string;
   private safeStorage?: SafeStorageLike;
 
   constructor(userDataDir: string, safeStorage?: SafeStorageLike) {
@@ -121,12 +138,19 @@ export class AnddyStore {
     this.chatsDir = path.join(this.baseDir, 'chats');
     this.tasksPath = path.join(this.baseDir, 'tasks.json');
     this.notesPath = path.join(this.baseDir, 'notes.json');
+    this.skillsPath = path.join(this.baseDir, 'skills.json');
+    this.skillsDir = path.join(this.baseDir, 'skills');
+    this.memoriesPath = path.join(this.baseDir, 'brain-memories.json');
+    this.memoryMdPath = path.join(this.baseDir, 'MEMORY.md');
+    this.monitorsPath = path.join(this.baseDir, 'monitors.json');
+    this.automationsPath = path.join(this.baseDir, 'automations.json');
     this.safeStorage = safeStorage;
   }
 
   private async ensureDirs() {
     await fs.mkdir(this.baseDir, { recursive: true });
     await fs.mkdir(this.chatsDir, { recursive: true });
+    await fs.mkdir(this.skillsDir, { recursive: true });
   }
 
   private encryptSecret(plain: string): string {
@@ -177,6 +201,23 @@ export class AnddyStore {
             : personas[0].id,
         enableAssistantTools: parsed.enableAssistantTools ?? true,
         alwaysOnTop: Boolean(parsed.alwaysOnTop),
+        workingDirectory:
+          typeof parsed.workingDirectory === 'string' && parsed.workingDirectory.trim()
+            ? parsed.workingDirectory
+            : os.homedir(),
+        autoApproveActions: Boolean(parsed.autoApproveActions),
+        thinkingEffort:
+          parsed.thinkingEffort === 'off' ||
+          parsed.thinkingEffort === 'low' ||
+          parsed.thinkingEffort === 'medium' ||
+          parsed.thinkingEffort === 'high'
+            ? parsed.thinkingEffort
+            : 'high',
+        autoLearnBrain: parsed.autoLearnBrain ?? true,
+        agentMode:
+          parsed.agentMode === 'plan' || parsed.agentMode === 'goal' || parsed.agentMode === 'agent'
+            ? parsed.agentMode
+            : 'agent',
       };
     } catch {
       const initial = structuredClone(DEFAULT_SETTINGS);
@@ -383,5 +424,260 @@ export class AnddyStore {
   async deleteNote(id: string): Promise<NoteItem[]> {
     const notes = await this.listNotes();
     return this.writeNotes(notes.filter((n) => n.id !== id));
+  }
+
+  // --- Skills (SKILL.md) ---
+  async listSkills(): Promise<SkillItem[]> {
+    await this.ensureDirs();
+    try {
+      const raw = await fs.readFile(this.skillsPath, 'utf8');
+      return JSON.parse(raw) as SkillItem[];
+    } catch {
+      return [];
+    }
+  }
+
+  private async writeSkills(skills: SkillItem[]): Promise<SkillItem[]> {
+    await this.ensureDirs();
+    await fs.writeFile(this.skillsPath, JSON.stringify(skills, null, 2), 'utf8');
+    return skills;
+  }
+
+  private makeSlug(raw: string): string {
+    return (
+      raw
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48) || `skill-${Date.now()}`
+    );
+  }
+
+  async saveSkill(input: {
+    id?: string;
+    slug?: string;
+    name: string;
+    description: string;
+    content: string;
+    sourceUrl?: string;
+    enabled?: boolean;
+    autoLearned?: boolean;
+  }): Promise<SkillItem[]> {
+    const skills = await this.listSkills();
+    const slug = this.makeSlug(input.slug || input.name);
+    const now = Date.now();
+    const existingIdx = skills.findIndex((s) => (input.id && s.id === input.id) || s.slug === slug);
+
+    let item: SkillItem;
+    let next: SkillItem[];
+    if (existingIdx !== -1) {
+      const prev = skills[existingIdx];
+      item = {
+        ...prev,
+        slug,
+        name: input.name.trim() || prev.name,
+        description: input.description.trim() || prev.description,
+        content: input.content,
+        sourceUrl: input.sourceUrl ?? prev.sourceUrl,
+        enabled: input.enabled ?? prev.enabled,
+        autoLearned: input.autoLearned ?? prev.autoLearned,
+        updatedAt: now,
+      };
+      next = [...skills];
+      next[existingIdx] = item;
+    } else {
+      item = {
+        id: `skill_${crypto.randomUUID().slice(0, 8)}`,
+        slug,
+        name: input.name.trim() || slug,
+        description: input.description.trim(),
+        content: input.content,
+        sourceUrl: input.sourceUrl,
+        enabled: input.enabled ?? true,
+        autoLearned: input.autoLearned,
+        updatedAt: now,
+      };
+      next = [item, ...skills];
+    }
+
+    await this.writeSkills(next);
+    const skillFolder = path.join(this.skillsDir, item.slug);
+    await fs.mkdir(skillFolder, { recursive: true });
+    const md = `---\nname: ${item.name}\ndescription: ${item.description}\n---\n\n${item.content}\n`;
+    await fs.writeFile(path.join(skillFolder, 'SKILL.md'), md, 'utf8');
+    return next;
+  }
+
+  async getSkillBySlug(slug: string): Promise<SkillItem | null> {
+    const skills = await this.listSkills();
+    const norm = slug.trim().toLowerCase();
+    return skills.find((s) => s.slug === norm || s.name.toLowerCase() === norm) ?? null;
+  }
+
+  async toggleSkill(id: string): Promise<SkillItem[]> {
+    const skills = await this.listSkills();
+    const next = skills.map((s) => (s.id === id ? { ...s, enabled: !s.enabled, updatedAt: Date.now() } : s));
+    return this.writeSkills(next);
+  }
+
+  async deleteSkill(id: string): Promise<SkillItem[]> {
+    const skills = await this.listSkills();
+    const target = skills.find((s) => s.id === id);
+    const next = await this.writeSkills(skills.filter((s) => s.id !== id));
+    if (target) {
+      await fs.rm(path.join(this.skillsDir, target.slug), { recursive: true, force: true });
+    }
+    return next;
+  }
+
+  // --- Hermes Brain Memory (MEMORY.md + structured JSON) ---
+  async listMemories(): Promise<MemoryFact[]> {
+    await this.ensureDirs();
+    try {
+      const raw = await fs.readFile(this.memoriesPath, 'utf8');
+      return JSON.parse(raw) as MemoryFact[];
+    } catch {
+      return [];
+    }
+  }
+
+  private async writeMemories(memories: MemoryFact[]): Promise<MemoryFact[]> {
+    await this.ensureDirs();
+    await fs.writeFile(this.memoriesPath, JSON.stringify(memories, null, 2), 'utf8');
+    const lines = ['# Anddy Brain Memory (MEMORY.md)', ''];
+    for (const m of memories) {
+      const tagStr = m.tags.length > 0 ? ` [${m.tags.join(', ')}]` : '';
+      lines.push(`- **${m.category}**: ${m.content}${tagStr}`);
+    }
+    await fs.writeFile(this.memoryMdPath, lines.join('\n') + '\n', 'utf8');
+    return memories;
+  }
+
+  async addMemory(category: MemoryCategory, content: string, tags: string[] = []): Promise<MemoryFact[]> {
+    const trimmed = content.trim();
+    if (!trimmed) return this.listMemories();
+    const memories = await this.listMemories();
+    const norm = trimmed.toLowerCase();
+    const existing = memories.find((m) => m.content.trim().toLowerCase() === norm);
+    const now = Date.now();
+    if (existing) {
+      const next = memories.map((m) =>
+        m.id === existing.id ? { ...m, category, tags: Array.from(new Set([...m.tags, ...tags])), updatedAt: now } : m,
+      );
+      return this.writeMemories(next);
+    }
+    const created: MemoryFact = {
+      id: `mem_${crypto.randomUUID().slice(0, 8)}`,
+      category,
+      content: trimmed,
+      tags,
+      createdAt: now,
+      updatedAt: now,
+    };
+    return this.writeMemories([created, ...memories]);
+  }
+
+  async searchMemories(query: string): Promise<MemoryFact[]> {
+    const memories = await this.listMemories();
+    const q = query.trim().toLowerCase();
+    if (!q) return memories;
+    return memories.filter(
+      (m) =>
+        m.content.toLowerCase().includes(q) ||
+        m.category.toLowerCase().includes(q) ||
+        m.tags.some((t) => t.toLowerCase().includes(q)),
+    );
+  }
+
+  async deleteMemory(id: string): Promise<MemoryFact[]> {
+    const memories = await this.listMemories();
+    return this.writeMemories(memories.filter((m) => m.id !== id));
+  }
+
+  // --- Website Monitors ---
+  async listMonitors(): Promise<SiteMonitor[]> {
+    await this.ensureDirs();
+    try {
+      const raw = await fs.readFile(this.monitorsPath, 'utf8');
+      return JSON.parse(raw) as SiteMonitor[];
+    } catch {
+      return [];
+    }
+  }
+
+  async saveMonitors(monitors: SiteMonitor[]): Promise<SiteMonitor[]> {
+    await this.ensureDirs();
+    await fs.writeFile(this.monitorsPath, JSON.stringify(monitors, null, 2), 'utf8');
+    return monitors;
+  }
+
+  async addMonitor(input: {
+    name: string;
+    url: string;
+    intervalMinutes: number;
+    keyword?: string;
+  }): Promise<SiteMonitor[]> {
+    const monitors = await this.listMonitors();
+    const item: SiteMonitor = {
+      id: `mon_${crypto.randomUUID().slice(0, 8)}`,
+      name: input.name.trim() || input.url,
+      url: input.url.trim(),
+      intervalMinutes: Math.max(1, Math.round(input.intervalMinutes || 5)),
+      keyword: input.keyword?.trim() || undefined,
+      enabled: true,
+      state: 'idle',
+      history: [],
+    };
+    return this.saveMonitors([item, ...monitors]);
+  }
+
+  async toggleMonitor(id: string): Promise<SiteMonitor[]> {
+    const monitors = await this.listMonitors();
+    return this.saveMonitors(monitors.map((m) => (m.id === id ? { ...m, enabled: !m.enabled } : m)));
+  }
+
+  async deleteMonitor(id: string): Promise<SiteMonitor[]> {
+    const monitors = await this.listMonitors();
+    return this.saveMonitors(monitors.filter((m) => m.id !== id));
+  }
+
+  // --- Scheduled Automations ---
+  async listAutomations(): Promise<ScheduledJob[]> {
+    await this.ensureDirs();
+    try {
+      const raw = await fs.readFile(this.automationsPath, 'utf8');
+      return JSON.parse(raw) as ScheduledJob[];
+    } catch {
+      return [];
+    }
+  }
+
+  async saveAutomations(jobs: ScheduledJob[]): Promise<ScheduledJob[]> {
+    await this.ensureDirs();
+    await fs.writeFile(this.automationsPath, JSON.stringify(jobs, null, 2), 'utf8');
+    return jobs;
+  }
+
+  async addAutomation(input: { name: string; prompt: string; intervalMinutes: number }): Promise<ScheduledJob[]> {
+    const jobs = await this.listAutomations();
+    const item: ScheduledJob = {
+      id: `auto_${crypto.randomUUID().slice(0, 8)}`,
+      name: input.name.trim() || 'Scheduled Task',
+      prompt: input.prompt.trim(),
+      intervalMinutes: Math.max(1, Math.round(input.intervalMinutes || 60)),
+      enabled: true,
+      createdAt: Date.now(),
+    };
+    return this.saveAutomations([item, ...jobs]);
+  }
+
+  async toggleAutomation(id: string): Promise<ScheduledJob[]> {
+    const jobs = await this.listAutomations();
+    return this.saveAutomations(jobs.map((j) => (j.id === id ? { ...j, enabled: !j.enabled } : j)));
+  }
+
+  async deleteAutomation(id: string): Promise<ScheduledJob[]> {
+    const jobs = await this.listAutomations();
+    return this.saveAutomations(jobs.filter((j) => j.id !== id));
   }
 }

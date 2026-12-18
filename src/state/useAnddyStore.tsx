@@ -1,12 +1,25 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type {
+  AgentMode,
   AnddySettings,
+  ApprovalDecision,
+  ApprovalRequest,
+  ArtifactItem,
   ChatAttachment,
   ChatSession,
   ChatSessionSummary,
+  FileChangeRecord,
+  MemoryCategory,
+  MemoryFact,
   NoteItem,
+  ScheduledJob,
+  SiteMonitor,
+  SkillItem,
   TaskItem,
+  ThinkingEffort,
 } from '../../shared/types';
+
+export type DrawerTab = 'tasks' | 'notes' | 'files' | 'skills' | 'brain' | 'monitor';
 
 interface AnddyContextValue {
   settings: AnddySettings | null;
@@ -14,13 +27,27 @@ interface AnddyContextValue {
   activeChat: ChatSession | null;
   tasks: TaskItem[];
   notes: NoteItem[];
+  skills: SkillItem[];
+  memories: MemoryFact[];
+  monitors: SiteMonitor[];
+  automations: ScheduledJob[];
   isStreaming: boolean;
+  isReflecting: boolean;
+  pendingApproval: ApprovalRequest | null;
   showDrawer: boolean;
   setShowDrawer: (v: boolean) => void;
-  drawerTab: 'tasks' | 'notes';
-  setDrawerTab: (t: 'tasks' | 'notes') => void;
+  drawerTab: DrawerTab;
+  setDrawerTab: (t: DrawerTab) => void;
   showSettings: boolean;
   setShowSettings: (v: boolean) => void;
+  showCommandPalette: boolean;
+  setShowCommandPalette: (v: boolean) => void;
+  viewingArtifact: ArtifactItem | null;
+  setViewingArtifact: (a: ArtifactItem | null) => void;
+  viewingDiff: FileChangeRecord | null;
+  setViewingDiff: (d: FileChangeRecord | null) => void;
+  viewingFile: { filePath: string; content: string } | null;
+  setViewingFile: (f: { filePath: string; content: string } | null) => void;
   attachments: ChatAttachment[];
   pickAttachment: () => Promise<void>;
   removeAttachment: (idx: number) => void;
@@ -34,6 +61,13 @@ interface AnddyContextValue {
   sendMessage: (prompt: string) => Promise<void>;
   regenerateLast: () => Promise<void>;
   stopStreaming: () => Promise<void>;
+  approveAction: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
+  approvePlan: () => Promise<void>;
+  revertFileChange: (changeId: string) => Promise<void>;
+  compactActiveChat: () => Promise<void>;
+  openFileViewer: (filePath: string) => Promise<void>;
+  saveFileViewer: () => Promise<void>;
+  attachFileFromViewer: () => void;
 
   addTask: (title: string, dueHint?: string) => Promise<void>;
   toggleTask: (id: string) => Promise<void>;
@@ -42,11 +76,44 @@ interface AnddyContextValue {
   saveNote: (note: { id?: string; title: string; content: string; tags?: string[] }) => Promise<void>;
   deleteNote: (id: string) => Promise<void>;
 
+  saveSkill: (skill: {
+    id?: string;
+    slug?: string;
+    name: string;
+    description: string;
+    content: string;
+  }) => Promise<void>;
+  toggleSkill: (id: string) => Promise<void>;
+  deleteSkill: (id: string) => Promise<void>;
+  importSkillsFromGitHub: (
+    repoOrUrl: string,
+    specificPath?: string,
+  ) => Promise<{ imported: number; skills: SkillItem[]; message: string }>;
+
+  addMemory: (category: MemoryCategory, content: string, tags?: string[]) => Promise<void>;
+  deleteMemory: (id: string) => Promise<void>;
+  reflectOnActiveChat: () => Promise<{ addedMemories: number; addedSkills: number }>;
+
+  addMonitor: (input: { name: string; url: string; intervalMinutes: number; keyword?: string }) => Promise<void>;
+  toggleMonitor: (id: string) => Promise<void>;
+  checkMonitorNow: (id: string) => Promise<void>;
+  deleteMonitor: (id: string) => Promise<void>;
+
+  addAutomation: (input: { name: string; prompt: string; intervalMinutes: number }) => Promise<void>;
+  toggleAutomation: (id: string) => Promise<void>;
+  runAutomationNow: (id: string) => Promise<void>;
+  deleteAutomation: (id: string) => Promise<void>;
+
   saveSettings: (next: AnddySettings) => Promise<void>;
   setActiveModelProfile: (profileId: string) => Promise<void>;
   setActivePersona: (personaId: string) => Promise<void>;
   toggleAlwaysOnTop: () => Promise<void>;
   toggleAssistantTools: () => Promise<void>;
+  toggleAutoApprove: () => Promise<void>;
+  toggleAutoLearnBrain: () => Promise<void>;
+  setThinkingEffort: (effort: ThinkingEffort) => Promise<void>;
+  setAgentMode: (mode: AgentMode) => Promise<void>;
+  pickWorkingDirectory: () => Promise<void>;
 }
 
 const AnddyContext = createContext<AnddyContextValue | null>(null);
@@ -57,10 +124,20 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [activeChat, setActiveChat] = useState<ChatSession | null>(null);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [notes, setNotes] = useState<NoteItem[]>([]);
+  const [skills, setSkills] = useState<SkillItem[]>([]);
+  const [memories, setMemories] = useState<MemoryFact[]>([]);
+  const [monitors, setMonitors] = useState<SiteMonitor[]>([]);
+  const [automations, setAutomations] = useState<ScheduledJob[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [isReflecting, setIsReflecting] = useState(false);
+  const [pendingApproval, setPendingApproval] = useState<ApprovalRequest | null>(null);
   const [showDrawer, setShowDrawer] = useState(true);
-  const [drawerTab, setDrawerTab] = useState<'tasks' | 'notes'>('tasks');
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>('tasks');
   const [showSettings, setShowSettings] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [viewingArtifact, setViewingArtifact] = useState<ArtifactItem | null>(null);
+  const [viewingDiff, setViewingDiff] = useState<FileChangeRecord | null>(null);
+  const [viewingFile, setViewingFile] = useState<{ filePath: string; content: string } | null>(null);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
 
   const refreshChats = useCallback(async () => {
@@ -69,16 +146,24 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   useEffect(() => {
     void (async () => {
-      const [s, chatList, t, n] = await Promise.all([
+      const [s, chatList, t, n, sk, mem, mon, autoJobs] = await Promise.all([
         window.anddy.settings.get(),
         window.anddy.chats.list(),
         window.anddy.tasks.list(),
         window.anddy.notes.list(),
+        window.anddy.skills.list(),
+        window.anddy.brain.listMemories(),
+        window.anddy.monitors.list(),
+        window.anddy.automations.list(),
       ]);
       setSettings(s);
       setChats(chatList);
       setTasks(t);
       setNotes(n);
+      setSkills(sk);
+      setMemories(mem);
+      setMonitors(mon);
+      setAutomations(autoJobs);
 
       if (chatList.length > 0) {
         const first = await window.anddy.chats.get(chatList[0].id);
@@ -95,6 +180,10 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   useEffect(() => {
     return window.anddy.assistant.onEvent((event) => {
+      if (event.type === 'approval_required') {
+        setPendingApproval(event.request);
+        return;
+      }
       if (event.type === 'tasks_updated') {
         setTasks(event.tasks);
         return;
@@ -103,11 +192,42 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setNotes(event.notes);
         return;
       }
+      if (event.type === 'skills_updated') {
+        setSkills(event.skills);
+        return;
+      }
+      if (event.type === 'memories_updated') {
+        setMemories(event.memories);
+        return;
+      }
+      if (event.type === 'monitors_updated') {
+        setMonitors(event.monitors);
+        return;
+      }
+      if (event.type === 'automations_updated') {
+        setAutomations(event.jobs);
+        return;
+      }
 
       setActiveChat((prev) => {
         if (!prev || prev.id !== event.chatId) return prev;
 
         switch (event.type) {
+          case 'steps_updated':
+            return { ...prev, steps: event.steps };
+          case 'focus_update':
+            return { ...prev, focusText: event.focusText };
+          case 'artifact_created':
+            return { ...prev, artifacts: [...(prev.artifacts ?? []), event.artifact] };
+          case 'file_changed':
+            return { ...prev, fileChanges: [...(prev.fileChanges ?? []), event.change] };
+          case 'plan_approval_required':
+            return {
+              ...prev,
+              messages: prev.messages.map((m) =>
+                m.id === event.messageId ? { ...m, awaitingPlanApproval: true } : m,
+              ),
+            };
           case 'text_delta': {
             const msgs = [...prev.messages];
             const idx = msgs.findIndex((m) => m.id === event.messageId);
@@ -163,6 +283,17 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             msgs[idx] = { ...cur, toolActivities: list };
             return { ...prev, messages: msgs };
           }
+          case 'tool_output_delta': {
+            const msgs = [...prev.messages];
+            const idx = msgs.findIndex((m) => m.id === event.messageId);
+            if (idx === -1) return prev;
+            const cur = msgs[idx];
+            const list = (cur.toolActivities ?? []).map((t) =>
+              t.id === event.toolId ? { ...t, result: (t.result || '') + event.delta } : t,
+            );
+            msgs[idx] = { ...cur, toolActivities: list };
+            return { ...prev, messages: msgs };
+          }
           case 'done':
             return event.chat;
           case 'error':
@@ -183,8 +314,12 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       });
 
+      if (event.type === 'artifact_created') {
+        setViewingArtifact(event.artifact);
+      }
       if (event.type === 'done' || event.type === 'error') {
         setIsStreaming(false);
+        setPendingApproval(null);
         void refreshChats();
       }
     });
@@ -277,6 +412,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         prompt,
         personaId: settings.activePersonaId,
         modelProfileId: settings.activeProfileId,
+        mode: settings.agentMode,
         attachments: atts,
       });
     },
@@ -293,7 +429,53 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!activeChat) return;
     await window.anddy.assistant.stop(activeChat.id);
     setIsStreaming(false);
+    setPendingApproval(null);
   }, [activeChat]);
+
+  const approveAction = useCallback(async (approvalId: string, decision: ApprovalDecision) => {
+    setPendingApproval(null);
+    await window.anddy.assistant.approveAction(approvalId, decision);
+  }, []);
+
+  const approvePlan = useCallback(async () => {
+    if (!activeChat) return;
+    setIsStreaming(true);
+    await window.anddy.assistant.approvePlan(activeChat.id);
+  }, [activeChat]);
+
+  const revertFileChange = useCallback(
+    async (changeId: string) => {
+      if (!activeChat) return;
+      const updated = await window.anddy.assistant.revertFileChange(activeChat.id, changeId);
+      setActiveChat(updated);
+    },
+    [activeChat],
+  );
+
+  const compactActiveChat = useCallback(async () => {
+    if (!activeChat) return;
+    const updated = await window.anddy.assistant.compactChat(activeChat.id);
+    setActiveChat(updated);
+  }, [activeChat]);
+
+  const openFileViewer = useCallback(async (filePath: string) => {
+    const res = await window.anddy.workspace.readFile(filePath);
+    if (!res.isBinary) {
+      setViewingFile({ filePath, content: res.content });
+    }
+  }, []);
+
+  const saveFileViewer = useCallback(async () => {
+    if (!viewingFile) return;
+    await window.anddy.workspace.writeFile(viewingFile.filePath, viewingFile.content);
+  }, [viewingFile]);
+
+  const attachFileFromViewer = useCallback(() => {
+    if (!viewingFile) return;
+    const name = viewingFile.filePath.split(/[\\/]/).pop() || viewingFile.filePath;
+    setAttachments((prev) => [...prev, { name, content: viewingFile.content.slice(0, 24000) }]);
+    setViewingFile(null);
+  }, [viewingFile]);
 
   const addTask = useCallback(async (title: string, dueHint?: string) => {
     setTasks(await window.anddy.tasks.add(title, dueHint));
@@ -316,6 +498,86 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const deleteNote = useCallback(async (id: string) => {
     setNotes(await window.anddy.notes.delete(id));
+  }, []);
+
+  const saveSkill = useCallback(
+    async (skill: { id?: string; slug?: string; name: string; description: string; content: string }) => {
+      setSkills(await window.anddy.skills.save(skill));
+    },
+    [],
+  );
+
+  const toggleSkill = useCallback(async (id: string) => {
+    setSkills(await window.anddy.skills.toggle(id));
+  }, []);
+
+  const deleteSkill = useCallback(async (id: string) => {
+    setSkills(await window.anddy.skills.delete(id));
+  }, []);
+
+  const importSkillsFromGitHub = useCallback(async (repoOrUrl: string, specificPath?: string) => {
+    const res = await window.anddy.skills.importFromGitHub(repoOrUrl, specificPath);
+    setSkills(res.skills);
+    return res;
+  }, []);
+
+  const addMemory = useCallback(async (category: MemoryCategory, content: string, tags?: string[]) => {
+    setMemories(await window.anddy.brain.addMemory(category, content, tags));
+  }, []);
+
+  const deleteMemory = useCallback(async (id: string) => {
+    setMemories(await window.anddy.brain.deleteMemory(id));
+  }, []);
+
+  const reflectOnActiveChat = useCallback(async () => {
+    if (!activeChat) return { addedMemories: 0, addedSkills: 0 };
+    setIsReflecting(true);
+    try {
+      const res = await window.anddy.brain.reflectOnChat(activeChat.id);
+      setMemories(await window.anddy.brain.listMemories());
+      setSkills(await window.anddy.skills.list());
+      return res;
+    } finally {
+      setIsReflecting(false);
+    }
+  }, [activeChat]);
+
+  const addMonitor = useCallback(
+    async (input: { name: string; url: string; intervalMinutes: number; keyword?: string }) => {
+      setMonitors(await window.anddy.monitors.add(input));
+    },
+    [],
+  );
+
+  const toggleMonitor = useCallback(async (id: string) => {
+    setMonitors(await window.anddy.monitors.toggle(id));
+  }, []);
+
+  const checkMonitorNow = useCallback(async (id: string) => {
+    setMonitors(await window.anddy.monitors.checkNow(id));
+  }, []);
+
+  const deleteMonitor = useCallback(async (id: string) => {
+    setMonitors(await window.anddy.monitors.delete(id));
+  }, []);
+
+  const addAutomation = useCallback(
+    async (input: { name: string; prompt: string; intervalMinutes: number }) => {
+      setAutomations(await window.anddy.automations.add(input));
+    },
+    [],
+  );
+
+  const toggleAutomation = useCallback(async (id: string) => {
+    setAutomations(await window.anddy.automations.toggle(id));
+  }, []);
+
+  const runAutomationNow = useCallback(async (id: string) => {
+    setAutomations(await window.anddy.automations.runNow(id));
+  }, []);
+
+  const deleteAutomation = useCallback(async (id: string) => {
+    setAutomations(await window.anddy.automations.delete(id));
   }, []);
 
   const saveSettings = useCallback(async (next: AnddySettings) => {
@@ -352,6 +614,52 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
   }, [settings]);
 
+  const toggleAutoApprove = useCallback(async () => {
+    if (!settings) return;
+    setSettings(
+      await window.anddy.settings.save({ ...settings, autoApproveActions: !settings.autoApproveActions }),
+    );
+  }, [settings]);
+
+  const toggleAutoLearnBrain = useCallback(async () => {
+    if (!settings) return;
+    setSettings(await window.anddy.settings.save({ ...settings, autoLearnBrain: !settings.autoLearnBrain }));
+  }, [settings]);
+
+  const setThinkingEffort = useCallback(
+    async (effort: ThinkingEffort) => {
+      if (!settings) return;
+      setSettings(await window.anddy.settings.save({ ...settings, thinkingEffort: effort }));
+    },
+    [settings],
+  );
+
+  const setAgentMode = useCallback(
+    async (mode: AgentMode) => {
+      if (!settings) return;
+      setSettings(await window.anddy.settings.save({ ...settings, agentMode: mode }));
+    },
+    [settings],
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowCommandPalette((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const pickWorkingDirectory = useCallback(async () => {
+    if (!settings) return;
+    const folder = await window.anddy.dialog.pickFolder();
+    if (!folder) return;
+    setSettings(await window.anddy.settings.save({ ...settings, workingDirectory: folder }));
+  }, [settings]);
+
   return (
     <AnddyContext.Provider
       value={{
@@ -360,13 +668,27 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         activeChat,
         tasks,
         notes,
+        skills,
+        memories,
+        monitors,
+        automations,
         isStreaming,
+        isReflecting,
+        pendingApproval,
         showDrawer,
         setShowDrawer,
         drawerTab,
         setDrawerTab,
         showSettings,
         setShowSettings,
+        showCommandPalette,
+        setShowCommandPalette,
+        viewingArtifact,
+        setViewingArtifact,
+        viewingDiff,
+        setViewingDiff,
+        viewingFile,
+        setViewingFile,
         attachments,
         pickAttachment,
         removeAttachment,
@@ -378,16 +700,43 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         sendMessage,
         regenerateLast,
         stopStreaming,
+        approveAction,
+        approvePlan,
+        revertFileChange,
+        compactActiveChat,
+        openFileViewer,
+        saveFileViewer,
+        attachFileFromViewer,
         addTask,
         toggleTask,
         deleteTask,
         saveNote,
         deleteNote,
+        saveSkill,
+        toggleSkill,
+        deleteSkill,
+        importSkillsFromGitHub,
+        addMemory,
+        deleteMemory,
+        reflectOnActiveChat,
+        addMonitor,
+        toggleMonitor,
+        checkMonitorNow,
+        deleteMonitor,
+        addAutomation,
+        toggleAutomation,
+        runAutomationNow,
+        deleteAutomation,
         saveSettings,
         setActiveModelProfile,
         setActivePersona,
         toggleAlwaysOnTop,
         toggleAssistantTools,
+        toggleAutoApprove,
+        toggleAutoLearnBrain,
+        setThinkingEffort,
+        setAgentMode,
+        pickWorkingDirectory,
       }}
     >
       {children}

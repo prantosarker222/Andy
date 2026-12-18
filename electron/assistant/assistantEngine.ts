@@ -1,79 +1,499 @@
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import type {
+  AgentMode,
+  AgentStep,
+  ApprovalDecision,
+  ArtifactItem,
   ChatAttachment,
   ChatMessage,
   ChatSession,
   ChatStreamEvent,
+  FileChangeRecord,
+  MemoryCategory,
+  MemoryFact,
   ModelProfile,
+  SkillItem,
+  ThinkingEffort,
   ToolActivity,
 } from '../../shared/types';
+import type { AutomationSchedulerService } from '../automation/schedulerService';
+import type { WebBrowserController } from '../browser/webAgent';
+import { webSearch } from '../browser/webAgent';
+import {
+  downloadAndExtractGitHubRepo,
+  importSkillsFromGitHub,
+  inspectGitHubRepo,
+} from '../github/githubInspector';
 import { streamCompletion } from '../llm/client';
 import type { LlmMessage, LlmToolDefinition } from '../llm/types';
+import type { SiteMonitorService } from '../monitor/siteMonitor';
 import { AnddyStore } from '../storage/store';
+import { computeLineDiff } from './diffUtil';
+
+const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'dist-electron', 'release', '__pycache__', '.venv']);
+
+const PLAN_MODE_BLOCKED_TOOLS = new Set([
+  'write_file',
+  'edit_file',
+  'delete_path',
+  'run_command',
+  'install_windows_app',
+  'install_github_repo',
+]);
+
+const MID_TASK_NARRATION_REGEX =
+  /\b(next[,]?\s+i\s+will|now\s+i\s+will|let\s+me\s+now|proceeding\s+to|i'll\s+now|now\s+let's|going\s+to\s+run|next\s+step\s+is|i\s+will\s+now)\b/i;
 
 export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
+  // --- Antigravity Planning, Focus, Artifacts, Subagents & Automations ---
   {
-    name: 'add_task',
-    description: 'Add a personal task or to-do reminder for the user.',
+    name: 'update_focus',
+    description: 'Update the live status summary pill shown to the user while you work (3-8 words).',
     parameters: {
       type: 'object',
       properties: {
-        title: { type: 'string', description: 'Short task title.' },
-        dueHint: { type: 'string', description: 'Optional time/date hint like "today 5pm" or "Friday".' },
+        focusText: { type: 'string', description: 'Concise present-participle phrase, e.g. "Building backend server".' },
+      },
+      required: ['focusText'],
+    },
+  },
+  {
+    name: 'update_steps',
+    description: 'Update the live multi-step checklist displayed at the top of the chat.',
+    parameters: {
+      type: 'object',
+      properties: {
+        steps: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'failed'] },
+            },
+            required: ['title', 'status'],
+          },
+        },
+      },
+      required: ['steps'],
+    },
+  },
+  {
+    name: 'create_artifact',
+    description:
+      'Create a rich Markdown, interactive HTML preview, Implementation Plan, or Walkthrough artifact shown in a dedicated viewer.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Artifact title.' },
+        kind: { type: 'string', enum: ['plan', 'markdown', 'html', 'walkthrough'] },
+        content: { type: 'string', description: 'Full Markdown or HTML document.' },
+      },
+      required: ['title', 'kind', 'content'],
+    },
+  },
+  {
+    name: 'invoke_subagent',
+    description:
+      'Delegate a focused subtask (research, file audit, or independent module implementation) to an isolated worker subagent and return its report.',
+    parameters: {
+      type: 'object',
+      properties: {
+        role: { type: 'string', description: 'Short worker role, e.g. "Codebase Researcher" or "Test Writer".' },
+        prompt: { type: 'string', description: 'Clear task and what to return.' },
+        allowWrites: { type: 'boolean', description: 'Allow the subagent to write/edit files (default false).' },
+      },
+      required: ['role', 'prompt'],
+    },
+  },
+  {
+    name: 'schedule_automation',
+    description: 'Schedule a recurring autonomous background prompt on an interval (in minutes).',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Automation name.' },
+        prompt: { type: 'string', description: 'Prompt Anddy should execute automatically each interval.' },
+        intervalMinutes: { type: 'integer', description: 'Run interval in minutes (minimum 1).' },
+      },
+      required: ['name', 'prompt', 'intervalMinutes'],
+    },
+  },
+  {
+    name: 'list_automations',
+    description: 'List all scheduled background automations.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'delete_automation',
+    description: 'Delete a scheduled automation by id or name.',
+    parameters: {
+      type: 'object',
+      properties: { idOrName: { type: 'string' } },
+      required: ['idOrName'],
+    },
+  },
+  // --- Web Browsing & Search ---
+  {
+    name: 'web_search',
+    description: 'Search the live web (DuckDuckGo) and return top titles, URLs, and snippets.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Search query.' },
+        maxResults: { type: 'integer', description: 'Max results (default 8).' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'browse_url',
+    description:
+      'Visit any website using Anddy’s built-in Chromium browser, wait for JS rendering, and extract title, readable text, and links.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Website URL to visit.' },
+        visible: { type: 'boolean', description: 'Set true to open the browser window visibly on screen.' },
+        waitMs: { type: 'integer', description: 'Optional extra wait in milliseconds after load (default 800).' },
+      },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'browser_interact',
+    description:
+      'Interact with the currently open Chromium browser page (click selector, type into input, scroll, get_text, screenshot, eval JS, show, hide, close).',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['click', 'type', 'scroll', 'get_text', 'eval', 'screenshot', 'show', 'hide', 'close'],
+        },
+        selector: { type: 'string', description: 'CSS selector for click or type.' },
+        text: { type: 'string', description: 'Text to type into selector.' },
+        script: { type: 'string', description: 'JavaScript snippet for eval.' },
+      },
+      required: ['action'],
+    },
+  },
+  // --- Website Monitoring ---
+  {
+    name: 'add_site_monitor',
+    description: 'Start background monitoring for a website or API URL.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        url: { type: 'string' },
+        intervalMinutes: { type: 'integer' },
+        keyword: { type: 'string' },
+      },
+      required: ['name', 'url'],
+    },
+  },
+  {
+    name: 'list_site_monitors',
+    description: 'List all configured website monitors and their status/history.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'check_site_monitor',
+    description: 'Run an immediate check on a website monitor by id or name.',
+    parameters: {
+      type: 'object',
+      properties: { idOrName: { type: 'string' } },
+      required: ['idOrName'],
+    },
+  },
+  {
+    name: 'remove_site_monitor',
+    description: 'Delete a website monitor by id or name.',
+    parameters: {
+      type: 'object',
+      properties: { idOrName: { type: 'string' } },
+      required: ['idOrName'],
+    },
+  },
+  // --- GitHub Analysis, Install & Skills ---
+  {
+    name: 'inspect_github_repo',
+    description:
+      'Analyze any GitHub repository URL or owner/repo: reads metadata, README, project type, structure, and any SKILL.md files.',
+    parameters: {
+      type: 'object',
+      properties: { repoOrUrl: { type: 'string' } },
+      required: ['repoOrUrl'],
+    },
+  },
+  {
+    name: 'import_github_skills',
+    description:
+      'Download and permanently integrate SKILL.md skill(s) (or README knowledge) from a GitHub repo or skill URL into Anddy.',
+    parameters: {
+      type: 'object',
+      properties: {
+        repoOrUrl: { type: 'string' },
+        specificPath: { type: 'string' },
+      },
+      required: ['repoOrUrl'],
+    },
+  },
+  {
+    name: 'install_github_repo',
+    description:
+      'Download a GitHub repository into the working directory (no git CLI required) and optionally run its setup command. Requires approval.',
+    parameters: {
+      type: 'object',
+      properties: {
+        repoOrUrl: { type: 'string' },
+        installCommand: { type: 'string' },
+      },
+      required: ['repoOrUrl'],
+    },
+  },
+  {
+    name: 'list_skills',
+    description: 'List all saved skills installed or learned inside Anddy.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'read_skill',
+    description: 'Read the full instructions of an installed skill by slug or name.',
+    parameters: {
+      type: 'object',
+      properties: { slug: { type: 'string' } },
+      required: ['slug'],
+    },
+  },
+  {
+    name: 'save_skill',
+    description: 'Save or refine a reusable SKILL.md inside Anddy.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        description: { type: 'string' },
+        content: { type: 'string' },
+        slug: { type: 'string' },
+      },
+      required: ['name', 'description', 'content'],
+    },
+  },
+  // --- Hermes Brain Persistent Memory ---
+  {
+    name: 'remember_fact',
+    description: 'Save a durable fact, preference, environment quirk, or lesson into persistent Hermes Brain (MEMORY.md).',
+    parameters: {
+      type: 'object',
+      properties: {
+        category: { type: 'string', enum: ['preference', 'environment', 'workflow', 'lesson', 'fact'] },
+        content: { type: 'string' },
+        tags: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['category', 'content'],
+    },
+  },
+  {
+    name: 'search_memory',
+    description: 'Search Anddy’s persistent Hermes Brain memories.',
+    parameters: {
+      type: 'object',
+      properties: { query: { type: 'string' } },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'forget_memory',
+    description: 'Remove an outdated memory by id or matching text.',
+    parameters: {
+      type: 'object',
+      properties: { idOrText: { type: 'string' } },
+      required: ['idOrText'],
+    },
+  },
+  // --- Windows System, Apps, Commands & Files ---
+  {
+    name: 'check_system_info',
+    description:
+      'Inspect the Windows environment: OS version, Home/Desktop paths, Working Directory, and installed tools (winget, choco, scoop, node, npm.cmd, npx.cmd, python, git).',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'install_windows_app',
+    description:
+      'Install a Windows desktop app, CLI tool, or package using winget, choco, npm, pip, or local .exe/.msi. Requires approval unless Auto-Run is enabled.',
+    parameters: {
+      type: 'object',
+      properties: {
+        packageName: { type: 'string' },
+        method: { type: 'string', enum: ['winget', 'choco', 'npm', 'pip', 'installer'] },
+        extraArgs: { type: 'string' },
+        runAsAdmin: { type: 'boolean' },
+      },
+      required: ['packageName'],
+    },
+  },
+  {
+    name: 'download_file',
+    description: 'Download a file or Windows installer from an https:// URL into the working folder.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string' },
+        destination: { type: 'string' },
+      },
+      required: ['url', 'destination'],
+    },
+  },
+  {
+    name: 'run_command',
+    description:
+      'Execute a Windows PowerShell command in the working directory (npm/npx auto-resolve to .cmd). Requires approval unless Auto-Run is enabled.',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string' },
+        cwd: { type: 'string' },
+      },
+      required: ['command'],
+    },
+  },
+  {
+    name: 'list_dir',
+    description: 'List files and folders inside a directory.',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string' } },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'read_file',
+    description: 'Read a text file, optionally limited to a line range.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        startLine: { type: 'integer' },
+        endLine: { type: 'integer' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'write_file',
+    description: 'Create or overwrite a file with the provided content (records reversible diff).',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        content: { type: 'string' },
+      },
+      required: ['path', 'content'],
+    },
+  },
+  {
+    name: 'edit_file',
+    description: 'Replace a unique exact snippet in an existing file (records reversible diff).',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        target: { type: 'string' },
+        replacement: { type: 'string' },
+      },
+      required: ['path', 'target', 'replacement'],
+    },
+  },
+  {
+    name: 'search_files',
+    description: 'Search text across files inside the working directory or specified folder.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        path: { type: 'string' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'delete_path',
+    description: 'Delete a file or directory. Requires approval unless Auto-Run is enabled.',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string' } },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'open_path_or_url',
+    description: 'Open a local file, folder, application, or http/https URL on Windows.',
+    parameters: {
+      type: 'object',
+      properties: { target: { type: 'string' } },
+      required: ['target'],
+    },
+  },
+  // --- Personal Tasks & Notes ---
+  {
+    name: 'add_task',
+    description: 'Add a personal task or to-do reminder.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        dueHint: { type: 'string' },
       },
       required: ['title'],
     },
   },
   {
     name: 'list_tasks',
-    description: 'List the user’s current tasks and completion status.',
-    parameters: {
-      type: 'object',
-      properties: {},
-    },
+    description: 'List current tasks.',
+    parameters: { type: 'object', properties: {} },
   },
   {
     name: 'complete_task',
-    description: 'Mark a task as completed by its id or title substring.',
+    description: 'Mark a task completed by id or title substring.',
     parameters: {
       type: 'object',
-      properties: {
-        query: { type: 'string', description: 'Task id or substring of task title.' },
-      },
+      properties: { query: { type: 'string' } },
       required: ['query'],
     },
   },
   {
     name: 'save_note',
-    description: 'Save a personal note to the user’s Notes drawer.',
+    description: 'Save a personal note to the Notes drawer.',
     parameters: {
       type: 'object',
       properties: {
-        title: { type: 'string', description: 'Note title.' },
-        content: { type: 'string', description: 'Note body in Markdown or plain text.' },
-        tags: { type: 'array', items: { type: 'string' }, description: 'Optional tags.' },
+        title: { type: 'string' },
+        content: { type: 'string' },
+        tags: { type: 'array', items: { type: 'string' } },
       },
       required: ['title', 'content'],
     },
   },
   {
     name: 'search_notes',
-    description: 'Search the user’s saved notes by keyword or tag.',
+    description: 'Search saved notes.',
     parameters: {
       type: 'object',
-      properties: {
-        query: { type: 'string', description: 'Search keyword (empty string lists recent notes).' },
-      },
+      properties: { query: { type: 'string' } },
       required: ['query'],
     },
   },
   {
     name: 'get_current_time',
-    description: 'Get the current local date, time, and timezone on the user’s Windows machine.',
-    parameters: {
-      type: 'object',
-      properties: {},
-    },
+    description: 'Get the current local date, time, and timezone.',
+    parameters: { type: 'object', properties: {} },
   },
 ];
 
@@ -81,18 +501,205 @@ export interface AssistantEngineDeps {
   store: AnddyStore;
   emit: (event: ChatStreamEvent) => void;
   llmStreamFn?: typeof streamCompletion;
+  commandRunnerFn?: (
+    command: string,
+    cwd: string,
+    signal: AbortSignal,
+    onOutputDelta?: (chunk: string) => void,
+  ) => Promise<{ exitCode: number; output: string }>;
+  openTargetFn?: (target: string) => Promise<void>;
+  browserController?: WebBrowserController;
+  monitorService?: SiteMonitorService;
+  schedulerService?: AutomationSchedulerService;
 }
 
-function buildLlmMessages(chat: ChatSession, systemPrompt: string): LlmMessage[] {
+interface PendingApproval {
+  chatId: string;
+  resolve: (decision: ApprovalDecision) => void;
+}
+
+const POWERSHELL_PRELUDE = [
+  'try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}',
+  'if (Get-Command npm.cmd -ErrorAction SilentlyContinue) { Set-Alias -Name npm -Value npm.cmd -Scope Script }',
+  'if (Get-Command npx.cmd -ErrorAction SilentlyContinue) { Set-Alias -Name npx -Value npx.cmd -Scope Script }',
+].join('; ');
+
+export async function runPowerShellCommand(
+  command: string,
+  cwd: string,
+  signal: AbortSignal,
+  onOutputDelta?: (chunk: string) => void,
+): Promise<{ exitCode: number; output: string }> {
+  return new Promise((resolve, reject) => {
+    const fullCommand = `${POWERSHELL_PRELUDE}; ${command}`;
+    const proc = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-Command', fullCommand], {
+      cwd,
+      windowsHide: true,
+    });
+
+    let stdout = '';
+    let stderr = '';
+    const maxBytes = 64 * 1024;
+    const append = (cur: string, chunk: Buffer) =>
+      cur.length >= maxBytes ? cur : (cur + chunk.toString('utf8')).slice(0, maxBytes);
+
+    proc.stdout.on('data', (d: Buffer) => {
+      stdout = append(stdout, d);
+      onOutputDelta?.(d.toString('utf8'));
+    });
+    proc.stderr.on('data', (d: Buffer) => {
+      stderr = append(stderr, d);
+      onOutputDelta?.(d.toString('utf8'));
+    });
+
+    const onAbort = () => {
+      if (proc.pid) {
+        spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true });
+      } else {
+        proc.kill();
+      }
+      reject(new DOMException('Command aborted', 'AbortError'));
+    };
+
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    proc.on('error', (err) => {
+      signal.removeEventListener('abort', onAbort);
+      reject(err);
+    });
+
+    proc.on('close', (code) => {
+      signal.removeEventListener('abort', onAbort);
+      const output = [stdout.trimEnd(), stderr.trimEnd() ? `STDERR:\n${stderr.trimEnd()}` : '']
+        .filter(Boolean)
+        .join('\n\n');
+      resolve({
+        exitCode: code ?? 0,
+        output: output || '(command exited with no output)',
+      });
+    });
+  });
+}
+
+function buildInstallCommand(
+  packageName: string,
+  method: string,
+  extraArgs?: string,
+  runAsAdmin?: boolean,
+): string {
+  const safePkg = packageName.replace(/"/g, '').trim();
+  const extra = extraArgs ? ` ${extraArgs.trim()}` : '';
+
+  switch (method) {
+    case 'choco': {
+      const args = `install "${safePkg}" -y${extra}`;
+      return runAsAdmin
+        ? `Start-Process choco.exe -ArgumentList '${args.replace(/'/g, "''")}' -Verb RunAs -Wait`
+        : `choco ${args}`;
+    }
+    case 'npm':
+      return `npm.cmd install -g "${safePkg}"${extra}`;
+    case 'pip':
+      return `python -m pip install "${safePkg}"${extra}`;
+    case 'installer': {
+      const isMsi = safePkg.toLowerCase().endsWith('.msi');
+      if (isMsi) {
+        const msiArgs = `/i "${safePkg}"${extra}`;
+        return runAsAdmin
+          ? `Start-Process msiexec.exe -ArgumentList '${msiArgs.replace(/'/g, "''")}' -Verb RunAs -Wait`
+          : `Start-Process msiexec.exe -ArgumentList '${msiArgs.replace(/'/g, "''")}' -Wait`;
+      }
+      const argPart = extra ? ` -ArgumentList '${extra.trim().replace(/'/g, "''")}'` : '';
+      return runAsAdmin
+        ? `Start-Process -FilePath "${safePkg}"${argPart} -Verb RunAs -Wait`
+        : `Start-Process -FilePath "${safePkg}"${argPart} -Wait`;
+    }
+    case 'winget':
+    default: {
+      const idFlag = safePkg.includes('.') ? `--id "${safePkg}"` : `"${safePkg}"`;
+      const wingetCmd = `winget install ${idFlag} --accept-package-agreements --accept-source-agreements${extra}`;
+      return runAsAdmin
+        ? `Start-Process winget.exe -ArgumentList 'install ${idFlag.replace(/'/g, "''")} --accept-package-agreements --accept-source-agreements${extra.replace(/'/g, "''")}' -Verb RunAs -Wait`
+        : wingetCmd;
+    }
+  }
+}
+
+function buildSystemPrompt(params: {
+  basePrompt: string;
+  workingDirectory: string;
+  toolsEnabled: boolean;
+  thinkingEffort: ThinkingEffort;
+  autoLearnBrain: boolean;
+  mode: AgentMode;
+  memories: MemoryFact[];
+  skills: SkillItem[];
+}): string {
+  if (!params.toolsEnabled) return params.basePrompt;
+
+  const modeBlock =
+    params.mode === 'plan'
+      ? `CURRENT MODE: PLANNING MODE
+- Inspect the environment/files read-only first (\`list_dir\`, \`read_file\`, \`search_files\`, \`inspect_github_repo\`, \`web_search\`).
+- Mutating tools (\`write_file\`, \`edit_file\`, \`delete_path\`, \`run_command\`, \`install_windows_app\`, \`install_github_repo\`) are LOCKED until the user clicks Approve.
+- Call \`update_steps\` and \`create_artifact\` with \`kind="plan"\`, then summarize the plan clearly and stop so the user can approve it.`
+      : params.mode === 'goal'
+        ? `CURRENT MODE: AUTONOMOUS GOAL MODE (END-TO-END CONTINUOUS EXECUTION)
+- Plan the full task with \`update_steps\`, update \`update_focus\` at each phase, and DO NOT STOP until EVERY step is marked "done" and verified by running tests/builds/checks.
+- Never stop after narrating what you will do next — always emit the next tool call directly until the entire goal is finished.`
+        : `CURRENT MODE: AUTONOMOUS AGENT MODE
+- Execute the user's request completely end-to-end without stopping mid-task to narrate.
+- For multi-step builds, call \`update_steps\` early and update step statuses to "done" as you complete and verify each one.`;
+
+  const reasoningInstruction =
+    params.thinkingEffort === 'high'
+      ? '- Think deeply before each phase: inspect prerequisites, handle Windows edge cases, and verify every build/test output.'
+      : '- Reason clearly and verify tool outputs.';
+
+  const memoryBlock =
+    params.memories.length > 0
+      ? `\n<hermes_brain_memory>\n${params.memories
+          .slice(0, 25)
+          .map((m) => `- [${m.category}] ${m.content}`)
+          .join('\n')}\n</hermes_brain_memory>`
+      : '';
+
+  const enabledSkills = params.skills.filter((s) => s.enabled);
+  const skillsBlock =
+    enabledSkills.length > 0
+      ? `\n<installed_skills>\n${enabledSkills
+          .slice(0, 30)
+          .map((s) => `- ${s.slug} (${s.name}): ${s.description}`)
+          .join('\n')}\nCall read_skill(slug) whenever a task matches one of these skills.\n</installed_skills>`
+      : '';
+
+  const autoLearnNote = params.autoLearnBrain
+    ? '- HERMES SELF-LEARNING LOOP IS ON: Save durable user preferences/fixes via `remember_fact` and reusable workflows via `save_skill`.'
+    : '';
+
+  return `${params.basePrompt}
+
+ANTIGRAVITY + HERMES WINDOWS AGENT CAPABILITIES (TOOLS ENABLED):
+- Working Directory: ${params.workingDirectory}
+${modeBlock}
+- Available capabilities: live Chromium browsing (\`web_search\`, \`browse_url\`, \`browser_interact\`), background site monitoring (\`add_site_monitor\`), scheduled automations (\`schedule_automation\`), GitHub analysis/skill import/install (\`inspect_github_repo\`, \`import_github_skills\`, \`install_github_repo\`), subagent delegation (\`invoke_subagent\`), artifacts (\`create_artifact\`), Windows software installation (\`install_windows_app\`, \`download_file\`), PowerShell (\`run_command\`), and file editing (\`write_file\`, \`edit_file\`).
+${autoLearnNote}
+${reasoningInstruction}
+- Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${memoryBlock}${skillsBlock}`;
+}
+
+function buildLlmMessages(chat: ChatSession, systemPrompt: string, extraTurns: LlmMessage[] = []): LlmMessage[] {
   const out: LlmMessage[] = [{ role: 'system', content: systemPrompt }];
 
   for (const m of chat.messages) {
     if (m.role === 'user') {
       let text = m.content;
       if (m.attachments && m.attachments.length > 0) {
-        text += m.attachments
-          .map((a) => `\n\n--- Attached File: ${a.name} ---\n${a.content}`)
-          .join('');
+        text += m.attachments.map((a) => `\n\n--- Attached File: ${a.name} ---\n${a.content}`).join('');
       }
       out.push({ role: 'user', content: text });
     } else {
@@ -107,7 +714,7 @@ function buildLlmMessages(chat: ChatSession, systemPrompt: string): LlmMessage[]
         toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
       });
       for (const t of m.toolActivities ?? []) {
-        if (t.status !== 'running') {
+        if (t.status !== 'running' && t.status !== 'awaiting_approval') {
           out.push({
             role: 'tool',
             toolCallId: t.id,
@@ -118,15 +725,36 @@ function buildLlmMessages(chat: ChatSession, systemPrompt: string): LlmMessage[]
       }
     }
   }
-  return out;
+  return [...out, ...extraTurns];
+}
+
+function resolveTargetPath(baseDir: string, target: string): string {
+  const trimmed = (target || '.').trim();
+  return path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(baseDir, trimmed);
+}
+
+function looksBinary(buf: Buffer): boolean {
+  const len = Math.min(buf.length, 4096);
+  for (let i = 0; i < len; i++) {
+    if (buf[i] === 0) return true;
+  }
+  return false;
 }
 
 export class AssistantEngine {
   private deps: AssistantEngineDeps;
   private activeControllers = new Map<string, AbortController>();
+  private pendingApprovals = new Map<string, PendingApproval>();
+  private sessionAutoApprove = new Set<string>();
+  private schedulerService?: AutomationSchedulerService;
 
   constructor(deps: AssistantEngineDeps) {
     this.deps = deps;
+    this.schedulerService = deps.schedulerService;
+  }
+
+  setSchedulerService(svc: AutomationSchedulerService) {
+    this.schedulerService = svc;
   }
 
   stop(chatId: string) {
@@ -134,6 +762,12 @@ export class AssistantEngine {
     if (c) {
       c.abort();
       this.activeControllers.delete(chatId);
+    }
+    for (const [approvalId, pending] of this.pendingApprovals.entries()) {
+      if (pending.chatId === chatId) {
+        pending.resolve('reject');
+        this.pendingApprovals.delete(approvalId);
+      }
     }
   }
 
@@ -143,11 +777,19 @@ export class AssistantEngine {
     }
   }
 
+  resolveApproval(approvalId: string, decision: ApprovalDecision) {
+    const pending = this.pendingApprovals.get(approvalId);
+    if (!pending) return;
+    this.pendingApprovals.delete(approvalId);
+    pending.resolve(decision);
+  }
+
   async send(params: {
     chatId: string;
     prompt: string;
     personaId: string;
     modelProfileId: string;
+    mode?: AgentMode;
     attachments?: ChatAttachment[];
   }): Promise<void> {
     const chat = await this.deps.store.getChat(params.chatId);
@@ -155,6 +797,7 @@ export class AssistantEngine {
 
     chat.personaId = params.personaId;
     chat.modelProfileId = params.modelProfileId;
+    if (params.mode) chat.mode = params.mode;
     if (chat.messages.length === 0 && params.prompt.trim()) {
       chat.title = params.prompt.trim().slice(0, 44);
     }
@@ -168,6 +811,103 @@ export class AssistantEngine {
     });
     await this.deps.store.saveChat(chat);
     await this.runTurn(chat);
+  }
+
+  async approvePlan(chatId: string): Promise<void> {
+    const chat = await this.deps.store.getChat(chatId);
+    if (!chat) throw new Error('Chat not found.');
+
+    for (const m of chat.messages) {
+      if (m.awaitingPlanApproval) m.awaitingPlanApproval = false;
+    }
+    chat.mode = 'agent';
+    chat.messages.push({
+      id: `msg_${crypto.randomUUID().slice(0, 8)}`,
+      role: 'user',
+      content: 'Plan approved. Execute every step completely until verified and finished.',
+      timestamp: Date.now(),
+    });
+    await this.deps.store.saveChat(chat);
+    await this.runTurn(chat);
+  }
+
+  async revertFileChange(chatId: string, changeId: string): Promise<ChatSession> {
+    const chat = await this.deps.store.getChat(chatId);
+    if (!chat) throw new Error('Chat not found.');
+    const list = chat.fileChanges ?? [];
+    const change = list.find((c) => c.id === changeId);
+    if (!change) throw new Error('File change record not found.');
+
+    if (change.isNewFile) {
+      await fs.rm(change.filePath, { force: true });
+    } else {
+      await fs.mkdir(path.dirname(change.filePath), { recursive: true });
+      await fs.writeFile(change.filePath, change.beforeContent, 'utf8');
+    }
+    change.reverted = true;
+    return this.deps.store.saveChat(chat);
+  }
+
+  async compactChat(chatId: string): Promise<ChatSession> {
+    const chat = await this.deps.store.getChat(chatId);
+    if (!chat || chat.messages.length <= 4) {
+      if (!chat) throw new Error('Chat not found.');
+      return chat;
+    }
+    const settings = await this.deps.store.getSettings();
+    const profile: ModelProfile =
+      settings.profiles.find((p) => p.id === chat.modelProfileId) ??
+      settings.profiles.find((p) => p.id === settings.activeProfileId) ??
+      settings.profiles[0];
+
+    const older = chat.messages.slice(0, -3);
+    const kept = chat.messages.slice(-3);
+    const text = older.map((m) => `${m.role.toUpperCase()}: ${m.content.slice(0, 1200)}`).join('\n\n');
+
+    const streamFn = this.deps.llmStreamFn ?? streamCompletion;
+    const res = await streamFn(
+      profile,
+      {
+        messages: [
+          {
+            role: 'user',
+            content: `Summarize this earlier conversation into concise bullet points preserving decisions, file paths, and pending tasks:\n\n${text}`,
+          },
+        ],
+        thinkingEffort: 'low',
+      },
+      {},
+      AbortSignal.timeout(45000),
+    );
+
+    chat.messages = [
+      {
+        id: `msg_${crypto.randomUUID().slice(0, 8)}`,
+        role: 'assistant',
+        content: `**Compacted Context Summary:**\n\n${res.text.trim()}`,
+        timestamp: Date.now(),
+      },
+      ...kept,
+    ];
+    return this.deps.store.saveChat(chat);
+  }
+
+  async runAutomatedPrompt(prompt: string): Promise<string> {
+    const settings = await this.deps.store.getSettings();
+    const chat = await this.deps.store.createChat(settings.activePersonaId, settings.activeProfileId);
+    chat.mode = 'agent';
+    chat.title = `[Auto] ${prompt.slice(0, 36)}`;
+    chat.messages.push({
+      id: `msg_${crypto.randomUUID().slice(0, 8)}`,
+      role: 'user',
+      content: prompt,
+      timestamp: Date.now(),
+    });
+    await this.deps.store.saveChat(chat);
+    await this.runTurn(chat);
+    const final = await this.deps.store.getChat(chat.id);
+    const last = [...(final?.messages ?? [])].reverse().find((m) => m.role === 'assistant');
+    return last?.content || 'Completed';
   }
 
   async regenerate(chatId: string, personaId: string, modelProfileId: string): Promise<void> {
@@ -185,12 +925,108 @@ export class AssistantEngine {
     await this.runTurn(chat);
   }
 
+  async reflectAndLearn(chatId: string): Promise<{ addedMemories: number; addedSkills: number }> {
+    const chat = await this.deps.store.getChat(chatId);
+    if (!chat || chat.messages.length === 0) {
+      return { addedMemories: 0, addedSkills: 0 };
+    }
+    const [settings, existingMemories, existingSkills] = await Promise.all([
+      this.deps.store.getSettings(),
+      this.deps.store.listMemories(),
+      this.deps.store.listSkills(),
+    ]);
+    const profile: ModelProfile =
+      settings.profiles.find((p) => p.id === chat.modelProfileId) ??
+      settings.profiles.find((p) => p.id === settings.activeProfileId) ??
+      settings.profiles[0];
+
+    const transcript = chat.messages
+      .slice(-14)
+      .map((m) => `${m.role.toUpperCase()}: ${m.content.slice(0, 1400)}`)
+      .join('\n\n');
+
+    const prompt = `Analyze this conversation like Hermes Agent's self-improving brain and extract ONLY genuinely useful, reusable knowledge.
+Existing memories: ${existingMemories.map((m) => m.content).slice(0, 15).join(' | ') || '(none)'}
+Existing skills: ${existingSkills.map((s) => s.slug).join(', ') || '(none)'}
+
+Return ONLY valid JSON matching:
+{
+  "memories": [{ "category": "preference|environment|workflow|lesson|fact", "content": "...", "tags": ["..."] }],
+  "skills": [{ "name": "...", "description": "...", "content": "# Steps..." }]
+}
+If nothing durable was learned, return {"memories":[],"skills":[]}.
+
+Conversation:
+${transcript}`;
+
+    const streamFn = this.deps.llmStreamFn ?? streamCompletion;
+    const res = await streamFn(
+      profile,
+      { messages: [{ role: 'user', content: prompt }], thinkingEffort: 'medium' },
+      {},
+      AbortSignal.timeout(45000),
+    );
+
+    const jsonMatch = res.text.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) return { addedMemories: 0, addedSkills: 0 };
+
+    let parsed: {
+      memories?: Array<{ category?: string; content?: string; tags?: string[] }>;
+      skills?: Array<{ name?: string; description?: string; content?: string }>;
+    };
+    try {
+      parsed = JSON.parse(jsonMatch[0]);
+    } catch {
+      return { addedMemories: 0, addedSkills: 0 };
+    }
+
+    let addedMemories = 0;
+    for (const m of parsed.memories ?? []) {
+      if (!m.content?.trim()) continue;
+      const cat: MemoryCategory =
+        m.category === 'preference' ||
+        m.category === 'environment' ||
+        m.category === 'workflow' ||
+        m.category === 'lesson'
+          ? m.category
+          : 'fact';
+      await this.deps.store.addMemory(cat, m.content.trim(), Array.isArray(m.tags) ? m.tags.map(String) : []);
+      addedMemories += 1;
+    }
+
+    let addedSkills = 0;
+    for (const s of parsed.skills ?? []) {
+      if (!s.name?.trim() || !s.content?.trim()) continue;
+      await this.deps.store.saveSkill({
+        name: s.name.trim(),
+        description: (s.description || s.name).trim(),
+        content: s.content.trim(),
+        autoLearned: true,
+        enabled: true,
+      });
+      addedSkills += 1;
+    }
+
+    if (addedMemories > 0) {
+      this.deps.emit({ type: 'memories_updated', memories: await this.deps.store.listMemories() });
+    }
+    if (addedSkills > 0) {
+      this.deps.emit({ type: 'skills_updated', skills: await this.deps.store.listSkills() });
+    }
+    return { addedMemories, addedSkills };
+  }
+
   private async runTurn(chat: ChatSession): Promise<void> {
     this.stop(chat.id);
     const controller = new AbortController();
     this.activeControllers.set(chat.id, controller);
 
-    const settings = await this.deps.store.getSettings();
+    const [settings, memories, skills] = await Promise.all([
+      this.deps.store.getSettings(),
+      this.deps.store.listMemories(),
+      this.deps.store.listSkills(),
+    ]);
+    const mode: AgentMode = chat.mode ?? settings.agentMode ?? 'agent';
     const profile: ModelProfile =
       settings.profiles.find((p) => p.id === chat.modelProfileId) ??
       settings.profiles.find((p) => p.id === settings.activeProfileId) ??
@@ -202,11 +1038,27 @@ export class AssistantEngine {
 
     const streamFn = this.deps.llmStreamFn ?? streamCompletion;
     const tools = settings.enableAssistantTools ? ASSISTANT_TOOLS : undefined;
+    const systemPrompt = buildSystemPrompt({
+      basePrompt: persona.systemPrompt,
+      workingDirectory: settings.workingDirectory,
+      toolsEnabled: settings.enableAssistantTools,
+      thinkingEffort: settings.thinkingEffort,
+      autoLearnBrain: settings.autoLearnBrain,
+      mode,
+      memories,
+      skills,
+    });
+
+    const maxSteps = mode === 'goal' ? 80 : 45;
+    let consecutiveNudges = 0;
+    let planArtifactCreatedInTurn: string | undefined;
+    const continuationTurns: LlmMessage[] = [];
 
     try {
-      for (let step = 0; step < 8; step++) {
+      for (let step = 0; step < maxSteps; step++) {
         if (controller.signal.aborted) break;
 
+        const latestBeforeTurn = await this.deps.store.getSettings();
         const assistantMsg: ChatMessage = {
           id: `msg_${crypto.randomUUID().slice(0, 8)}`,
           role: 'assistant',
@@ -217,12 +1069,13 @@ export class AssistantEngine {
         };
         chat.messages.push(assistantMsg);
 
-        const llmMsgs = buildLlmMessages(chat, persona.systemPrompt);
-        llmMsgs.pop();
+        const llmMsgs = buildLlmMessages(chat, systemPrompt, continuationTurns);
+        // Remove the empty trailing assistant message just pushed; keep any prior continuationTurns
+        llmMsgs.splice(llmMsgs.length - continuationTurns.length - 1, 1);
 
         const res = await streamFn(
           profile,
-          { messages: llmMsgs, tools },
+          { messages: llmMsgs, tools, thinkingEffort: latestBeforeTurn.thinkingEffort },
           {
             onTextDelta: (delta) => {
               assistantMsg.content += delta;
@@ -237,8 +1090,44 @@ export class AssistantEngine {
         );
 
         if (!res.toolCalls || res.toolCalls.length === 0) {
+          if (mode === 'plan') {
+            if (planArtifactCreatedInTurn) {
+              assistantMsg.awaitingPlanApproval = true;
+              this.deps.emit({
+                type: 'plan_approval_required',
+                chatId: chat.id,
+                messageId: assistantMsg.id,
+                artifactId: planArtifactCreatedInTurn,
+              });
+            }
+            break;
+          }
+
+          // Continuous Execution Watchdog: keep going if steps are incomplete or model only narrated next step
+          const hasIncompleteSteps = Boolean(
+            chat.steps && chat.steps.some((s) => s.status === 'pending' || s.status === 'in_progress'),
+          );
+          const looksMidTask = MID_TASK_NARRATION_REGEX.test(assistantMsg.content);
+
+          if ((hasIncompleteSteps || looksMidTask) && consecutiveNudges < 5 && settings.enableAssistantTools) {
+            consecutiveNudges += 1;
+            const focus = 'Continuing unfinished steps...';
+            chat.focusText = focus;
+            this.deps.emit({ type: 'focus_update', chatId: chat.id, focusText: focus });
+            continuationTurns.push({
+              role: 'user',
+              content:
+                'You still have unfinished work or pending steps. Do NOT stop to narrate — immediately call the next tool to complete and verify all remaining steps, and mark completed steps "done" via update_steps before giving your final summary.',
+            });
+            await this.deps.store.saveChat(chat);
+            continue;
+          }
           break;
         }
+
+        consecutiveNudges = 0;
+        continuationTurns.length = 0;
+        const latestSettings = await this.deps.store.getSettings();
 
         for (const tc of res.toolCalls) {
           if (controller.signal.aborted) break;
@@ -253,9 +1142,30 @@ export class AssistantEngine {
           this.deps.emit({ type: 'tool_start', chatId: chat.id, messageId: assistantMsg.id, tool: activity });
 
           try {
-            activity.result = await this.executeTool(tc.name, tc.arguments);
-            activity.status = 'completed';
+            if (mode === 'plan' && PLAN_MODE_BLOCKED_TOOLS.has(tc.name)) {
+              activity.status = 'error';
+              activity.result = `Blocked in Planning Mode: "${tc.name}" requires plan approval first. Create a plan with create_artifact(kind="plan") and update_steps, then let the user approve.`;
+            } else {
+              await this.executeTool({
+                chat,
+                messageId: assistantMsg.id,
+                activity,
+                workingDir: latestSettings.workingDirectory,
+                autoApprove: latestSettings.autoApproveActions,
+                profile,
+                signal: controller.signal,
+                onPlanArtifact: (artifactId) => {
+                  planArtifactCreatedInTurn = artifactId;
+                },
+              });
+            }
           } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') {
+              activity.status = 'rejected';
+              activity.result = 'Stopped by user.';
+              this.deps.emit({ type: 'tool_result', chatId: chat.id, messageId: assistantMsg.id, tool: activity });
+              throw err;
+            }
             activity.status = 'error';
             activity.result = err instanceof Error ? err.message : String(err);
           }
@@ -285,50 +1195,712 @@ export class AssistantEngine {
     }
   }
 
-  private async executeTool(name: string, args: Record<string, unknown>): Promise<string> {
-    switch (name) {
+  private async requestApproval(
+    chatId: string,
+    messageId: string,
+    activity: ToolActivity,
+    summary: string,
+    cwd: string,
+    autoApprove: boolean,
+  ): Promise<boolean> {
+    if (autoApprove || this.sessionAutoApprove.has(chatId)) {
+      return true;
+    }
+    const approvalId = `appr_${crypto.randomUUID().slice(0, 8)}`;
+    activity.status = 'awaiting_approval';
+    activity.approvalId = approvalId;
+    this.deps.emit({ type: 'tool_start', chatId, messageId, tool: activity });
+    this.deps.emit({
+      type: 'approval_required',
+      request: {
+        approvalId,
+        chatId,
+        toolId: activity.id,
+        toolName: activity.name,
+        summary,
+        cwd,
+      },
+    });
+
+    const decision = await new Promise<ApprovalDecision>((resolve) => {
+      this.pendingApprovals.set(approvalId, { chatId, resolve });
+    });
+
+    if (decision === 'reject') {
+      activity.status = 'rejected';
+      activity.result = 'Action rejected by user.';
+      return false;
+    }
+    if (decision === 'always') {
+      this.sessionAutoApprove.add(chatId);
+    }
+    activity.status = 'running';
+    return true;
+  }
+
+  private async runSubagentLoop(params: {
+    role: string;
+    prompt: string;
+    allowWrites: boolean;
+    workingDir: string;
+    profile: ModelProfile;
+    signal: AbortSignal;
+  }): Promise<string> {
+    const allowedTools = ASSISTANT_TOOLS.filter((t) => {
+      if (t.name === 'invoke_subagent' || t.name === 'schedule_automation' || t.name === 'delete_automation') {
+        return false;
+      }
+      if (!params.allowWrites && PLAN_MODE_BLOCKED_TOOLS.has(t.name)) {
+        return false;
+      }
+      return true;
+    });
+
+    const streamFn = this.deps.llmStreamFn ?? streamCompletion;
+    const msgs: LlmMessage[] = [
+      {
+        role: 'system',
+        content: `You are a focused subagent (${params.role}) working inside ${params.workingDir}. Complete your assigned task concisely and return your findings.`,
+      },
+      { role: 'user', content: params.prompt },
+    ];
+
+    for (let i = 0; i < 10; i++) {
+      if (params.signal.aborted) break;
+      const res = await streamFn(params.profile, { messages: msgs, tools: allowedTools, thinkingEffort: 'medium' }, {}, params.signal);
+      if (!res.toolCalls || res.toolCalls.length === 0) {
+        return res.text || '(subagent finished with no text)';
+      }
+      msgs.push({ role: 'assistant', content: res.text, toolCalls: res.toolCalls });
+      for (const tc of res.toolCalls) {
+        let output = '';
+        try {
+          if (tc.name === 'list_dir') {
+            const d = resolveTargetPath(params.workingDir, String(tc.arguments.path ?? '.'));
+            const entries = await fs.readdir(d, { withFileTypes: true });
+            output = JSON.stringify(entries.slice(0, 100).map((e) => ({ name: e.name, type: e.isDirectory() ? 'dir' : 'file' })));
+          } else if (tc.name === 'read_file') {
+            const f = resolveTargetPath(params.workingDir, String(tc.arguments.path ?? ''));
+            output = (await fs.readFile(f, 'utf8')).slice(0, 16000);
+          } else if (tc.name === 'write_file' && params.allowWrites) {
+            const f = resolveTargetPath(params.workingDir, String(tc.arguments.path ?? ''));
+            await fs.mkdir(path.dirname(f), { recursive: true });
+            await fs.writeFile(f, String(tc.arguments.content ?? ''), 'utf8');
+            output = `Wrote ${f}`;
+          } else if (tc.name === 'web_search') {
+            output = JSON.stringify(await webSearch(String(tc.arguments.query ?? ''), 5));
+          } else {
+            output = `Subagent executed ${tc.name} (no-op or unsupported in lightweight subagent sandbox).`;
+          }
+        } catch (err) {
+          output = `Error: ${err instanceof Error ? err.message : String(err)}`;
+        }
+        msgs.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, content: output });
+      }
+    }
+    return 'Subagent reached step limit.';
+  }
+
+  private async executeTool(ctx: {
+    chat: ChatSession;
+    messageId: string;
+    activity: ToolActivity;
+    workingDir: string;
+    autoApprove: boolean;
+    profile: ModelProfile;
+    signal: AbortSignal;
+    onPlanArtifact: (artifactId: string) => void;
+  }): Promise<void> {
+    const { chat, messageId, activity, workingDir, autoApprove, profile, signal, onPlanArtifact } = ctx;
+    const args = activity.args || {};
+    const cmdFn = this.deps.commandRunnerFn ?? runPowerShellCommand;
+
+    const streamOutput = (chunk: string) => {
+      this.deps.emit({
+        type: 'tool_output_delta',
+        chatId: chat.id,
+        messageId,
+        toolId: activity.id,
+        delta: chunk,
+      });
+    };
+
+    const recordFileChange = (filePath: string, beforeContent: string, afterContent: string, isNewFile: boolean) => {
+      const diff = computeLineDiff(beforeContent, afterContent);
+      const change: FileChangeRecord = {
+        id: `chg_${crypto.randomUUID().slice(0, 8)}`,
+        filePath,
+        beforeContent,
+        afterContent,
+        isNewFile,
+        additions: diff.additions,
+        deletions: diff.deletions,
+        timestamp: Date.now(),
+      };
+      chat.fileChanges = [...(chat.fileChanges ?? []), change];
+      activity.diffId = change.id;
+      this.deps.emit({ type: 'file_changed', chatId: chat.id, change });
+      return change;
+    };
+
+    switch (activity.name) {
+      case 'update_focus': {
+        const focusText = String(args.focusText ?? '').trim();
+        chat.focusText = focusText;
+        activity.status = 'completed';
+        activity.result = `Focus: ${focusText}`;
+        this.deps.emit({ type: 'focus_update', chatId: chat.id, focusText });
+        return;
+      }
+
+      case 'update_steps': {
+        const raw = Array.isArray(args.steps) ? args.steps : [];
+        const steps: AgentStep[] = raw.map((s) => {
+          const obj = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
+          const st = obj.status;
+          const validStatus: AgentStep['status'] =
+            st === 'in_progress' || st === 'done' || st === 'failed' ? st : 'pending';
+          return { title: String(obj.title || 'Step'), status: validStatus };
+        });
+        chat.steps = steps;
+        activity.status = 'completed';
+        activity.result = `Updated ${steps.length} steps.`;
+        this.deps.emit({ type: 'steps_updated', chatId: chat.id, steps });
+        return;
+      }
+
+      case 'create_artifact': {
+        const kindRaw = String(args.kind ?? 'markdown');
+        const kind: ArtifactItem['kind'] =
+          kindRaw === 'plan' || kindRaw === 'html' || kindRaw === 'walkthrough' ? kindRaw : 'markdown';
+        const artifact: ArtifactItem = {
+          id: `art_${crypto.randomUUID().slice(0, 8)}`,
+          title: String(args.title || 'Artifact'),
+          kind,
+          content: String(args.content || ''),
+          createdAt: Date.now(),
+        };
+        chat.artifacts = [...(chat.artifacts ?? []), artifact];
+        activity.artifactId = artifact.id;
+        activity.status = 'completed';
+        activity.result = `Created ${kind} artifact: ${artifact.title}`;
+        if (kind === 'plan') onPlanArtifact(artifact.id);
+        this.deps.emit({ type: 'artifact_created', chatId: chat.id, artifact });
+        return;
+      }
+
+      case 'invoke_subagent': {
+        const role = String(args.role || 'Worker');
+        const prompt = String(args.prompt || '');
+        const allowWrites = Boolean(args.allowWrites);
+        const report = await this.runSubagentLoop({
+          role,
+          prompt,
+          allowWrites,
+          workingDir,
+          profile,
+          signal,
+        });
+        activity.status = 'completed';
+        activity.result = `[Subagent: ${role}]\n${report}`;
+        return;
+      }
+
+      case 'schedule_automation': {
+        const name = String(args.name ?? 'Scheduled Task');
+        const prompt = String(args.prompt ?? '').trim();
+        if (!prompt) throw new Error('prompt is required.');
+        const intervalMinutes = typeof args.intervalMinutes === 'number' ? args.intervalMinutes : 60;
+        if (this.schedulerService) {
+          await this.schedulerService.addAutomation({ name, prompt, intervalMinutes });
+        } else {
+          const jobs = await this.deps.store.addAutomation({ name, prompt, intervalMinutes });
+          this.deps.emit({ type: 'automations_updated', jobs });
+        }
+        activity.status = 'completed';
+        activity.result = `Scheduled "${name}" every ${Math.max(1, intervalMinutes)} min.`;
+        return;
+      }
+
+      case 'list_automations': {
+        const jobs = await this.deps.store.listAutomations();
+        activity.status = 'completed';
+        activity.result = jobs.length === 0 ? 'No scheduled automations.' : JSON.stringify(jobs, null, 2);
+        return;
+      }
+
+      case 'delete_automation': {
+        const q = String(args.idOrName ?? '').trim().toLowerCase();
+        const jobs = await this.deps.store.listAutomations();
+        const target = jobs.find((j) => j.id === args.idOrName || j.name.toLowerCase().includes(q));
+        if (!target) throw new Error(`Automation not found: ${args.idOrName}`);
+        if (this.schedulerService) {
+          await this.schedulerService.deleteAutomation(target.id);
+        } else {
+          const next = await this.deps.store.deleteAutomation(target.id);
+          this.deps.emit({ type: 'automations_updated', jobs: next });
+        }
+        activity.status = 'completed';
+        activity.result = `Deleted automation "${target.name}".`;
+        return;
+      }
+
+      case 'web_search': {
+        const results = await webSearch(String(args.query ?? ''), typeof args.maxResults === 'number' ? args.maxResults : 8);
+        activity.status = 'completed';
+        activity.result = results.length === 0 ? 'No search results found.' : JSON.stringify(results, null, 2);
+        return;
+      }
+
+      case 'browse_url': {
+        if (!this.deps.browserController) throw new Error('Web browser controller is unavailable.');
+        const snap = await this.deps.browserController.browseUrl(String(args.url ?? ''), {
+          visible: Boolean(args.visible),
+          waitMs: typeof args.waitMs === 'number' ? args.waitMs : undefined,
+        });
+        activity.status = 'completed';
+        activity.result = JSON.stringify(snap, null, 2);
+        return;
+      }
+
+      case 'browser_interact': {
+        if (!this.deps.browserController) throw new Error('Web browser controller is unavailable.');
+        const res = await this.deps.browserController.interact({
+          action: String(args.action ?? 'get_text') as Parameters<WebBrowserController['interact']>[0]['action'],
+          selector: typeof args.selector === 'string' ? args.selector : undefined,
+          text: typeof args.text === 'string' ? args.text : undefined,
+          script: typeof args.script === 'string' ? args.script : undefined,
+        });
+        activity.status = 'completed';
+        activity.result = JSON.stringify(res, null, 2);
+        return;
+      }
+
+      case 'add_site_monitor': {
+        const url = String(args.url ?? '').trim();
+        const name = String(args.name ?? url).trim();
+        const intervalMinutes = typeof args.intervalMinutes === 'number' ? args.intervalMinutes : 5;
+        const keyword = typeof args.keyword === 'string' ? args.keyword : undefined;
+        let list;
+        if (this.deps.monitorService) {
+          list = await this.deps.monitorService.addMonitor({ name, url, intervalMinutes, keyword });
+        } else {
+          list = await this.deps.store.addMonitor({ name, url, intervalMinutes, keyword });
+          this.deps.emit({ type: 'monitors_updated', monitors: list });
+        }
+        activity.status = 'completed';
+        activity.result = `Monitoring "${name}" (${url}) every ${Math.max(1, intervalMinutes)} min. Current state: ${list[0]?.state ?? 'idle'}`;
+        return;
+      }
+
+      case 'list_site_monitors': {
+        const list = await this.deps.store.listMonitors();
+        activity.status = 'completed';
+        activity.result = list.length === 0 ? 'No monitors configured.' : JSON.stringify(list, null, 2);
+        return;
+      }
+
+      case 'check_site_monitor': {
+        const q = String(args.idOrName ?? '').trim().toLowerCase();
+        const list = await this.deps.store.listMonitors();
+        const target = list.find((m) => m.id === args.idOrName || m.name.toLowerCase().includes(q));
+        if (!target) throw new Error(`Monitor not found: ${args.idOrName}`);
+        const updated = this.deps.monitorService ? await this.deps.monitorService.checkNow(target.id) : list;
+        const item = updated.find((m) => m.id === target.id);
+        activity.status = 'completed';
+        activity.result = JSON.stringify(item, null, 2);
+        return;
+      }
+
+      case 'remove_site_monitor': {
+        const q = String(args.idOrName ?? '').trim().toLowerCase();
+        const list = await this.deps.store.listMonitors();
+        const target = list.find((m) => m.id === args.idOrName || m.name.toLowerCase().includes(q));
+        if (!target) throw new Error(`Monitor not found: ${args.idOrName}`);
+        if (this.deps.monitorService) {
+          await this.deps.monitorService.deleteMonitor(target.id);
+        } else {
+          const next = await this.deps.store.deleteMonitor(target.id);
+          this.deps.emit({ type: 'monitors_updated', monitors: next });
+        }
+        activity.status = 'completed';
+        activity.result = `Removed monitor "${target.name}".`;
+        return;
+      }
+
+      case 'inspect_github_repo': {
+        const info = await inspectGitHubRepo(String(args.repoOrUrl ?? ''));
+        activity.status = 'completed';
+        activity.result = JSON.stringify(info, null, 2);
+        return;
+      }
+
+      case 'import_github_skills': {
+        const res = await importSkillsFromGitHub(
+          String(args.repoOrUrl ?? ''),
+          this.deps.store,
+          typeof args.specificPath === 'string' ? args.specificPath : undefined,
+        );
+        this.deps.emit({ type: 'skills_updated', skills: res.skills });
+        activity.status = 'completed';
+        activity.result = res.message;
+        return;
+      }
+
+      case 'install_github_repo': {
+        const repoOrUrl = String(args.repoOrUrl ?? '').trim();
+        const installCommand = typeof args.installCommand === 'string' ? args.installCommand.trim() : '';
+        const summary = `Download & extract ${repoOrUrl} into ${workingDir}${installCommand ? ` && ${installCommand}` : ''}`;
+        const allowed = await this.requestApproval(chat.id, messageId, activity, summary, workingDir, autoApprove);
+        if (!allowed) return;
+        const { installedDir, inspection } = await downloadAndExtractGitHubRepo(repoOrUrl, workingDir);
+        streamOutput(`Extracted ${inspection.fullName} to ${installedDir}\n`);
+        let cmdOutput = '';
+        if (installCommand) {
+          const cmdRes = await cmdFn(installCommand, installedDir, signal, streamOutput);
+          cmdOutput = `\nSetup exit ${cmdRes.exitCode}:\n${cmdRes.output}`;
+          if (cmdRes.exitCode !== 0) {
+            activity.status = 'error';
+            activity.result = `Extracted to ${installedDir}${cmdOutput}`;
+            return;
+          }
+        }
+        activity.status = 'completed';
+        activity.result = `Installed ${inspection.fullName} into ${installedDir}${cmdOutput}`;
+        return;
+      }
+
+      case 'list_skills': {
+        const skills = await this.deps.store.listSkills();
+        activity.status = 'completed';
+        activity.result =
+          skills.length === 0
+            ? 'No skills saved yet.'
+            : JSON.stringify(skills.map((s) => ({ slug: s.slug, name: s.name, description: s.description, enabled: s.enabled })), null, 2);
+        return;
+      }
+
+      case 'read_skill': {
+        const skill = await this.deps.store.getSkillBySlug(String(args.slug ?? ''));
+        if (!skill) throw new Error(`Skill not found: ${args.slug}`);
+        activity.status = 'completed';
+        activity.result = `# ${skill.name}\n${skill.description}\n\n${skill.content}`;
+        return;
+      }
+
+      case 'save_skill': {
+        const name = String(args.name ?? '').trim();
+        const description = String(args.description ?? '').trim();
+        const content = String(args.content ?? '').trim();
+        if (!name || !content) throw new Error('name and content are required.');
+        const skills = await this.deps.store.saveSkill({
+          slug: typeof args.slug === 'string' ? args.slug : undefined,
+          name,
+          description: description || name,
+          content,
+          autoLearned: true,
+          enabled: true,
+        });
+        this.deps.emit({ type: 'skills_updated', skills });
+        activity.status = 'completed';
+        activity.result = `Saved skill "${name}" permanently.`;
+        return;
+      }
+
+      case 'remember_fact': {
+        const rawCat = String(args.category ?? 'fact');
+        const category: MemoryCategory =
+          rawCat === 'preference' || rawCat === 'environment' || rawCat === 'workflow' || rawCat === 'lesson'
+            ? rawCat
+            : 'fact';
+        const content = String(args.content ?? '').trim();
+        if (!content) throw new Error('content is required.');
+        const tags = Array.isArray(args.tags) ? args.tags.map(String) : [];
+        const memories = await this.deps.store.addMemory(category, content, tags);
+        this.deps.emit({ type: 'memories_updated', memories });
+        activity.status = 'completed';
+        activity.result = `Remembered [${category}]: ${content}`;
+        return;
+      }
+
+      case 'search_memory': {
+        const hits = await this.deps.store.searchMemories(String(args.query ?? ''));
+        activity.status = 'completed';
+        activity.result = hits.length === 0 ? 'No matching memories.' : JSON.stringify(hits, null, 2);
+        return;
+      }
+
+      case 'forget_memory': {
+        const q = String(args.idOrText ?? '').trim().toLowerCase();
+        const list = await this.deps.store.listMemories();
+        const target = list.find((m) => m.id === args.idOrText || m.content.toLowerCase().includes(q));
+        if (!target) {
+          activity.status = 'completed';
+          activity.result = `No memory matched "${args.idOrText}".`;
+          return;
+        }
+        const memories = await this.deps.store.deleteMemory(target.id);
+        this.deps.emit({ type: 'memories_updated', memories });
+        activity.status = 'completed';
+        activity.result = `Forgot memory: ${target.content}`;
+        return;
+      }
+
+      case 'check_system_info': {
+        const probeCmd =
+          'Get-Command winget, choco, scoop, node, npm.cmd, npx.cmd, python, git -ErrorAction SilentlyContinue | Select-Object Name, Source | ConvertTo-Json -Compress';
+        const res = await cmdFn(probeCmd, workingDir, signal);
+        activity.status = 'completed';
+        activity.result = JSON.stringify(
+          {
+            platform: process.platform,
+            arch: process.arch,
+            osRelease: os.release(),
+            homeDir: os.homedir(),
+            desktopDir: path.join(os.homedir(), 'OneDrive', 'Desktop'),
+            workingDirectory: workingDir,
+            toolsOutput: res.output,
+          },
+          null,
+          2,
+        );
+        return;
+      }
+
+      case 'install_windows_app': {
+        const pkg = String(args.packageName ?? '').trim();
+        if (!pkg) throw new Error('packageName is required.');
+        const method = String(args.method ?? 'winget');
+        const extraArgs = typeof args.extraArgs === 'string' ? args.extraArgs : undefined;
+        const runAsAdmin = Boolean(args.runAsAdmin);
+        const installCmd = buildInstallCommand(pkg, method, extraArgs, runAsAdmin);
+        const allowed = await this.requestApproval(chat.id, messageId, activity, installCmd, workingDir, autoApprove);
+        if (!allowed) return;
+        const res = await cmdFn(installCmd, workingDir, signal, streamOutput);
+        activity.status = res.exitCode === 0 ? 'completed' : 'error';
+        activity.result = `Exit code: ${res.exitCode}\n${res.output}`;
+        return;
+      }
+
+      case 'download_file': {
+        const url = String(args.url ?? '').trim();
+        const dest = String(args.destination ?? '').trim();
+        if (!url || !dest) throw new Error('url and destination are required.');
+        if (!/^https?:\/\//i.test(url)) throw new Error('Only http/https URLs are supported.');
+        const destPath = resolveTargetPath(workingDir, dest);
+        const res = await fetch(url, { signal });
+        if (!res.ok) throw new Error(`Download failed (${res.status}): ${res.statusText}`);
+        const buf = Buffer.from(await res.arrayBuffer());
+        await fs.mkdir(path.dirname(destPath), { recursive: true });
+        await fs.writeFile(destPath, buf);
+        activity.status = 'completed';
+        activity.result = `Downloaded ${buf.byteLength} bytes to ${destPath}`;
+        return;
+      }
+
+      case 'run_command': {
+        const command = String(args.command ?? '').trim();
+        if (!command) throw new Error('command is required.');
+        const cwd = args.cwd ? resolveTargetPath(workingDir, String(args.cwd)) : workingDir;
+        const allowed = await this.requestApproval(chat.id, messageId, activity, command, cwd, autoApprove);
+        if (!allowed) return;
+        const res = await cmdFn(command, cwd, signal, streamOutput);
+        activity.status = res.exitCode === 0 ? 'completed' : 'error';
+        activity.result = `Exit code: ${res.exitCode}\n${res.output}`;
+        return;
+      }
+
+      case 'list_dir': {
+        const dirPath = resolveTargetPath(workingDir, String(args.path ?? '.'));
+        const entries = await fs.readdir(dirPath, { withFileTypes: true });
+        const list = entries.slice(0, 150).map((e) => ({
+          name: e.name,
+          type: e.isDirectory() ? 'directory' : 'file',
+        }));
+        activity.status = 'completed';
+        activity.result = JSON.stringify(list, null, 2);
+        return;
+      }
+
+      case 'read_file': {
+        const filePath = resolveTargetPath(workingDir, String(args.path ?? ''));
+        const buf = await fs.readFile(filePath);
+        if (looksBinary(buf)) {
+          activity.status = 'completed';
+          activity.result = '[Binary file]';
+          return;
+        }
+        const lines = buf.toString('utf8').split(/\r?\n/);
+        const start = typeof args.startLine === 'number' ? Math.max(1, args.startLine) : 1;
+        const end = typeof args.endLine === 'number' ? Math.min(lines.length, args.endLine) : lines.length;
+        activity.status = 'completed';
+        activity.result = lines.slice(start - 1, end).join('\n');
+        return;
+      }
+
+      case 'write_file': {
+        const filePath = resolveTargetPath(workingDir, String(args.path ?? ''));
+        const content = String(args.content ?? '');
+        let beforeContent = '';
+        let isNewFile = false;
+        try {
+          beforeContent = await fs.readFile(filePath, 'utf8');
+        } catch {
+          isNewFile = true;
+        }
+        await fs.mkdir(path.dirname(filePath), { recursive: true });
+        await fs.writeFile(filePath, content, 'utf8');
+        const chg = recordFileChange(filePath, beforeContent, content, isNewFile);
+        activity.status = 'completed';
+        activity.result = `Wrote ${filePath} (+${chg.additions} -${chg.deletions})`;
+        return;
+      }
+
+      case 'edit_file': {
+        const filePath = resolveTargetPath(workingDir, String(args.path ?? ''));
+        const target = String(args.target ?? '');
+        const replacement = String(args.replacement ?? '');
+        const original = await fs.readFile(filePath, 'utf8');
+        const normOrig = original.replace(/\r\n/g, '\n');
+        const normTarget = target.replace(/\r\n/g, '\n');
+        const idx = normOrig.indexOf(normTarget);
+        if (idx === -1) throw new Error(`Target snippet not found in "${filePath}".`);
+        if (normOrig.indexOf(normTarget, idx + normTarget.length) !== -1) {
+          throw new Error(`Target snippet matched multiple places in "${filePath}". Provide more context.`);
+        }
+        let next = normOrig.slice(0, idx) + replacement.replace(/\r\n/g, '\n') + normOrig.slice(idx + normTarget.length);
+        if (original.includes('\r\n')) next = next.replace(/\n/g, '\r\n');
+        await fs.writeFile(filePath, next, 'utf8');
+        const chg = recordFileChange(filePath, original, next, false);
+        activity.status = 'completed';
+        activity.result = `Edited ${filePath} (+${chg.additions} -${chg.deletions})`;
+        return;
+      }
+
+      case 'search_files': {
+        const query = String(args.query ?? '').trim().toLowerCase();
+        if (!query) throw new Error('query is required.');
+        const root = resolveTargetPath(workingDir, String(args.path ?? '.'));
+        const hits: Array<{ file: string; line: number; preview: string }> = [];
+
+        async function walk(dir: string) {
+          if (hits.length >= 60) return;
+          const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+          for (const e of entries) {
+            if (hits.length >= 60) return;
+            if (IGNORED_DIRS.has(e.name)) continue;
+            const full = path.join(dir, e.name);
+            if (e.isDirectory()) await walk(full);
+            else if (e.isFile()) {
+              const stat = await fs.stat(full).catch(() => null);
+              if (!stat || stat.size > 512 * 1024) continue;
+              const buf = await fs.readFile(full).catch(() => null);
+              if (!buf || looksBinary(buf)) continue;
+              const lines = buf.toString('utf8').split(/\r?\n/);
+              for (let i = 0; i < lines.length; i++) {
+                if (lines[i].toLowerCase().includes(query)) {
+                  hits.push({ file: path.relative(root, full), line: i + 1, preview: lines[i].trim().slice(0, 160) });
+                  if (hits.length >= 60) break;
+                }
+              }
+            }
+          }
+        }
+        await walk(root);
+        activity.status = 'completed';
+        activity.result = hits.length === 0 ? 'No matches found.' : JSON.stringify(hits, null, 2);
+        return;
+      }
+
+      case 'delete_path': {
+        const targetPath = resolveTargetPath(workingDir, String(args.path ?? ''));
+        if (targetPath === path.resolve(workingDir)) {
+          throw new Error('Refusing to delete the active working directory itself.');
+        }
+        const allowed = await this.requestApproval(
+          chat.id,
+          messageId,
+          activity,
+          `Delete: ${targetPath}`,
+          workingDir,
+          autoApprove,
+        );
+        if (!allowed) return;
+        await fs.rm(targetPath, { recursive: true, force: true });
+        activity.status = 'completed';
+        activity.result = `Deleted ${targetPath}`;
+        return;
+      }
+
+      case 'open_path_or_url': {
+        const target = String(args.target ?? '').trim();
+        if (!target) throw new Error('target is required.');
+        const resolved = /^https?:\/\//i.test(target) ? target : resolveTargetPath(workingDir, target);
+        if (this.deps.openTargetFn) await this.deps.openTargetFn(resolved);
+        activity.status = 'completed';
+        activity.result = `Opened ${resolved}`;
+        return;
+      }
+
       case 'add_task': {
         const title = String(args.title ?? '').trim();
         if (!title) throw new Error('Task title is required.');
-        const tasks = await this.deps.store.addTask(
-          title,
-          typeof args.dueHint === 'string' ? args.dueHint : undefined,
-        );
+        const tasks = await this.deps.store.addTask(title, typeof args.dueHint === 'string' ? args.dueHint : undefined);
         this.deps.emit({ type: 'tasks_updated', tasks });
-        return `Added task "${title}".`;
+        activity.status = 'completed';
+        activity.result = `Added task "${title}".`;
+        return;
       }
+
       case 'list_tasks': {
         const tasks = await this.deps.store.listTasks();
-        return tasks.length === 0 ? 'No tasks yet.' : JSON.stringify(tasks, null, 2);
+        activity.status = 'completed';
+        activity.result = tasks.length === 0 ? 'No tasks yet.' : JSON.stringify(tasks, null, 2);
+        return;
       }
+
       case 'complete_task': {
         const query = String(args.query ?? '').trim();
         const { tasks, matchedTitle } = await this.deps.store.completeTaskByQuery(query);
         this.deps.emit({ type: 'tasks_updated', tasks });
-        return matchedTitle ? `Marked "${matchedTitle}" as completed.` : `No matching task found for "${query}".`;
+        activity.status = 'completed';
+        activity.result = matchedTitle
+          ? `Marked "${matchedTitle}" as completed.`
+          : `No matching task found for "${query}".`;
+        return;
       }
+
       case 'save_note': {
         const title = String(args.title ?? 'Untitled Note');
         const content = String(args.content ?? '');
         const tags = Array.isArray(args.tags) ? args.tags.map(String) : [];
         const notes = await this.deps.store.saveNote({ title, content, tags });
         this.deps.emit({ type: 'notes_updated', notes });
-        return `Saved note "${title}".`;
+        activity.status = 'completed';
+        activity.result = `Saved note "${title}".`;
+        return;
       }
+
       case 'search_notes': {
         const matches = await this.deps.store.searchNotes(String(args.query ?? ''));
-        return matches.length === 0 ? 'No matching notes found.' : JSON.stringify(matches, null, 2);
+        activity.status = 'completed';
+        activity.result = matches.length === 0 ? 'No matching notes found.' : JSON.stringify(matches, null, 2);
+        return;
       }
+
       case 'get_current_time': {
         const now = new Date();
-        return JSON.stringify({
+        activity.status = 'completed';
+        activity.result = JSON.stringify({
           iso: now.toISOString(),
           local: now.toLocaleString(),
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         });
+        return;
       }
+
       default:
-        throw new Error(`Unknown tool: ${name}`);
+        throw new Error(`Unknown tool: ${activity.name}`);
     }
   }
 }

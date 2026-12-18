@@ -1,9 +1,34 @@
-import React, { useState } from 'react';
-import { CheckSquare, Plus, Search, Square, StickyNote, Trash2 } from 'lucide-react';
-import { useAnddyStore } from '../state/useAnddyStore';
+import React, { useEffect, useState } from 'react';
+import {
+  Activity,
+  ArrowUp,
+  Brain,
+  CheckSquare,
+  Clock,
+  Download,
+  File,
+  FileText,
+  Folder,
+  GitCompare,
+  Loader2,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Square,
+  StickyNote,
+  Trash2,
+  Zap,
+} from 'lucide-react';
+import type { MemoryCategory, WorkspaceEntry } from '../../shared/types';
+import { DrawerTab, useAnddyStore } from '../state/useAnddyStore';
 
 export const AssistantDrawer: React.FC = () => {
   const {
+    settings,
+    activeChat,
     showDrawer,
     drawerTab,
     setDrawerTab,
@@ -14,11 +39,79 @@ export const AssistantDrawer: React.FC = () => {
     notes,
     saveNote,
     deleteNote,
+    skills,
+    saveSkill,
+    toggleSkill,
+    deleteSkill,
+    importSkillsFromGitHub,
+    memories,
+    addMemory,
+    deleteMemory,
+    reflectOnActiveChat,
+    isReflecting,
+    toggleAutoLearnBrain,
+    monitors,
+    addMonitor,
+    toggleMonitor,
+    checkMonitorNow,
+    deleteMonitor,
+    automations,
+    addAutomation,
+    toggleAutomation,
+    runAutomationNow,
+    deleteAutomation,
+    openFileViewer,
+    setViewingArtifact,
+    setViewingDiff,
+    revertFileChange,
   } = useAnddyStore();
 
   const [taskInput, setTaskInput] = useState('');
   const [noteQuery, setNoteQuery] = useState('');
   const [editingNote, setEditingNote] = useState<{ id?: string; title: string; content: string } | null>(null);
+
+  // Files state
+  const [currentDir, setCurrentDir] = useState('');
+  const [dirEntries, setDirEntries] = useState<WorkspaceEntry[]>([]);
+
+  // Skills state
+  const [ghUrl, setGhUrl] = useState('');
+  const [importingGh, setImportingGh] = useState(false);
+  const [skillMsg, setSkillMsg] = useState('');
+  const [editingSkill, setEditingSkill] = useState<{
+    id?: string;
+    name: string;
+    description: string;
+    content: string;
+  } | null>(null);
+
+  // Brain state
+  const [memCategory, setMemCategory] = useState<MemoryCategory>('preference');
+  const [memInput, setMemInput] = useState('');
+  const [memSearch, setMemSearch] = useState('');
+  const [reflectMsg, setReflectMsg] = useState('');
+
+  // Monitor & Automation state
+  const [monName, setMonName] = useState('');
+  const [monUrl, setMonUrl] = useState('');
+  const [monInterval, setMonInterval] = useState('5');
+  const [monKeyword, setMonKeyword] = useState('');
+  const [checkingId, setCheckingId] = useState<string | null>(null);
+  const [autoName, setAutoName] = useState('');
+  const [autoPrompt, setAutoPrompt] = useState('');
+  const [autoInterval, setAutoInterval] = useState('60');
+
+  const refreshFiles = async (dir = currentDir) => {
+    const entries = await window.anddy.workspace.listDir(dir || undefined);
+    setDirEntries(entries);
+  };
+
+  useEffect(() => {
+    if (showDrawer && drawerTab === 'files') {
+      void refreshFiles(currentDir);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showDrawer, drawerTab, currentDir, settings?.workingDirectory]);
 
   if (!showDrawer) return null;
 
@@ -36,41 +129,112 @@ export const AssistantDrawer: React.FC = () => {
     setEditingNote(null);
   };
 
+  const handleImportGh = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ghUrl.trim() || importingGh) return;
+    setImportingGh(true);
+    setSkillMsg('');
+    try {
+      const res = await importSkillsFromGitHub(ghUrl.trim());
+      setSkillMsg(res.message);
+      if (res.imported > 0) setGhUrl('');
+    } catch (err) {
+      setSkillMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImportingGh(false);
+    }
+  };
+
+  const handleSaveSkill = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingSkill || !editingSkill.name.trim()) return;
+    await saveSkill(editingSkill);
+    setEditingSkill(null);
+  };
+
+  const handleAddMemory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!memInput.trim()) return;
+    await addMemory(memCategory, memInput.trim());
+    setMemInput('');
+  };
+
+  const handleReflect = async () => {
+    setReflectMsg('');
+    try {
+      const res = await reflectOnActiveChat();
+      setReflectMsg(`Learned ${res.addedMemories} memory fact(s) and ${res.addedSkills} skill(s).`);
+    } catch (err) {
+      setReflectMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleAddMonitor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!monUrl.trim()) return;
+    await addMonitor({
+      name: monName.trim() || monUrl.trim(),
+      url: monUrl.trim(),
+      intervalMinutes: Math.max(1, Number(monInterval) || 5),
+      keyword: monKeyword.trim() || undefined,
+    });
+    setMonName('');
+    setMonUrl('');
+    setMonKeyword('');
+  };
+
+  const handleAddAutomation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!autoPrompt.trim()) return;
+    await addAutomation({
+      name: autoName.trim() || 'Recurring Task',
+      prompt: autoPrompt.trim(),
+      intervalMinutes: Math.max(1, Number(autoInterval) || 60),
+    });
+    setAutoName('');
+    setAutoPrompt('');
+  };
+
+  const tabs: Array<{ id: DrawerTab; label: string; icon: React.ReactNode; count?: number }> = [
+    { id: 'tasks', label: 'Tasks', icon: <CheckSquare size={12} />, count: tasks.filter((t) => !t.completed).length },
+    { id: 'notes', label: 'Notes', icon: <StickyNote size={12} />, count: notes.length },
+    { id: 'files', label: 'Files', icon: <Folder size={12} /> },
+    { id: 'skills', label: 'Skills', icon: <Zap size={12} />, count: skills.length },
+    { id: 'brain', label: 'Brain', icon: <Brain size={12} />, count: memories.length },
+    { id: 'monitor', label: 'Watch', icon: <Activity size={12} />, count: monitors.length + automations.length },
+  ];
+
   const filteredNotes = notes.filter((n) => {
     const q = noteQuery.trim().toLowerCase();
-    if (!q) return true;
-    return n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q);
+    return !q || n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q);
   });
 
+  const filteredMemories = memories.filter((m) => {
+    const q = memSearch.trim().toLowerCase();
+    return !q || m.content.toLowerCase().includes(q) || m.category.toLowerCase().includes(q);
+  });
+
+  const artifacts = activeChat?.artifacts ?? [];
+  const fileChanges = activeChat?.fileChanges ?? [];
+
   return (
-    <aside className="assistant-drawer">
-      <div
-        style={{
-          height: 42,
-          padding: '0 10px',
-          borderBottom: '1px solid var(--border-subtle)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 6,
-        }}
-      >
-        <button
-          className={`pill-btn ${drawerTab === 'tasks' ? 'active' : ''}`}
-          style={{ flex: 1, justifyContent: 'center' }}
-          onClick={() => setDrawerTab('tasks')}
-        >
-          <CheckSquare size={13} /> Tasks ({tasks.filter((t) => !t.completed).length})
-        </button>
-        <button
-          className={`pill-btn ${drawerTab === 'notes' ? 'active' : ''}`}
-          style={{ flex: 1, justifyContent: 'center' }}
-          onClick={() => setDrawerTab('notes')}
-        >
-          <StickyNote size={13} /> Notes ({notes.length})
-        </button>
+    <aside className="assistant-drawer" style={{ width: 356 }}>
+      <div className="drawer-tabs">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            className={`drawer-tab ${drawerTab === t.id ? 'active' : ''}`}
+            onClick={() => setDrawerTab(t.id)}
+            title={t.label}
+          >
+            {t.icon}
+            <span>{t.label}</span>
+            {typeof t.count === 'number' && t.count > 0 && <span className="drawer-count">{t.count}</span>}
+          </button>
+        ))}
       </div>
 
-      {drawerTab === 'tasks' ? (
+      {drawerTab === 'tasks' && (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
           <form
             onSubmit={handleAddTask}
@@ -91,7 +255,7 @@ export const AssistantDrawer: React.FC = () => {
           <div style={{ flex: 1, overflowY: 'auto', padding: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
             {tasks.length === 0 && (
               <div style={{ padding: 12, color: 'var(--text-muted)', fontSize: 12.5 }}>
-                No tasks yet. Add one above or ask Anddy to create tasks for you.
+                No tasks yet. Add one above or ask Anddy to manage tasks for you.
               </div>
             )}
             {tasks.map((t) => (
@@ -136,7 +300,9 @@ export const AssistantDrawer: React.FC = () => {
             ))}
           </div>
         </div>
-      ) : (
+      )}
+
+      {drawerTab === 'notes' && (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
           <div style={{ padding: 10, display: 'flex', gap: 6, borderBottom: '1px solid var(--border-subtle)' }}>
             <div style={{ position: 'relative', flex: 1, display: 'flex', alignItems: 'center' }}>
@@ -206,13 +372,7 @@ export const AssistantDrawer: React.FC = () => {
             {filteredNotes.map((n) => (
               <div
                 key={n.id}
-                style={{
-                  padding: 10,
-                  borderRadius: 10,
-                  background: 'var(--bg-elevated)',
-                  border: '1px solid var(--border-subtle)',
-                  cursor: 'pointer',
-                }}
+                className="drawer-card"
                 onClick={() => setEditingNote({ id: n.id, title: n.title, content: n.content })}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
@@ -239,6 +399,539 @@ export const AssistantDrawer: React.FC = () => {
                 >
                   {n.content}
                 </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {drawerTab === 'files' && (
+        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+          <div
+            style={{
+              padding: '8px 10px',
+              borderBottom: '1px solid var(--border-subtle)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+              {currentDir && (
+                <button
+                  className="icon-btn"
+                  title="Up folder"
+                  onClick={() => {
+                    const parts = currentDir.split(/[\\/]/).filter(Boolean);
+                    parts.pop();
+                    setCurrentDir(parts.join('/'));
+                  }}
+                >
+                  <ArrowUp size={13} />
+                </button>
+              )}
+              <span
+                style={{
+                  fontSize: 11.5,
+                  color: 'var(--text-secondary)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+                title={settings?.workingDirectory}
+              >
+                {currentDir || settings?.workingDirectory || 'Workspace'}
+              </span>
+            </div>
+            <button className="icon-btn" title="Refresh" onClick={() => void refreshFiles()}>
+              <RefreshCw size={13} />
+            </button>
+          </div>
+
+          <div style={{ flex: 1, overflowY: 'auto', padding: 8, display: 'flex', flexDirection: 'column', gap: 3 }}>
+            {dirEntries.map((ent) => (
+              <div
+                key={ent.fullPath}
+                className="chat-row"
+                style={{ padding: '5px 8px' }}
+                onClick={() => {
+                  if (ent.type === 'directory') setCurrentDir(ent.relativePath);
+                  else void openFileViewer(ent.fullPath);
+                }}
+              >
+                {ent.type === 'directory' ? (
+                  <Folder size={13} color="var(--teal)" />
+                ) : (
+                  <File size={13} color="var(--text-muted)" />
+                )}
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ent.name}</span>
+              </div>
+            ))}
+
+            {(artifacts.length > 0 || fileChanges.length > 0) && (
+              <div style={{ borderTop: '1px solid var(--border-subtle)', marginTop: 10, paddingTop: 8 }}>
+                {artifacts.length > 0 && (
+                  <>
+                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)', padding: '2px 4px', textTransform: 'uppercase' }}>
+                      Artifacts ({artifacts.length})
+                    </div>
+                    {artifacts.map((art) => (
+                      <div key={art.id} className="chat-row" onClick={() => setViewingArtifact(art)}>
+                        <FileText size={13} color="var(--violet)" />
+                        <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {art.title}
+                        </span>
+                        <span className="badge">{art.kind}</span>
+                      </div>
+                    ))}
+                  </>
+                )}
+
+                {fileChanges.length > 0 && (
+                  <>
+                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)', padding: '6px 4px 2px', textTransform: 'uppercase' }}>
+                      Session Changes ({fileChanges.length})
+                    </div>
+                    {fileChanges.map((chg) => (
+                      <div key={chg.id} className="chat-row" onClick={() => setViewingDiff(chg)}>
+                        <GitCompare size={13} color="var(--teal)" />
+                        <span
+                          style={{
+                            flex: 1,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            textDecoration: chg.reverted ? 'line-through' : 'none',
+                          }}
+                        >
+                          {chg.filePath.split(/[\\/]/).pop()}
+                        </span>
+                        <span style={{ fontSize: 10.5, color: 'var(--success)' }}>+{chg.additions}</span>
+                        {!chg.reverted && (
+                          <button
+                            className="icon-btn"
+                            title="Revert"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void revertFileChange(chg.id);
+                            }}
+                          >
+                            <RotateCcw size={11} />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {drawerTab === 'skills' && (
+        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+          <form
+            onSubmit={handleImportGh}
+            style={{
+              padding: 10,
+              borderBottom: '1px solid var(--border-subtle)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ display: 'flex', gap: 6 }}>
+              <input
+                className="input"
+                style={{ flex: 1 }}
+                placeholder="GitHub URL (e.g. NVIDIA/skills)"
+                value={ghUrl}
+                onChange={(e) => setGhUrl(e.target.value)}
+              />
+              <button type="submit" className="btn btn-primary btn-sm" style={{ height: 32 }} disabled={importingGh}>
+                {importingGh ? <Loader2 size={13} className="spin" /> : <Download size={13} />}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ height: 32 }}
+                title="Create custom skill"
+                onClick={() => setEditingSkill({ name: '', description: '', content: '' })}
+              >
+                <Plus size={13} />
+              </button>
+            </div>
+            {skillMsg && <div style={{ fontSize: 11.5, color: 'var(--teal)' }}>{skillMsg}</div>}
+          </form>
+
+          <div style={{ flex: 1, overflowY: 'auto', padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {editingSkill && (
+              <form
+                onSubmit={handleSaveSkill}
+                style={{
+                  padding: 10,
+                  borderRadius: 10,
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--teal)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <input
+                  className="input"
+                  placeholder="Skill name"
+                  value={editingSkill.name}
+                  onChange={(e) => setEditingSkill({ ...editingSkill, name: e.target.value })}
+                  autoFocus
+                />
+                <input
+                  className="input"
+                  placeholder="Short description"
+                  value={editingSkill.description}
+                  onChange={(e) => setEditingSkill({ ...editingSkill, description: e.target.value })}
+                />
+                <textarea
+                  className="input"
+                  style={{ height: 90, padding: 8, resize: 'vertical' }}
+                  placeholder="SKILL.md instructions..."
+                  value={editingSkill.content}
+                  onChange={(e) => setEditingSkill({ ...editingSkill, content: e.target.value })}
+                />
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                  <button type="button" className="btn btn-sm" onClick={() => setEditingSkill(null)}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn btn-primary btn-sm">
+                    Save Skill
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {skills.length === 0 && !editingSkill && (
+              <div style={{ padding: 10, color: 'var(--text-muted)', fontSize: 12 }}>
+                Paste any GitHub repo or SKILL.md URL above (like <code>NVIDIA/skills</code> or{' '}
+                <code>NousResearch/hermes-agent</code>) to integrate skills into Anddy.
+              </div>
+            )}
+
+            {skills.map((sk) => (
+              <div
+                key={sk.id}
+                className="drawer-card"
+                onClick={() =>
+                  setEditingSkill({
+                    id: sk.id,
+                    name: sk.name,
+                    description: sk.description,
+                    content: sk.content,
+                  })
+                }
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={sk.enabled}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={() => void toggleSkill(sk.id)}
+                    />
+                    <span
+                      style={{
+                        fontWeight: 600,
+                        fontSize: 12.5,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {sk.name}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    {sk.autoLearned && <span className="badge">Learned</span>}
+                    <button
+                      className="icon-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void deleteSkill(sk.id);
+                      }}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 4 }}>{sk.description}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {drawerTab === 'brain' && (
+        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+          <div
+            style={{
+              padding: 10,
+              borderBottom: '1px solid var(--border-subtle)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <button
+                className={`pill-btn ${settings?.autoLearnBrain ? 'active' : ''}`}
+                onClick={() => void toggleAutoLearnBrain()}
+                title="Automatically learn facts and skills like Hermes Agent"
+              >
+                <Sparkles size={12} /> Auto-Learn {settings?.autoLearnBrain ? 'ON' : 'OFF'}
+              </button>
+              <button
+                className="btn btn-primary btn-sm"
+                disabled={isReflecting}
+                onClick={() => void handleReflect()}
+                title="Distill reusable memories and skills from current chat"
+              >
+                {isReflecting ? <Loader2 size={12} className="spin" /> : <Brain size={12} />} Learn from Chat
+              </button>
+            </div>
+            {reflectMsg && <div style={{ fontSize: 11.5, color: 'var(--teal)' }}>{reflectMsg}</div>}
+
+            <form onSubmit={handleAddMemory} style={{ display: 'flex', gap: 5 }}>
+              <select
+                className="select"
+                style={{ width: 92, height: 30, fontSize: 11.5 }}
+                value={memCategory}
+                onChange={(e) => setMemCategory(e.target.value as MemoryCategory)}
+              >
+                <option value="preference">pref</option>
+                <option value="environment">env</option>
+                <option value="workflow">flow</option>
+                <option value="lesson">lesson</option>
+                <option value="fact">fact</option>
+              </select>
+              <input
+                className="input"
+                style={{ flex: 1, height: 30 }}
+                placeholder="Teach Anddy a memory..."
+                value={memInput}
+                onChange={(e) => setMemInput(e.target.value)}
+              />
+              <button type="submit" className="btn btn-sm" style={{ height: 30 }}>
+                <Plus size={13} />
+              </button>
+            </form>
+
+            <input
+              className="input"
+              style={{ height: 28, fontSize: 12 }}
+              placeholder="Filter brain memories..."
+              value={memSearch}
+              onChange={(e) => setMemSearch(e.target.value)}
+            />
+          </div>
+
+          <div style={{ flex: 1, overflowY: 'auto', padding: 10, display: 'flex', flexDirection: 'column', gap: 7 }}>
+            {filteredMemories.length === 0 && (
+              <div style={{ padding: 10, color: 'var(--text-muted)', fontSize: 12 }}>
+                Hermes Brain (<code>MEMORY.md</code>) is ready. As you chat or click <strong>Learn from Chat</strong>,
+                Anddy saves facts, preferences, and reusable skills automatically.
+              </div>
+            )}
+            {filteredMemories.map((m) => (
+              <div key={m.id} className="drawer-card" style={{ cursor: 'default' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                  <span className="badge" style={{ color: 'var(--teal)' }}>
+                    {m.category}
+                  </span>
+                  <button className="icon-btn" onClick={() => void deleteMemory(m.id)}>
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+                <div style={{ fontSize: 12.2 }}>{m.content}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {drawerTab === 'monitor' && (
+        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflowY: 'auto' }}>
+          <form
+            onSubmit={handleAddMonitor}
+            style={{
+              padding: 10,
+              borderBottom: '1px solid var(--border-subtle)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>Site Monitors</div>
+            <input
+              className="input"
+              style={{ height: 28 }}
+              placeholder="Monitor name (e.g. My API)"
+              value={monName}
+              onChange={(e) => setMonName(e.target.value)}
+            />
+            <input
+              className="input"
+              style={{ height: 28 }}
+              placeholder="https://example.com"
+              value={monUrl}
+              onChange={(e) => setMonUrl(e.target.value)}
+            />
+            <div style={{ display: 'flex', gap: 6 }}>
+              <input
+                className="input"
+                style={{ width: 64, height: 28 }}
+                type="number"
+                min="1"
+                value={monInterval}
+                onChange={(e) => setMonInterval(e.target.value)}
+                title="Interval in minutes"
+              />
+              <input
+                className="input"
+                style={{ flex: 1, height: 28 }}
+                placeholder="Keyword (optional)"
+                value={monKeyword}
+                onChange={(e) => setMonKeyword(e.target.value)}
+              />
+              <button type="submit" className="btn btn-primary btn-sm" style={{ height: 28 }}>
+                <Plus size={13} />
+              </button>
+            </div>
+          </form>
+
+          <div style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 7 }}>
+            {monitors.map((mon) => {
+              const stateColor =
+                mon.state === 'ok'
+                  ? 'var(--success)'
+                  : mon.state === 'changed'
+                    ? 'var(--warning)'
+                    : mon.state === 'down'
+                      ? 'var(--danger)'
+                      : 'var(--text-muted)';
+              return (
+                <div key={mon.id} className="drawer-card" style={{ cursor: 'default' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                      <input type="checkbox" checked={mon.enabled} onChange={() => void toggleMonitor(mon.id)} />
+                      <span style={{ fontWeight: 600, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {mon.name}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+                      <span className="badge" style={{ color: stateColor, textTransform: 'uppercase' }}>
+                        {mon.state}
+                      </span>
+                      <button
+                        className="icon-btn"
+                        title="Check Now"
+                        onClick={() => {
+                          setCheckingId(mon.id);
+                          void checkMonitorNow(mon.id).finally(() => setCheckingId(null));
+                        }}
+                      >
+                        <RefreshCw size={12} className={checkingId === mon.id ? 'spin' : ''} />
+                      </button>
+                      <button className="icon-btn" onClick={() => void deleteMonitor(mon.id)}>
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3 }}>
+                    {mon.url} · every {mon.intervalMinutes}m
+                  </div>
+                  {mon.lastChangeSummary && (
+                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 3 }}>
+                      {mon.lastChangeSummary}
+                      {typeof mon.lastLatencyMs === 'number' ? ` (${mon.lastLatencyMs} ms)` : ''}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <form
+            onSubmit={handleAddAutomation}
+            style={{
+              padding: 10,
+              borderTop: '1px solid var(--border-subtle)',
+              borderBottom: '1px solid var(--border-subtle)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 5 }}>
+              <Clock size={12} color="var(--violet)" /> Scheduled Automations
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <input
+                className="input"
+                style={{ flex: 1, height: 28 }}
+                placeholder="Automation name"
+                value={autoName}
+                onChange={(e) => setAutoName(e.target.value)}
+              />
+              <input
+                className="input"
+                style={{ width: 64, height: 28 }}
+                type="number"
+                min="1"
+                value={autoInterval}
+                onChange={(e) => setAutoInterval(e.target.value)}
+                title="Run every N minutes"
+              />
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <input
+                className="input"
+                style={{ flex: 1, height: 28 }}
+                placeholder="Prompt to run automatically..."
+                value={autoPrompt}
+                onChange={(e) => setAutoPrompt(e.target.value)}
+              />
+              <button type="submit" className="btn btn-primary btn-sm" style={{ height: 28 }}>
+                <Plus size={13} />
+              </button>
+            </div>
+          </form>
+
+          <div style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 7 }}>
+            {automations.map((job) => (
+              <div key={job.id} className="drawer-card" style={{ cursor: 'default' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <input type="checkbox" checked={job.enabled} onChange={() => void toggleAutomation(job.id)} />
+                    <span style={{ fontWeight: 600, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {job.name}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 3 }}>
+                    <button className="icon-btn" title="Run Now" onClick={() => void runAutomationNow(job.id)}>
+                      <Play size={12} />
+                    </button>
+                    <button className="icon-btn" onClick={() => void deleteAutomation(job.id)}>
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3 }}>
+                  Every {job.intervalMinutes}m · {job.prompt}
+                </div>
+                {job.lastSummary && (
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 3 }}>{job.lastSummary}</div>
+                )}
               </div>
             ))}
           </div>

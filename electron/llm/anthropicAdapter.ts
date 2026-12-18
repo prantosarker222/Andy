@@ -80,7 +80,16 @@ export async function streamAnthropicCompletion(
   if (system) body.system = system;
   const tools = toAnthropicTools(request.tools);
   if (tools) body.tools = tools;
-  if (typeof profile.temperature === 'number') body.temperature = profile.temperature;
+
+  const supportsThinking = /(claude-3-7|claude-sonnet-4|claude-opus-4|claude-4)/i.test(profile.model);
+  if (request.thinkingEffort && request.thinkingEffort !== 'off' && supportsThinking) {
+    const budgetMap = { low: 2048, medium: 6000, high: 12000 } as const;
+    const budget = budgetMap[request.thinkingEffort];
+    body.thinking = { type: 'enabled', budget_tokens: budget };
+    body.max_tokens = Math.max(Number(body.max_tokens || 0), budget + 4096);
+  } else if (typeof profile.temperature === 'number') {
+    body.temperature = profile.temperature;
+  }
   if (typeof profile.topP === 'number') body.top_p = profile.topP;
 
   const res = await fetch(`${baseUrl}/messages`, {

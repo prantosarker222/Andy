@@ -100,12 +100,67 @@ export async function streamOpenAiCompletion(
     Object.assign(body, profile.extraBody);
   }
 
-  const res = await fetch(url, {
+  let addedEffortFlag = false;
+  if (request.thinkingEffort) {
+    const lowerUrl = profile.baseUrl.toLowerCase();
+    const lowerModel = profile.model.toLowerCase();
+    const isNimOrNemotron =
+      lowerUrl.includes('nvidia.com') ||
+      lowerModel.includes('nemotron') ||
+      Boolean(profile.extraBody && 'chat_template_kwargs' in profile.extraBody);
+
+    if (isNimOrNemotron) {
+      const existingKwargs =
+        body.chat_template_kwargs && typeof body.chat_template_kwargs === 'object'
+          ? { ...(body.chat_template_kwargs as Record<string, unknown>) }
+          : {};
+      delete existingKwargs.low_effort;
+      delete existingKwargs.medium_effort;
+
+      if (request.thinkingEffort === 'off') {
+        existingKwargs.enable_thinking = false;
+      } else if (request.thinkingEffort === 'low') {
+        existingKwargs.enable_thinking = true;
+        existingKwargs.low_effort = true;
+        addedEffortFlag = true;
+      } else if (request.thinkingEffort === 'medium') {
+        existingKwargs.enable_thinking = true;
+        existingKwargs.medium_effort = true;
+        addedEffortFlag = true;
+      } else {
+        existingKwargs.enable_thinking = true;
+        body.max_tokens = Math.max(Number(body.max_tokens || 0), 16384);
+      }
+      body.chat_template_kwargs = existingKwargs;
+    } else if (
+      lowerUrl.includes('api.openai.com') &&
+      /^(o1|o3|o4|gpt-5)/i.test(lowerModel) &&
+      request.thinkingEffort !== 'off'
+    ) {
+      body.reasoning_effort = request.thinkingEffort;
+    }
+  }
+
+  let res = await fetch(url, {
     method: 'POST',
     headers: buildHeaders(profile),
     body: JSON.stringify(body),
     signal,
   });
+
+  if (res.status === 400 && addedEffortFlag) {
+    const kwargs = { ...(body.chat_template_kwargs as Record<string, unknown>) };
+    delete kwargs.low_effort;
+    delete kwargs.medium_effort;
+    kwargs.enable_thinking = true;
+    body.chat_template_kwargs = kwargs;
+    res = await fetch(url, {
+      method: 'POST',
+      headers: buildHeaders(profile),
+      body: JSON.stringify(body),
+      signal,
+    });
+  }
 
   if (!res.ok) {
     const errText = await res.text().catch(() => res.statusText);

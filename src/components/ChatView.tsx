@@ -2,52 +2,260 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import {
+  AlertTriangle,
   BookmarkPlus,
   Brain,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Circle,
   ClipboardPaste,
   Copy,
+  FileText,
+  GitCompare,
   Loader2,
   Paperclip,
+  Play,
   RefreshCw,
+  RotateCcw,
   Send,
+  ShieldCheck,
   Sparkles,
   Square,
+  Terminal,
   Volume2,
   Wrench,
   X,
   XCircle,
 } from 'lucide-react';
-import type { ChatMessage } from '../../shared/types';
+import type { AgentMode, AgentStep, ChatMessage, ThinkingEffort, ToolActivity } from '../../shared/types';
 import { useAnddyStore } from '../state/useAnddyStore';
+
+const SLASH_COMMANDS = [
+  { cmd: '/goal', desc: 'Switch to Continuous Goal Mode (never stops early)' },
+  { cmd: '/plan', desc: 'Switch to Planning Mode (inspect & approve plan first)' },
+  { cmd: '/agent', desc: 'Switch to standard Autonomous Agent Mode' },
+  { cmd: '/learn', desc: 'Run Hermes Brain reflection on this chat' },
+  { cmd: '/compact', desc: 'Summarize older messages to free context' },
+  { cmd: '/schedule', desc: 'Open Scheduled Automations & Site Monitors' },
+  { cmd: '/skills', desc: 'Open Skills & GitHub Importer' },
+];
+
+const AGENT_MODES: Array<{ value: AgentMode; label: string; title: string }> = [
+  { value: 'agent', label: 'Agent', title: 'Autonomous Agent Mode (up to 45 steps)' },
+  { value: 'plan', label: 'Plan', title: 'Planning Mode (inspect & approve plan first)' },
+  { value: 'goal', label: 'Goal', title: 'Continuous Goal Mode (up to 80 steps, never stops early)' },
+];
+
+const THINKING_LEVELS: Array<{ value: ThinkingEffort; label: string }> = [
+  { value: 'off', label: 'Off' },
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Med' },
+  { value: 'high', label: 'High' },
+];
 
 const STARTER_PROMPTS = [
   {
-    title: 'Plan my day & tasks',
-    prompt: 'Help me organize my top 3 priorities for today and add them to my task list.',
+    title: 'Browse & research live sites',
+    prompt: 'Search the web for the latest NVIDIA Nemotron updates and open the official page to summarize it.',
   },
   {
-    title: 'Summarize & save a note',
-    prompt: 'Ask me what topic I want to study, then summarize key points and save a structured note.',
+    title: 'Analyze & integrate GitHub repo',
+    prompt: 'Inspect https://github.com/NousResearch/hermes-agent and tell me what it does and what we can use from it.',
   },
   {
-    title: 'Draft a clear message',
-    prompt: 'Help me write a concise, friendly follow-up email to a colleague about next week’s kickoff.',
+    title: 'Monitor a website',
+    prompt: 'Add a monitor for https://example.com every 5 minutes and check its status right now.',
   },
   {
-    title: 'Brainstorm ideas',
-    prompt: 'Let’s brainstorm 5 creative weekend mini-projects I can build and test quickly.',
+    title: 'Build & install on Windows',
+    prompt: 'Check what package managers (winget, choco, npm, python) are available and help me build or install something.',
   },
 ];
+
+const ToolCard: React.FC<{ tool: ToolActivity }> = ({ tool }) => {
+  const { activeChat, pendingApproval, approveAction, setViewingArtifact, setViewingDiff, revertFileChange } =
+    useAnddyStore();
+  const [expanded, setExpanded] = useState(
+    tool.status === 'awaiting_approval' || tool.status === 'error' || Boolean(tool.result),
+  );
+  const waitingThis =
+    tool.status === 'awaiting_approval' && pendingApproval && pendingApproval.toolId === tool.id;
+
+  const diffRecord = tool.diffId ? activeChat?.fileChanges?.find((c) => c.id === tool.diffId) : undefined;
+  const artifactRecord = tool.artifactId ? activeChat?.artifacts?.find((a) => a.id === tool.artifactId) : undefined;
+
+  useEffect(() => {
+    if (tool.status === 'running' && tool.result) {
+      setExpanded(true);
+    }
+  }, [tool.status, tool.result]);
+
+  const subtitle =
+    typeof tool.args.command === 'string'
+      ? tool.args.command
+      : typeof tool.args.repoOrUrl === 'string'
+        ? tool.args.repoOrUrl
+        : typeof tool.args.url === 'string'
+          ? tool.args.url
+          : typeof tool.args.query === 'string'
+            ? tool.args.query
+            : typeof tool.args.packageName === 'string'
+              ? `${tool.args.method || 'winget'}: ${tool.args.packageName}`
+              : typeof tool.args.slug === 'string'
+                ? tool.args.slug
+                : typeof tool.args.path === 'string'
+                  ? tool.args.path
+                  : typeof tool.args.target === 'string'
+                    ? tool.args.target
+                    : typeof tool.args.content === 'string'
+                      ? tool.args.content.slice(0, 60)
+                      : typeof tool.args.title === 'string'
+                        ? tool.args.title
+                        : '';
+
+  return (
+    <div className="tool-card">
+      <div className="tool-card-head" onClick={() => setExpanded((v) => !v)}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+          {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          {tool.status === 'running' && <Loader2 size={13} className="spin" color="var(--teal)" />}
+          {tool.status === 'awaiting_approval' && <AlertTriangle size={13} color="var(--warning)" />}
+          {tool.status === 'completed' && <CheckCircle2 size={13} color="var(--success)" />}
+          {(tool.status === 'error' || tool.status === 'rejected') && <XCircle size={13} color="var(--danger)" />}
+          <span style={{ fontWeight: 600 }}>{tool.name}</span>
+          {subtitle && (
+            <span
+              style={{
+                color: 'var(--text-muted)',
+                fontFamily: 'var(--font-mono)',
+                fontSize: 11.5,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {subtitle}
+            </span>
+          )}
+        </div>
+        <div style={{ display: 'flex', gap: 4 }} onClick={(e) => e.stopPropagation()}>
+          {diffRecord && (
+            <>
+              <button className="btn btn-sm" onClick={() => setViewingDiff(diffRecord)}>
+                <GitCompare size={11} /> Diff
+              </button>
+              {!diffRecord.reverted && (
+                <button className="btn btn-danger btn-sm" onClick={() => void revertFileChange(diffRecord.id)}>
+                  <RotateCcw size={11} />
+                </button>
+              )}
+            </>
+          )}
+          {artifactRecord && (
+            <button className="btn btn-sm" onClick={() => setViewingArtifact(artifactRecord)}>
+              <FileText size={11} /> Open
+            </button>
+          )}
+        </div>
+      </div>
+
+      {waitingThis && (
+        <div className="approval-card">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12.5 }}>
+            <Terminal size={14} color="var(--warning)" /> Allow Anddy to run this action?
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Folder: {pendingApproval.cwd}</div>
+          <pre
+            style={{
+              margin: 0,
+              padding: '7px 9px',
+              borderRadius: 7,
+              background: '#070a0f',
+              fontFamily: 'var(--font-mono)',
+              fontSize: 12,
+              whiteSpace: 'pre-wrap',
+            }}
+          >
+            {pendingApproval.summary}
+          </pre>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              className="btn btn-primary btn-sm"
+              onClick={() => void approveAction(pendingApproval.approvalId, 'approve')}
+            >
+              <Check size={12} /> Approve
+            </button>
+            <button
+              className="btn btn-sm"
+              onClick={() => void approveAction(pendingApproval.approvalId, 'always')}
+            >
+              Always Allow Chat
+            </button>
+            <button
+              className="btn btn-danger btn-sm"
+              onClick={() => void approveAction(pendingApproval.approvalId, 'reject')}
+            >
+              Reject
+            </button>
+          </div>
+        </div>
+      )}
+
+      {expanded && (
+        <div className="tool-card-body">
+          <div style={{ color: 'var(--text-muted)', marginBottom: 4 }}>Args: {JSON.stringify(tool.args)}</div>
+          {tool.result && <div>{tool.result}</div>}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const StepsBar: React.FC<{ steps: AgentStep[] }> = ({ steps }) => {
+  const [collapsed, setCollapsed] = useState(false);
+  if (!steps || steps.length === 0) return null;
+  const doneCount = steps.filter((s) => s.status === 'done').length;
+
+  return (
+    <div className="steps-bar">
+      <div
+        style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer' }}
+        onClick={() => setCollapsed((v) => !v)}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12 }}>
+          {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+          <span>Agent Plan</span>
+        </div>
+        <span className="badge">
+          {doneCount}/{steps.length}
+        </span>
+      </div>
+      {!collapsed && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 }}>
+          {steps.map((s, i) => (
+            <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12 }}>
+              {s.status === 'done' && <CheckCircle2 size={13} color="var(--success)" />}
+              {s.status === 'in_progress' && <Loader2 size={13} className="spin" color="var(--teal)" />}
+              {s.status === 'failed' && <XCircle size={13} color="var(--danger)" />}
+              {s.status === 'pending' && <Circle size={13} color="var(--text-muted)" />}
+              <span style={{ color: s.status === 'done' ? 'var(--text-secondary)' : 'var(--text-primary)' }}>
+                {s.title}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
 
 const AssistantBubble: React.FC<{
   message: ChatMessage;
   isLastAssistant: boolean;
 }> = ({ message, isLastAssistant }) => {
-  const { regenerateLast, isStreaming, saveNote, setShowDrawer, setDrawerTab } = useAnddyStore();
+  const { regenerateLast, isStreaming, saveNote, setShowDrawer, setDrawerTab, approvePlan } = useAnddyStore();
   const [showThinking, setShowThinking] = useState(false);
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
@@ -98,7 +306,14 @@ const AssistantBubble: React.FC<{
             onClick={() => setShowThinking((v) => !v)}
           >
             <Brain size={13} color="var(--violet)" />
-            <span>Thinking</span>
+            <span>
+              {isLastAssistant && isStreaming && !message.content
+                ? `Thinking deeply (${message.thinking.length} chars)...`
+                : `Thinking (${message.thinking.length} chars)`}
+            </span>
+            {isLastAssistant && isStreaming && !message.content && (
+              <Loader2 size={12} className="spin" color="var(--violet)" />
+            )}
             {showThinking ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
           </div>
           {showThinking && (
@@ -108,14 +323,9 @@ const AssistantBubble: React.FC<{
       )}
 
       {message.toolActivities && message.toolActivities.length > 0 && (
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           {message.toolActivities.map((t) => (
-            <span key={t.id} className="tool-pill" title={t.result || JSON.stringify(t.args)}>
-              {t.status === 'running' && <Loader2 size={12} className="spin" color="var(--teal)" />}
-              {t.status === 'completed' && <CheckCircle2 size={12} color="var(--success)" />}
-              {t.status === 'error' && <XCircle size={12} color="var(--danger)" />}
-              <span>{t.result || t.name}</span>
-            </span>
+            <ToolCard key={t.id} tool={t} />
           ))}
         </div>
       )}
@@ -142,6 +352,20 @@ const AssistantBubble: React.FC<{
           )}
         </div>
       )}
+
+      {message.awaitingPlanApproval && !isStreaming && (
+        <div className="plan-bar">
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 12.5 }}>Plan Ready for Approval</div>
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              Review the plan artifact above, then click Approve to execute continuously.
+            </div>
+          </div>
+          <button className="btn btn-primary btn-sm" onClick={() => void approvePlan()}>
+            <Play size={12} /> Approve & Execute Plan
+          </button>
+        </div>
+      )}
     </div>
   );
 };
@@ -157,6 +381,13 @@ export const ChatView: React.FC = () => {
     pickAttachment,
     removeAttachment,
     toggleAssistantTools,
+    toggleAutoApprove,
+    setThinkingEffort,
+    setAgentMode,
+    reflectOnActiveChat,
+    compactActiveChat,
+    setDrawerTab,
+    setShowDrawer,
     setShowSettings,
   } = useAnddyStore();
 
@@ -178,12 +409,41 @@ export const ChatView: React.FC = () => {
     !activeProfile.baseUrl.includes('localhost') &&
     !activeProfile.baseUrl.includes('127.0.0.1');
 
+  const applySlashCommand = async (cmd: string) => {
+    setInput('');
+    if (cmd === '/goal') await setAgentMode('goal');
+    else if (cmd === '/plan') await setAgentMode('plan');
+    else if (cmd === '/agent') await setAgentMode('agent');
+    else if (cmd === '/learn') {
+      setDrawerTab('brain');
+      setShowDrawer(true);
+      await reflectOnActiveChat();
+    } else if (cmd === '/compact') {
+      await compactActiveChat();
+    } else if (cmd === '/schedule') {
+      setDrawerTab('monitor');
+      setShowDrawer(true);
+    } else if (cmd === '/skills') {
+      setDrawerTab('skills');
+      setShowDrawer(true);
+    }
+  };
+
   const submit = async () => {
     const trimmed = input.trim();
     if (!trimmed || isStreaming) return;
+    if (SLASH_COMMANDS.some((s) => s.cmd === trimmed)) {
+      await applySlashCommand(trimmed);
+      return;
+    }
     setInput('');
     await sendMessage(trimmed);
   };
+
+  const showSlashPopup = input.startsWith('/') && !input.includes(' ');
+  const matchingSlash = showSlashPopup
+    ? SLASH_COMMANDS.filter((s) => s.cmd.startsWith(input.trim().toLowerCase()))
+    : [];
 
   const pasteIntoInput = async () => {
     const text = await window.anddy.clipboard.readText();
@@ -209,6 +469,13 @@ export const ChatView: React.FC = () => {
 
   return (
     <main className="chat-main">
+      {isStreaming && activeChat?.focusText && (
+        <div className="focus-pill">
+          <Loader2 size={12} className="spin" color="var(--teal)" />
+          <span>{activeChat.focusText}</span>
+        </div>
+      )}
+      {activeChat?.steps && activeChat.steps.length > 0 && <StepsBar steps={activeChat.steps} />}
       <div className="chat-scroll" ref={scrollRef}>
         {messages.length === 0 ? (
           <div
@@ -302,7 +569,21 @@ export const ChatView: React.FC = () => {
         )}
       </div>
 
-      <div className="composer-dock">
+      <div className="composer-dock" style={{ position: 'relative' }}>
+        {matchingSlash.length > 0 && (
+          <div className="slash-menu">
+            {matchingSlash.map((item) => (
+              <div
+                key={item.cmd}
+                className="chat-row"
+                onClick={() => void applySlashCommand(item.cmd)}
+              >
+                <span style={{ fontWeight: 600, color: 'var(--teal)' }}>{item.cmd}</span>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{item.desc}</span>
+              </div>
+            ))}
+          </div>
+        )}
         <div className="composer-card">
           {attachments.length > 0 && (
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -329,8 +610,21 @@ export const ChatView: React.FC = () => {
             }}
           />
 
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <div className="thinking-group" title="Execution Mode: Agent / Plan / Continuous Goal">
+                {AGENT_MODES.map((m) => (
+                  <button
+                    key={m.value}
+                    type="button"
+                    title={m.title}
+                    className={`thinking-chip ${(settings?.agentMode ?? 'agent') === m.value ? 'active-teal' : ''}`}
+                    onClick={() => void setAgentMode(m.value)}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
               <button className="pill-btn" onClick={() => void pasteIntoInput()} title="Paste from clipboard (Ctrl+V)">
                 <ClipboardPaste size={13} /> Paste
               </button>
@@ -340,10 +634,30 @@ export const ChatView: React.FC = () => {
               <button
                 className={`pill-btn ${settings?.enableAssistantTools ? 'active' : ''}`}
                 onClick={() => void toggleAssistantTools()}
-                title="Let Anddy manage your Tasks & Notes automatically"
+                title="Enable Agent tools (commands, files, browser, tasks, notes)"
               >
-                <Wrench size={12} /> Tools {settings?.enableAssistantTools ? 'On' : 'Off'}
+                <Wrench size={12} /> Agent {settings?.enableAssistantTools ? 'On' : 'Off'}
               </button>
+              <button
+                className={`pill-btn ${settings?.autoApproveActions ? 'active' : ''}`}
+                onClick={() => void toggleAutoApprove()}
+                title="Run commands automatically without asking approval"
+              >
+                <ShieldCheck size={12} /> {settings?.autoApproveActions ? 'Auto-Run' : 'Ask First'}
+              </button>
+              <div className="thinking-group" title="Adjust model thinking effort (Off / Low / Med / High)">
+                <Brain size={12} color="var(--violet)" style={{ margin: '0 4px 0 5px' }} />
+                {THINKING_LEVELS.map((lvl) => (
+                  <button
+                    key={lvl.value}
+                    type="button"
+                    className={`thinking-chip ${(settings?.thinkingEffort ?? 'high') === lvl.value ? 'active' : ''}`}
+                    onClick={() => void setThinkingEffort(lvl.value)}
+                  >
+                    {lvl.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {isStreaming ? (

@@ -7,20 +7,38 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  Notification,
   safeStorage,
+  shell,
   Tray,
 } from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { AnddySettings, ChatAttachment, ChatSession, ModelProfile } from '../shared/types';
+import type {
+  AgentMode,
+  AnddySettings,
+  ApprovalDecision,
+  ChatAttachment,
+  ChatSession,
+  MemoryCategory,
+  ModelProfile,
+  WorkspaceEntry,
+} from '../shared/types';
 import { AssistantEngine } from './assistant/assistantEngine';
+import { AutomationSchedulerService } from './automation/schedulerService';
+import { WebBrowserController } from './browser/webAgent';
+import { importSkillsFromGitHub } from './github/githubInspector';
 import { listModels, testConnection } from './llm/client';
+import { SiteMonitorService } from './monitor/siteMonitor';
 import { AnddyStore } from './storage/store';
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let store: AnddyStore;
 let engine: AssistantEngine;
+let browserController: WebBrowserController;
+let monitorService: SiteMonitorService;
+let schedulerService: AutomationSchedulerService;
 
 function sendToRenderer(channel: string, payload: unknown) {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -167,6 +185,16 @@ function registerIpc() {
     };
   });
 
+  ipcMain.handle('dialog:pickFolder', async () => {
+    if (!mainWindow) return null;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openDirectory'],
+      title: 'Select Working Folder for Anddy Agent',
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0];
+  });
+
   ipcMain.handle('dialog:exportMarkdown', async (_e, title: string, markdown: string) => {
     if (!mainWindow) return false;
     const safeName = title.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 40) || 'anddy-chat';
@@ -210,6 +238,94 @@ function registerIpc() {
   );
   ipcMain.handle('notes:delete', (_e, id: string) => store.deleteNote(id));
 
+  ipcMain.handle('skills:list', () => store.listSkills());
+  ipcMain.handle(
+    'skills:save',
+    (
+      _e,
+      skill: {
+        id?: string;
+        slug?: string;
+        name: string;
+        description: string;
+        content: string;
+        sourceUrl?: string;
+        enabled?: boolean;
+        autoLearned?: boolean;
+      },
+    ) => store.saveSkill(skill),
+  );
+  ipcMain.handle('skills:toggle', (_e, id: string) => store.toggleSkill(id));
+  ipcMain.handle('skills:delete', (_e, id: string) => store.deleteSkill(id));
+  ipcMain.handle('skills:importFromGitHub', (_e, repoOrUrl: string, specificPath?: string) =>
+    importSkillsFromGitHub(repoOrUrl, store, specificPath),
+  );
+
+  ipcMain.handle('brain:listMemories', () => store.listMemories());
+  ipcMain.handle('brain:addMemory', (_e, category: MemoryCategory, content: string, tags?: string[]) =>
+    store.addMemory(category, content, tags),
+  );
+  ipcMain.handle('brain:deleteMemory', (_e, id: string) => store.deleteMemory(id));
+  ipcMain.handle('brain:reflectOnChat', (_e, chatId: string) => engine.reflectAndLearn(chatId));
+
+  ipcMain.handle('monitors:list', () => store.listMonitors());
+  ipcMain.handle(
+    'monitors:add',
+    (_e, input: { name: string; url: string; intervalMinutes: number; keyword?: string }) =>
+      monitorService.addMonitor(input),
+  );
+  ipcMain.handle('monitors:toggle', (_e, id: string) => monitorService.toggleMonitor(id));
+  ipcMain.handle('monitors:checkNow', (_e, id: string) => monitorService.checkNow(id));
+  ipcMain.handle('monitors:delete', (_e, id: string) => monitorService.deleteMonitor(id));
+
+  ipcMain.handle('automations:list', () => store.listAutomations());
+  ipcMain.handle('automations:add', (_e, input: { name: string; prompt: string; intervalMinutes: number }) =>
+    schedulerService.addAutomation(input),
+  );
+  ipcMain.handle('automations:toggle', (_e, id: string) => schedulerService.toggleAutomation(id));
+  ipcMain.handle('automations:runNow', (_e, id: string) => schedulerService.runNow(id));
+  ipcMain.handle('automations:delete', (_e, id: string) => schedulerService.deleteAutomation(id));
+
+  ipcMain.handle('workspace:listDir', async (_e, dirPath?: string): Promise<WorkspaceEntry[]> => {
+    const s = await store.getSettings();
+    const target = dirPath ? path.resolve(s.workingDirectory, dirPath) : s.workingDirectory;
+    const entries = await fs.readdir(target, { withFileTypes: true }).catch(() => []);
+    const list: WorkspaceEntry[] = entries
+      .filter((ent) => ent.name !== 'node_modules' && ent.name !== '.git')
+      .slice(0, 200)
+      .map((ent) => {
+        const fullPath = path.join(target, ent.name);
+        return {
+          name: ent.name,
+          fullPath,
+          relativePath: path.relative(s.workingDirectory, fullPath) || ent.name,
+          type: ent.isDirectory() ? 'directory' : 'file',
+        };
+      });
+    return list.sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'directory' ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  });
+
+  ipcMain.handle('workspace:readFile', async (_e, filePath: string) => {
+    const s = await store.getSettings();
+    const full = path.isAbsolute(filePath) ? filePath : path.resolve(s.workingDirectory, filePath);
+    const buf = await fs.readFile(full);
+    const len = Math.min(buf.length, 4096);
+    for (let i = 0; i < len; i++) {
+      if (buf[i] === 0) return { content: '[Binary file]', isBinary: true };
+    }
+    return { content: buf.toString('utf8'), isBinary: false };
+  });
+
+  ipcMain.handle('workspace:writeFile', async (_e, filePath: string, content: string) => {
+    const s = await store.getSettings();
+    const full = path.isAbsolute(filePath) ? filePath : path.resolve(s.workingDirectory, filePath);
+    await fs.mkdir(path.dirname(full), { recursive: true });
+    await fs.writeFile(full, content, 'utf8');
+  });
+
   ipcMain.handle(
     'assistant:send',
     (
@@ -219,6 +335,7 @@ function registerIpc() {
         prompt: string;
         personaId: string;
         modelProfileId: string;
+        mode?: AgentMode;
         attachments?: ChatAttachment[];
       },
     ) => {
@@ -231,6 +348,16 @@ function registerIpc() {
   ipcMain.handle('assistant:stop', (_e, chatId: string) => {
     engine.stop(chatId);
   });
+  ipcMain.handle('assistant:approveAction', (_e, approvalId: string, decision: ApprovalDecision) => {
+    engine.resolveApproval(approvalId, decision);
+  });
+  ipcMain.handle('assistant:approvePlan', (_e, chatId: string) => {
+    void engine.approvePlan(chatId);
+  });
+  ipcMain.handle('assistant:revertFileChange', (_e, chatId: string, changeId: string) =>
+    engine.revertFileChange(chatId, changeId),
+  );
+  ipcMain.handle('assistant:compactChat', (_e, chatId: string) => engine.compactChat(chatId));
 }
 
 void app.whenReady().then(async () => {
@@ -251,13 +378,55 @@ void app.whenReady().then(async () => {
     ]),
   );
 
-  store = new AnddyStore(app.getPath('userData'), safeStorage);
+  const userDataDir = app.getPath('userData');
+  store = new AnddyStore(userDataDir, safeStorage);
+  browserController = new WebBrowserController(userDataDir);
+  monitorService = new SiteMonitorService(
+    store,
+    (event) => sendToRenderer('assistant:event', event),
+    (title, body) => {
+      try {
+        if (Notification.isSupported()) {
+          new Notification({ title, body }).show();
+        }
+      } catch {
+        // Ignore if OS blocks toast notification
+      }
+    },
+  );
   engine = new AssistantEngine({
     store,
     emit: (event) => sendToRenderer('assistant:event', event),
+    browserController,
+    monitorService,
+    openTargetFn: async (target) => {
+      if (/^https?:\/\//i.test(target)) {
+        await shell.openExternal(target);
+      } else {
+        const err = await shell.openPath(target);
+        if (err) throw new Error(err);
+      }
+    },
   });
+  schedulerService = new AutomationSchedulerService(
+    store,
+    (job) => engine.runAutomatedPrompt(job.prompt),
+    (event) => sendToRenderer('assistant:event', event),
+    (title, body) => {
+      try {
+        if (Notification.isSupported()) new Notification({ title, body }).show();
+      } catch {
+        // Ignore if OS blocks notification
+      }
+    },
+  );
+  engine.setSchedulerService(schedulerService);
   registerIpc();
   await createWindow();
+  if (process.env.ANDDY_SMOKE_TEST !== '1') {
+    void monitorService.startAll();
+    void schedulerService.startAll();
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -269,6 +438,9 @@ void app.whenReady().then(async () => {
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   engine?.stopAll();
+  monitorService?.stopAll();
+  schedulerService?.stopAll();
+  browserController?.dispose();
   tray?.destroy();
 });
 

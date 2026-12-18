@@ -1,3 +1,5 @@
+import type { ThinkingEffort } from '../../shared/types';
+
 export interface LlmToolCall {
   id: string;
   name: string;
@@ -26,6 +28,7 @@ export interface LlmToolDefinition {
 export interface LlmCompletionRequest {
   messages: LlmMessage[];
   tools?: LlmToolDefinition[];
+  thinkingEffort?: ThinkingEffort;
 }
 
 export interface LlmStreamCallbacks {

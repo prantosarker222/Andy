@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ListTodo, Minus, Pin, Settings, Sparkles, Square, X } from 'lucide-react';
+import { FolderOpen, ListTodo, Minus, Pin, Search, Settings, Sparkles, Square, X } from 'lucide-react';
 import { useAnddyStore } from '../state/useAnddyStore';
 
 export const TitleBar: React.FC = () => {
@@ -9,8 +9,10 @@ export const TitleBar: React.FC = () => {
     showDrawer,
     setShowDrawer,
     setShowSettings,
+    setShowCommandPalette,
     setActiveModelProfile,
     toggleAlwaysOnTop,
+    pickWorkingDirectory,
   } = useAnddyStore();
 
   const [isMaximized, setIsMaximized] = useState(false);
@@ -22,10 +24,13 @@ export const TitleBar: React.FC = () => {
 
   const activePersona = settings?.personas.find((p) => p.id === settings.activePersonaId);
   const pendingTasks = tasks.filter((t) => !t.completed).length;
+  const folderName = settings?.workingDirectory
+    ? settings.workingDirectory.split(/[\\/]/).filter(Boolean).pop() || settings.workingDirectory
+    : 'Home';
 
   return (
     <header className="titlebar">
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }} className="no-drag">
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }} className="no-drag">
         <div className="anddy-brand">
           <div className="anddy-orb">
             <Sparkles size={12} color="#fff" />
@@ -38,9 +43,28 @@ export const TitleBar: React.FC = () => {
             {activePersona.name}
           </span>
         )}
+
+        <button
+          className="pill-btn"
+          onClick={() => void pickWorkingDirectory()}
+          title={`Agent Working Folder: ${settings?.workingDirectory || ''}`}
+        >
+          <FolderOpen size={12} color="var(--teal)" />
+          <span style={{ maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {folderName}
+          </span>
+        </button>
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 7 }} className="no-drag">
+        <button
+          className="pill-btn"
+          onClick={() => setShowCommandPalette(true)}
+          title="Command Palette (Ctrl+K)"
+        >
+          <Search size={12} /> <span className="badge">Ctrl+K</span>
+        </button>
+
         {settings && (
           <select
             className="pill-btn"

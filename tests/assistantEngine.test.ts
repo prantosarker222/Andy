@@ -9,15 +9,20 @@ import { AnddyStore } from '../electron/storage/store';
 
 describe('AssistantEngine', () => {
   let tmpDir = '';
+  let workDir = '';
   let store: AnddyStore;
 
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'anddy-eng-'));
+    workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'anddy-work-'));
     store = new AnddyStore(tmpDir);
+    const s = await store.getSettings();
+    await store.saveSettings({ ...s, workingDirectory: workDir, autoApproveActions: false });
   });
 
   afterEach(async () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
+    await fs.rm(workDir, { recursive: true, force: true });
   });
 
   it('streams thinking/text and executes assistant task & note tools', async () => {
@@ -73,5 +78,137 @@ describe('AssistantEngine', () => {
 
     const updatedChat = await store.getChat(chat.id);
     expect(updatedChat?.messages.some((m) => m.thinking?.includes('Planning task'))).toBe(true);
+  });
+
+  it('executes file tools, step updates, and command approval (approve & reject)', async () => {
+    const events: ChatStreamEvent[] = [];
+    let turn = 0;
+
+    const engine = new AssistantEngine({
+      store,
+      emit: (ev) => {
+        events.push(ev);
+        if (ev.type === 'approval_required') {
+          const decision = ev.request.summary.includes('blocked') ? 'reject' : 'approve';
+          setTimeout(() => engine.resolveApproval(ev.request.approvalId, decision), 10);
+        }
+      },
+      llmStreamFn: async (): Promise<LlmResponse> => {
+        turn += 1;
+        if (turn === 1) {
+          return {
+            text: 'Working on it.',
+            thinking: '',
+            toolCalls: [
+              {
+                id: 's1',
+                name: 'update_steps',
+                arguments: { steps: [{ title: 'Create script', status: 'done' }] },
+              },
+              {
+                id: 'f1',
+                name: 'write_file',
+                arguments: { path: 'hello.txt', content: 'hi world' },
+              },
+              {
+                id: 'f2',
+                name: 'edit_file',
+                arguments: { path: 'hello.txt', target: 'world', replacement: 'anddy' },
+              },
+              {
+                id: 'f3',
+                name: 'read_file',
+                arguments: { path: 'hello.txt' },
+              },
+              {
+                id: 'c1',
+                name: 'run_command',
+                arguments: { command: 'echo ok' },
+              },
+              {
+                id: 'c2',
+                name: 'run_command',
+                arguments: { command: 'echo blocked' },
+              },
+            ],
+          };
+        }
+        return { text: 'Completed!', thinking: '', toolCalls: [] };
+      },
+      commandRunnerFn: async (cmd) => ({ exitCode: 0, output: `ran:${cmd}` }),
+    });
+
+    const s = await store.getSettings();
+    const chat = await store.createChat(s.activePersonaId, s.activeProfileId);
+
+    await engine.send({
+      chatId: chat.id,
+      prompt: 'Create hello.txt and run commands',
+      personaId: s.activePersonaId,
+      modelProfileId: s.activeProfileId,
+    });
+
+    expect(await fs.readFile(path.join(workDir, 'hello.txt'), 'utf8')).toBe('hi anddy');
+    expect(events.some((e) => e.type === 'steps_updated')).toBe(true);
+
+    const updated = await store.getChat(chat.id);
+    const activities = updated?.messages.flatMap((m) => m.toolActivities ?? []) ?? [];
+    expect(activities.find((a) => a.id === 'c1')?.status).toBe('completed');
+    expect(activities.find((a) => a.id === 'c2')?.status).toBe('rejected');
+  });
+
+  it('inspects system info and installs Windows apps with live streaming output', async () => {
+    const events: ChatStreamEvent[] = [];
+    let turn = 0;
+
+    const engine = new AssistantEngine({
+      store,
+      emit: (ev) => {
+        events.push(ev);
+        if (ev.type === 'approval_required') {
+          setTimeout(() => engine.resolveApproval(ev.request.approvalId, 'approve'), 10);
+        }
+      },
+      llmStreamFn: async (): Promise<LlmResponse> => {
+        turn += 1;
+        if (turn === 1) {
+          return {
+            text: '',
+            thinking: '',
+            toolCalls: [
+              { id: 'sys1', name: 'check_system_info', arguments: {} },
+              {
+                id: 'inst1',
+                name: 'install_windows_app',
+                arguments: { packageName: 'Git.Git', method: 'winget' },
+              },
+            ],
+          };
+        }
+        return { text: 'Git installed!', thinking: '', toolCalls: [] };
+      },
+      commandRunnerFn: async (cmd, _cwd, _sig, onDelta) => {
+        onDelta?.(`Running: ${cmd}\n`);
+        return { exitCode: 0, output: `OK: ${cmd}` };
+      },
+    });
+
+    const s = await store.getSettings();
+    const chat = await store.createChat(s.activePersonaId, s.activeProfileId);
+
+    await engine.send({
+      chatId: chat.id,
+      prompt: 'Install Git for Windows',
+      personaId: s.activePersonaId,
+      modelProfileId: s.activeProfileId,
+    });
+
+    expect(events.some((e) => e.type === 'tool_output_delta' && e.delta.includes('winget install --id "Git.Git"'))).toBe(
+      true,
+    );
+    const updated = await store.getChat(chat.id);
+    const activities = updated?.messages.flatMap((m) => m.toolActivities ?? []) ?? [];
+    expect(activities.find((a) => a.id === 'sys1')?.status).toBe('completed');
+    expect(activities.find((a) => a.id === 'inst1')?.status).toBe('completed');
   });
 });

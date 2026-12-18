@@ -1,10 +1,13 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  AgentMode,
   AnddyApi,
   AnddySettings,
+  ApprovalDecision,
   ChatAttachment,
   ChatSession,
   ChatStreamEvent,
+  MemoryCategory,
   ModelProfile,
 } from '../shared/types';
 
@@ -25,6 +28,7 @@ const api: AnddyApi = {
   },
   dialog: {
     pickTextFile: () => ipcRenderer.invoke('dialog:pickTextFile'),
+    pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
     exportMarkdown: (title, markdown) => ipcRenderer.invoke('dialog:exportMarkdown', title, markdown),
   },
   clipboard: {
@@ -60,17 +64,60 @@ const api: AnddyApi = {
       ipcRenderer.invoke('notes:save', note),
     delete: (id: string) => ipcRenderer.invoke('notes:delete', id),
   },
+  skills: {
+    list: () => ipcRenderer.invoke('skills:list'),
+    save: (skill) => ipcRenderer.invoke('skills:save', skill),
+    toggle: (id: string) => ipcRenderer.invoke('skills:toggle', id),
+    delete: (id: string) => ipcRenderer.invoke('skills:delete', id),
+    importFromGitHub: (repoOrUrl: string, specificPath?: string) =>
+      ipcRenderer.invoke('skills:importFromGitHub', repoOrUrl, specificPath),
+  },
+  brain: {
+    listMemories: () => ipcRenderer.invoke('brain:listMemories'),
+    addMemory: (category: MemoryCategory, content: string, tags?: string[]) =>
+      ipcRenderer.invoke('brain:addMemory', category, content, tags),
+    deleteMemory: (id: string) => ipcRenderer.invoke('brain:deleteMemory', id),
+    reflectOnChat: (chatId: string) => ipcRenderer.invoke('brain:reflectOnChat', chatId),
+  },
+  monitors: {
+    list: () => ipcRenderer.invoke('monitors:list'),
+    add: (input: { name: string; url: string; intervalMinutes: number; keyword?: string }) =>
+      ipcRenderer.invoke('monitors:add', input),
+    toggle: (id: string) => ipcRenderer.invoke('monitors:toggle', id),
+    checkNow: (id: string) => ipcRenderer.invoke('monitors:checkNow', id),
+    delete: (id: string) => ipcRenderer.invoke('monitors:delete', id),
+  },
+  automations: {
+    list: () => ipcRenderer.invoke('automations:list'),
+    add: (input: { name: string; prompt: string; intervalMinutes: number }) =>
+      ipcRenderer.invoke('automations:add', input),
+    toggle: (id: string) => ipcRenderer.invoke('automations:toggle', id),
+    runNow: (id: string) => ipcRenderer.invoke('automations:runNow', id),
+    delete: (id: string) => ipcRenderer.invoke('automations:delete', id),
+  },
+  workspace: {
+    listDir: (dirPath?: string) => ipcRenderer.invoke('workspace:listDir', dirPath),
+    readFile: (filePath: string) => ipcRenderer.invoke('workspace:readFile', filePath),
+    writeFile: (filePath: string, content: string) => ipcRenderer.invoke('workspace:writeFile', filePath, content),
+  },
   assistant: {
     send: (params: {
       chatId: string;
       prompt: string;
       personaId: string;
       modelProfileId: string;
+      mode?: AgentMode;
       attachments?: ChatAttachment[];
     }) => ipcRenderer.invoke('assistant:send', params),
     regenerate: (chatId: string, personaId: string, modelProfileId: string) =>
       ipcRenderer.invoke('assistant:regenerate', chatId, personaId, modelProfileId),
     stop: (chatId: string) => ipcRenderer.invoke('assistant:stop', chatId),
+    approveAction: (approvalId: string, decision: ApprovalDecision) =>
+      ipcRenderer.invoke('assistant:approveAction', approvalId, decision),
+    approvePlan: (chatId: string) => ipcRenderer.invoke('assistant:approvePlan', chatId),
+    revertFileChange: (chatId: string, changeId: string) =>
+      ipcRenderer.invoke('assistant:revertFileChange', chatId, changeId),
+    compactChat: (chatId: string) => ipcRenderer.invoke('assistant:compactChat', chatId),
     onEvent: (cb) => subscribe<ChatStreamEvent>('assistant:event', cb),
   },
 };

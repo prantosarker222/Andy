@@ -1,5 +1,9 @@
 export type ApiProtocol = 'openai-compatible' | 'gemini' | 'anthropic';
 
+export type ThinkingEffort = 'off' | 'low' | 'medium' | 'high';
+
+export type AgentMode = 'agent' | 'plan' | 'goal';
+
 export interface ModelProfile {
   id: string;
   name: string;
@@ -150,6 +154,53 @@ export interface NoteItem {
   updatedAt: number;
 }
 
+export interface SkillItem {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  content: string;
+  sourceUrl?: string;
+  enabled: boolean;
+  autoLearned?: boolean;
+  updatedAt: number;
+}
+
+export type MemoryCategory = 'preference' | 'environment' | 'workflow' | 'lesson' | 'fact';
+
+export interface MemoryFact {
+  id: string;
+  category: MemoryCategory;
+  content: string;
+  tags: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SiteMonitorHistory {
+  timestamp: number;
+  status: number;
+  latencyMs: number;
+  changed: boolean;
+  note?: string;
+}
+
+export interface SiteMonitor {
+  id: string;
+  name: string;
+  url: string;
+  intervalMinutes: number;
+  keyword?: string;
+  enabled: boolean;
+  state: 'idle' | 'ok' | 'changed' | 'down';
+  lastCheckedAt?: number;
+  lastStatus?: number;
+  lastLatencyMs?: number;
+  lastHash?: string;
+  lastChangeSummary?: string;
+  history: SiteMonitorHistory[];
+}
+
 export interface ChatAttachment {
   name: string;
   content: string;
@@ -160,8 +211,65 @@ export interface ToolActivity {
   name: string;
   args: Record<string, unknown>;
   result?: string;
-  status: 'running' | 'completed' | 'error';
+  status: 'running' | 'awaiting_approval' | 'completed' | 'rejected' | 'error';
+  approvalId?: string;
+  diffId?: string;
+  artifactId?: string;
 }
+
+export interface AgentStep {
+  title: string;
+  status: 'pending' | 'in_progress' | 'done' | 'failed';
+}
+
+export interface ArtifactItem {
+  id: string;
+  title: string;
+  kind: 'plan' | 'markdown' | 'html' | 'walkthrough';
+  content: string;
+  createdAt: number;
+}
+
+export interface FileChangeRecord {
+  id: string;
+  filePath: string;
+  beforeContent: string;
+  afterContent: string;
+  isNewFile: boolean;
+  additions: number;
+  deletions: number;
+  reverted?: boolean;
+  timestamp: number;
+}
+
+export interface ScheduledJob {
+  id: string;
+  name: string;
+  prompt: string;
+  intervalMinutes: number;
+  enabled: boolean;
+  lastRunAt?: number;
+  lastSummary?: string;
+  createdAt: number;
+}
+
+export interface WorkspaceEntry {
+  name: string;
+  fullPath: string;
+  relativePath: string;
+  type: 'file' | 'directory';
+}
+
+export interface ApprovalRequest {
+  approvalId: string;
+  chatId: string;
+  toolId: string;
+  toolName: string;
+  summary: string;
+  cwd: string;
+}
+
+export type ApprovalDecision = 'approve' | 'always' | 'reject';
 
 export interface ChatMessage {
   id: string;
@@ -170,6 +278,7 @@ export interface ChatMessage {
   thinking?: string;
   attachments?: ChatAttachment[];
   toolActivities?: ToolActivity[];
+  awaitingPlanApproval?: boolean;
   timestamp: number;
 }
 
@@ -179,7 +288,12 @@ export interface ChatSession {
   pinned: boolean;
   personaId: string;
   modelProfileId: string;
+  mode?: AgentMode;
+  focusText?: string;
   messages: ChatMessage[];
+  steps?: AgentStep[];
+  artifacts?: ArtifactItem[];
+  fileChanges?: FileChangeRecord[];
   createdAt: number;
   updatedAt: number;
 }
@@ -200,6 +314,11 @@ export interface AnddySettings {
   activePersonaId: string;
   enableAssistantTools: boolean;
   alwaysOnTop: boolean;
+  workingDirectory: string;
+  autoApproveActions: boolean;
+  thinkingEffort: ThinkingEffort;
+  autoLearnBrain: boolean;
+  agentMode: AgentMode;
 }
 
 export type ChatStreamEvent =
@@ -222,10 +341,51 @@ export type ChatStreamEvent =
       tool: ToolActivity;
     }
   | {
+      type: 'tool_output_delta';
+      chatId: string;
+      messageId: string;
+      toolId: string;
+      delta: string;
+    }
+  | {
       type: 'tool_result';
       chatId: string;
       messageId: string;
       tool: ToolActivity;
+    }
+  | {
+      type: 'approval_required';
+      request: ApprovalRequest;
+    }
+  | {
+      type: 'steps_updated';
+      chatId: string;
+      steps: AgentStep[];
+    }
+  | {
+      type: 'focus_update';
+      chatId: string;
+      focusText: string;
+    }
+  | {
+      type: 'artifact_created';
+      chatId: string;
+      artifact: ArtifactItem;
+    }
+  | {
+      type: 'file_changed';
+      chatId: string;
+      change: FileChangeRecord;
+    }
+  | {
+      type: 'plan_approval_required';
+      chatId: string;
+      messageId: string;
+      artifactId?: string;
+    }
+  | {
+      type: 'automations_updated';
+      jobs: ScheduledJob[];
     }
   | {
       type: 'tasks_updated';
@@ -234,6 +394,18 @@ export type ChatStreamEvent =
   | {
       type: 'notes_updated';
       notes: NoteItem[];
+    }
+  | {
+      type: 'skills_updated';
+      skills: SkillItem[];
+    }
+  | {
+      type: 'memories_updated';
+      memories: MemoryFact[];
+    }
+  | {
+      type: 'monitors_updated';
+      monitors: SiteMonitor[];
     }
   | {
       type: 'done';
@@ -257,6 +429,7 @@ export interface AnddyApi {
   };
   dialog: {
     pickTextFile: () => Promise<ChatAttachment | null>;
+    pickFolder: () => Promise<string | null>;
     exportMarkdown: (title: string, markdown: string) => Promise<boolean>;
   };
   clipboard: {
@@ -290,16 +463,65 @@ export interface AnddyApi {
     save: (note: { id?: string; title: string; content: string; tags?: string[] }) => Promise<NoteItem[]>;
     delete: (id: string) => Promise<NoteItem[]>;
   };
+  skills: {
+    list: () => Promise<SkillItem[]>;
+    save: (skill: {
+      id?: string;
+      slug?: string;
+      name: string;
+      description: string;
+      content: string;
+      sourceUrl?: string;
+      enabled?: boolean;
+      autoLearned?: boolean;
+    }) => Promise<SkillItem[]>;
+    toggle: (id: string) => Promise<SkillItem[]>;
+    delete: (id: string) => Promise<SkillItem[]>;
+    importFromGitHub: (
+      repoOrUrl: string,
+      specificPath?: string,
+    ) => Promise<{ imported: number; skills: SkillItem[]; message: string }>;
+  };
+  brain: {
+    listMemories: () => Promise<MemoryFact[]>;
+    addMemory: (category: MemoryCategory, content: string, tags?: string[]) => Promise<MemoryFact[]>;
+    deleteMemory: (id: string) => Promise<MemoryFact[]>;
+    reflectOnChat: (chatId: string) => Promise<{ addedMemories: number; addedSkills: number }>;
+  };
+  monitors: {
+    list: () => Promise<SiteMonitor[]>;
+    add: (input: { name: string; url: string; intervalMinutes: number; keyword?: string }) => Promise<SiteMonitor[]>;
+    toggle: (id: string) => Promise<SiteMonitor[]>;
+    checkNow: (id: string) => Promise<SiteMonitor[]>;
+    delete: (id: string) => Promise<SiteMonitor[]>;
+  };
+  automations: {
+    list: () => Promise<ScheduledJob[]>;
+    add: (input: { name: string; prompt: string; intervalMinutes: number }) => Promise<ScheduledJob[]>;
+    toggle: (id: string) => Promise<ScheduledJob[]>;
+    runNow: (id: string) => Promise<ScheduledJob[]>;
+    delete: (id: string) => Promise<ScheduledJob[]>;
+  };
+  workspace: {
+    listDir: (dirPath?: string) => Promise<WorkspaceEntry[]>;
+    readFile: (filePath: string) => Promise<{ content: string; isBinary: boolean }>;
+    writeFile: (filePath: string, content: string) => Promise<void>;
+  };
   assistant: {
     send: (params: {
       chatId: string;
       prompt: string;
       personaId: string;
       modelProfileId: string;
+      mode?: AgentMode;
       attachments?: ChatAttachment[];
     }) => Promise<void>;
     regenerate: (chatId: string, personaId: string, modelProfileId: string) => Promise<void>;
     stop: (chatId: string) => Promise<void>;
+    approveAction: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
+    approvePlan: (chatId: string) => Promise<void>;
+    revertFileChange: (chatId: string, changeId: string) => Promise<ChatSession>;
+    compactChat: (chatId: string) => Promise<ChatSession>;
     onEvent: (cb: (event: ChatStreamEvent) => void) => () => void;
   };
 }

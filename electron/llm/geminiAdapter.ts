@@ -103,6 +103,10 @@ export async function streamGeminiCompletion(
   if (typeof profile.maxTokens === 'number' && profile.maxTokens > 0) {
     generationConfig.maxOutputTokens = profile.maxTokens;
   }
+  if (request.thinkingEffort && /(2\.5|thinking|gemini-3)/i.test(profile.model)) {
+    const budgetMap = { off: 0, low: 2048, medium: 8192, high: 24576 } as const;
+    generationConfig.thinkingConfig = { thinkingBudget: budgetMap[request.thinkingEffort] };
+  }
   if (Object.keys(generationConfig).length > 0) payload.generationConfig = generationConfig;
 
   const res = await fetch(url, {
