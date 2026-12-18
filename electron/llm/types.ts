@@ -1,0 +1,113 @@
+export interface LlmToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface LlmMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string;
+  thinking?: string;
+  toolCalls?: LlmToolCall[];
+  toolCallId?: string;
+  toolName?: string;
+}
+
+export interface LlmToolDefinition {
+  name: string;
+  description: string;
+  parameters: {
+    type: 'object';
+    properties: Record<string, unknown>;
+    required?: string[];
+  };
+}
+
+export interface LlmCompletionRequest {
+  messages: LlmMessage[];
+  tools?: LlmToolDefinition[];
+}
+
+export interface LlmStreamCallbacks {
+  onTextDelta?: (delta: string) => void;
+  onThinkingDelta?: (delta: string) => void;
+}
+
+export interface LlmResponse {
+  text: string;
+  thinking: string;
+  toolCalls: LlmToolCall[];
+  finishReason?: string;
+}
+
+export function safeParseJsonArgs(raw: string): Record<string, unknown> {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return { value: parsed };
+  } catch {
+    return { _raw: trimmed };
+  }
+}
+
+export async function readSseStream(
+  body: ReadableStream<Uint8Array>,
+  onEvent: (eventName: string | null, data: string) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+
+  const processBlock = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let eventName: string | null = null;
+    const dataLines: string[] = [];
+
+    for (const line of lines) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+
+    if (dataLines.length > 0) {
+      onEvent(eventName, dataLines.join('\n'));
+    }
+  };
+
+  try {
+    while (true) {
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      let sepIndex = buffer.search(/\r?\n\r?\n/);
+      while (sepIndex !== -1) {
+        const block = buffer.slice(0, sepIndex);
+        const match = buffer.slice(sepIndex).match(/^\r?\n\r?\n/);
+        const sepLen = match ? match[0].length : 2;
+        buffer = buffer.slice(sepIndex + sepLen);
+        if (block.trim()) {
+          processBlock(block);
+        }
+        sepIndex = buffer.search(/\r?\n\r?\n/);
+      }
+    }
+
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      processBlock(buffer);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}

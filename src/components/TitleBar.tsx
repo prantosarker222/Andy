@@ -1,0 +1,100 @@
+import React, { useEffect, useState } from 'react';
+import { ListTodo, Minus, Pin, Settings, Sparkles, Square, X } from 'lucide-react';
+import { useAnddyStore } from '../state/useAnddyStore';
+
+export const TitleBar: React.FC = () => {
+  const {
+    settings,
+    tasks,
+    showDrawer,
+    setShowDrawer,
+    setShowSettings,
+    setActiveModelProfile,
+    toggleAlwaysOnTop,
+  } = useAnddyStore();
+
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  useEffect(() => {
+    void window.anddy.window.isMaximized().then(setIsMaximized);
+    return window.anddy.window.onMaximizedChange(setIsMaximized);
+  }, []);
+
+  const activePersona = settings?.personas.find((p) => p.id === settings.activePersonaId);
+  const pendingTasks = tasks.filter((t) => !t.completed).length;
+
+  return (
+    <header className="titlebar">
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }} className="no-drag">
+        <div className="anddy-brand">
+          <div className="anddy-orb">
+            <Sparkles size={12} color="#fff" />
+          </div>
+          <span>Anddy</span>
+        </div>
+
+        {activePersona && (
+          <span className="badge" title={activePersona.description}>
+            {activePersona.name}
+          </span>
+        )}
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: 7 }} className="no-drag">
+        {settings && (
+          <select
+            className="pill-btn"
+            style={{ maxWidth: 230 }}
+            value={settings.activeProfileId}
+            onChange={(e) => void setActiveModelProfile(e.target.value)}
+            title="Switch active AI model"
+          >
+            {settings.profiles.map((p) => (
+              <option key={p.id} value={p.id} style={{ background: '#10151e', color: '#edf2fa' }}>
+                {p.name} ({p.model})
+              </option>
+            ))}
+          </select>
+        )}
+
+        <button
+          className={`pill-btn ${settings?.alwaysOnTop ? 'active' : ''}`}
+          onClick={() => void toggleAlwaysOnTop()}
+          title="Pin Always on Top (Global Hotkey: Ctrl+Shift+Space)"
+        >
+          <Pin size={12} /> Pin
+        </button>
+
+        <button
+          className={`pill-btn ${showDrawer ? 'active' : ''}`}
+          onClick={() => setShowDrawer(!showDrawer)}
+          title="Toggle Tasks & Notes Drawer"
+        >
+          <ListTodo size={13} />
+          <span>Assistant</span>
+          {pendingTasks > 0 && <span className="badge">{pendingTasks}</span>}
+        </button>
+
+        <button className="pill-btn" onClick={() => setShowSettings(true)} title="API Models & Personas">
+          <Settings size={13} />
+        </button>
+
+        <div className="win-ctrls">
+          <button className="win-btn" onClick={() => void window.anddy.window.minimize()} title="Minimize">
+            <Minus size={14} />
+          </button>
+          <button
+            className="win-btn"
+            onClick={() => void window.anddy.window.maximize()}
+            title={isMaximized ? 'Restore' : 'Maximize'}
+          >
+            <Square size={11} />
+          </button>
+          <button className="win-btn close" onClick={() => void window.anddy.window.close()} title="Close">
+            <X size={14} />
+          </button>
+        </div>
+      </div>
+    </header>
+  );
+};

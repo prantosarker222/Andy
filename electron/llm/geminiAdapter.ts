@@ -1,0 +1,202 @@
+import type { ModelProfile } from '../../shared/types';
+import {
+  LlmCompletionRequest,
+  LlmMessage,
+  LlmResponse,
+  LlmStreamCallbacks,
+  LlmToolCall,
+  LlmToolDefinition,
+  readSseStream,
+} from './types';
+
+function sanitizeGeminiSchema(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(sanitizeGeminiSchema);
+  if (!schema || typeof schema !== 'object') return schema;
+  const cleaned: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(schema as Record<string, unknown>)) {
+    if (k === 'additionalProperties' || k === '$schema' || k === 'default') continue;
+    cleaned[k] = sanitizeGeminiSchema(v);
+  }
+  return cleaned;
+}
+
+function toGeminiPayload(messages: LlmMessage[], tools?: LlmToolDefinition[]) {
+  const systemTexts: string[] = [];
+  const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = [];
+  const callIdToName = new Map<string, string>();
+
+  for (const msg of messages) {
+    if (msg.role === 'system') {
+      if (msg.content.trim()) systemTexts.push(msg.content);
+      continue;
+    }
+    if (msg.role === 'user') {
+      contents.push({ role: 'user', parts: [{ text: msg.content }] });
+      continue;
+    }
+    if (msg.role === 'assistant') {
+      const parts: Array<Record<string, unknown>> = [];
+      if (msg.content) parts.push({ text: msg.content });
+      if (msg.toolCalls) {
+        for (const tc of msg.toolCalls) {
+          callIdToName.set(tc.id, tc.name);
+          parts.push({ functionCall: { name: tc.name, args: tc.arguments ?? {} } });
+        }
+      }
+      if (parts.length > 0) contents.push({ role: 'model', parts });
+      continue;
+    }
+    if (msg.role === 'tool') {
+      const fnName = msg.toolName || (msg.toolCallId ? callIdToName.get(msg.toolCallId) : undefined) || 'tool';
+      let responseObj: Record<string, unknown>;
+      try {
+        const parsed = JSON.parse(msg.content);
+        responseObj =
+          parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : { result: parsed };
+      } catch {
+        responseObj = { output: msg.content };
+      }
+      const part = { functionResponse: { name: fnName, response: responseObj } };
+      const prev = contents[contents.length - 1];
+      if (prev && prev.role === 'user' && prev.parts.every((p) => 'functionResponse' in p)) {
+        prev.parts.push(part);
+      } else {
+        contents.push({ role: 'user', parts: [part] });
+      }
+    }
+  }
+
+  const payload: Record<string, unknown> = { contents };
+  if (systemTexts.length > 0) {
+    payload.systemInstruction = { parts: [{ text: systemTexts.join('\n\n') }] };
+  }
+  if (tools && tools.length > 0) {
+    payload.tools = [
+      {
+        functionDeclarations: tools.map((t) => ({
+          name: t.name,
+          description: t.description,
+          parameters: sanitizeGeminiSchema(t.parameters),
+        })),
+      },
+    ];
+  }
+  return payload;
+}
+
+export async function streamGeminiCompletion(
+  profile: ModelProfile,
+  request: LlmCompletionRequest,
+  callbacks: LlmStreamCallbacks,
+  signal?: AbortSignal,
+): Promise<LlmResponse> {
+  const baseUrl = profile.baseUrl.replace(/\/+$/, '');
+  const modelName = profile.model.replace(/^models\//, '');
+  const url = `${baseUrl}/models/${encodeURIComponent(modelName)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(profile.apiKey.trim())}`;
+
+  const payload = toGeminiPayload(request.messages, request.tools);
+  const generationConfig: Record<string, unknown> = {};
+  if (typeof profile.temperature === 'number') generationConfig.temperature = profile.temperature;
+  if (typeof profile.topP === 'number') generationConfig.topP = profile.topP;
+  if (typeof profile.maxTokens === 'number' && profile.maxTokens > 0) {
+    generationConfig.maxOutputTokens = profile.maxTokens;
+  }
+  if (Object.keys(generationConfig).length > 0) payload.generationConfig = generationConfig;
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(profile.customHeaders ?? {}) },
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => res.statusText);
+    throw new Error(`Gemini API error (${res.status}): ${errText}`);
+  }
+  if (!res.body) throw new Error('Gemini API returned an empty response body.');
+
+  let text = '';
+  let thinking = '';
+  let finishReason: string | undefined;
+  const toolCalls: LlmToolCall[] = [];
+  let callCounter = 0;
+
+  await readSseStream(
+    res.body,
+    (_eventName, data) => {
+      if (data === '[DONE]') return;
+      let parsed: {
+        candidates?: Array<{
+          finishReason?: string;
+          content?: {
+            parts?: Array<{
+              text?: string;
+              thought?: boolean;
+              functionCall?: { name?: string; args?: Record<string, unknown> };
+            }>;
+          };
+        }>;
+      };
+      try {
+        parsed = JSON.parse(data);
+      } catch {
+        return;
+      }
+
+      const candidate = parsed.candidates?.[0];
+      if (!candidate) return;
+      if (candidate.finishReason) finishReason = candidate.finishReason;
+
+      for (const part of candidate.content?.parts ?? []) {
+        if (part.thought && part.text) {
+          thinking += part.text;
+          callbacks.onThinkingDelta?.(part.text);
+        } else if (part.text) {
+          text += part.text;
+          callbacks.onTextDelta?.(part.text);
+        }
+        if (part.functionCall?.name) {
+          callCounter += 1;
+          toolCalls.push({
+            id: `gemini_call_${callCounter}_${Date.now()}`,
+            name: part.functionCall.name,
+            arguments: part.functionCall.args ?? {},
+          });
+        }
+      }
+    },
+    signal,
+  );
+
+  return { text, thinking, toolCalls, finishReason };
+}
+
+export async function listGeminiModels(
+  profile: ModelProfile,
+): Promise<{ ok: boolean; models: string[]; error?: string }> {
+  const baseUrl = profile.baseUrl.replace(/\/+$/, '');
+  try {
+    const res = await fetch(`${baseUrl}/models?key=${encodeURIComponent(profile.apiKey.trim())}`, {
+      method: 'GET',
+      headers: profile.customHeaders ?? {},
+    });
+    if (!res.ok) {
+      const err = await res.text().catch(() => res.statusText);
+      return { ok: false, models: [], error: `HTTP ${res.status}: ${err}` };
+    }
+    const json = (await res.json()) as {
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+    };
+    const models = (json.models ?? [])
+      .filter((m) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'))
+      .map((m) => (m.name || '').replace(/^models\//, ''))
+      .filter(Boolean)
+      .sort();
+    return { ok: true, models };
+  } catch (err) {
+    return { ok: false, models: [], error: err instanceof Error ? err.message : String(err) };
+  }
+}
