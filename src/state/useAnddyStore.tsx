@@ -39,6 +39,13 @@ export interface SubagentBadge {
   startedAt: number;
 }
 
+export interface QueuedPromptItem {
+  id: string;
+  chatId: string;
+  prompt: string;
+  attachments: ChatAttachment[];
+}
+
 interface AnddyContextValue {
   settings: AnddySettings | null;
   chats: ChatSessionSummary[];
@@ -83,6 +90,10 @@ interface AnddyContextValue {
   exportActiveChat: () => Promise<void>;
 
   sendMessage: (prompt: string) => Promise<void>;
+  queuedMessages: QueuedPromptItem[];
+  enqueueMessage: (prompt: string) => void;
+  removeQueuedMessage: (id: string) => void;
+  clearQueue: () => void;
   regenerateLast: () => Promise<void>;
   stopStreaming: () => Promise<void>;
   approveAction: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
@@ -171,6 +182,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [viewingDiff, setViewingDiff] = useState<FileChangeRecord | null>(null);
   const [viewingFile, setViewingFile] = useState<{ filePath: string; content: string } | null>(null);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [queuedMessages, setQueuedMessages] = useState<QueuedPromptItem[]>([]);
+  const [queuePausedOnError, setQueuePausedOnError] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<ModelConnectionStatus>({
     state: 'checking',
     message: 'Checking model connection...',
@@ -417,6 +430,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (event.type === 'error') {
         setIsStreaming(false);
         setPendingApproval(null);
+        setQueuePausedOnError(true);
         setConnectionStatus({ state: 'error', message: event.error });
         void refreshChats();
       }
@@ -476,15 +490,16 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setAttachments((prev) => prev.filter((_, i) => i !== idx));
   }, []);
 
-  const sendMessage = useCallback(
-    async (prompt: string) => {
-      if (!settings || isStreaming) return;
+  const dispatchPrompt = useCallback(
+    async (prompt: string, atts: ChatAttachment[], explicitChat?: ChatSession) => {
+      if (!settings) return;
       const targetChat =
-        activeChat ?? (await window.anddy.chats.create(settings.activePersonaId, settings.activeProfileId));
+        explicitChat ??
+        activeChat ??
+        (await window.anddy.chats.create(settings.activePersonaId, settings.activeProfileId));
       if (!activeChat) setActiveChat(targetChat);
 
-      const atts = attachments;
-      setAttachments([]);
+      setQueuePausedOnError(false);
       setIsStreaming(true);
 
       setActiveChat((prev) =>
@@ -514,8 +529,53 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         attachments: atts,
       });
     },
-    [activeChat, attachments, isStreaming, settings],
+    [activeChat, settings],
   );
+
+  const sendMessage = useCallback(
+    async (prompt: string) => {
+      if (!settings || isStreaming) return;
+      const atts = attachments;
+      setAttachments([]);
+      await dispatchPrompt(prompt, atts);
+    },
+    [attachments, dispatchPrompt, isStreaming, settings],
+  );
+
+  const enqueueMessage = useCallback(
+    (prompt: string) => {
+      if (!activeChat) return;
+      const atts = attachments;
+      setAttachments([]);
+      setQueuePausedOnError(false);
+      setQueuedMessages((prev) => [
+        ...prev,
+        {
+          id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          chatId: activeChat.id,
+          prompt,
+          attachments: atts,
+        },
+      ]);
+    },
+    [activeChat, attachments],
+  );
+
+  const removeQueuedMessage = useCallback((id: string) => {
+    setQueuedMessages((prev) => prev.filter((q) => q.id !== id));
+  }, []);
+
+  const clearQueue = useCallback(() => {
+    setQueuedMessages([]);
+  }, []);
+
+  useEffect(() => {
+    if (isStreaming || queuePausedOnError || !settings || !activeChat) return;
+    const nextItem = queuedMessages.find((q) => q.chatId === activeChat.id);
+    if (!nextItem) return;
+    setQueuedMessages((prev) => prev.filter((q) => q.id !== nextItem.id));
+    void dispatchPrompt(nextItem.prompt, nextItem.attachments, activeChat);
+  }, [activeChat, dispatchPrompt, isStreaming, queuePausedOnError, queuedMessages, settings]);
 
   const regenerateLast = useCallback(async () => {
     if (!activeChat || !settings || isStreaming) return;
@@ -866,6 +926,10 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         deleteChat,
         exportActiveChat,
         sendMessage,
+        queuedMessages,
+        enqueueMessage,
+        removeQueuedMessage,
+        clearQueue,
         regenerateLast,
         stopStreaming,
         approveAction,

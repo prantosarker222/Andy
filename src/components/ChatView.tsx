@@ -3,6 +3,7 @@ import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import {
   AlertTriangle,
+  ArrowDown,
   BookmarkPlus,
   Brain,
   Check,
@@ -82,7 +83,7 @@ const ToolCard: React.FC<{ tool: ToolActivity }> = ({ tool }) => {
   const { activeChat, pendingApproval, approveAction, setViewingArtifact, setViewingDiff, revertFileChange } =
     useAnddyStore();
   const [expanded, setExpanded] = useState(
-    tool.status === 'awaiting_approval' || tool.status === 'error' || Boolean(tool.result),
+    tool.status === 'awaiting_approval' || tool.status === 'error',
   );
   const waitingThis =
     tool.status === 'awaiting_approval' && pendingApproval && pendingApproval.toolId === tool.id;
@@ -91,10 +92,10 @@ const ToolCard: React.FC<{ tool: ToolActivity }> = ({ tool }) => {
   const artifactRecord = tool.artifactId ? activeChat?.artifacts?.find((a) => a.id === tool.artifactId) : undefined;
 
   useEffect(() => {
-    if (tool.status === 'running' && tool.result) {
+    if (tool.status === 'awaiting_approval' || tool.status === 'error') {
       setExpanded(true);
     }
-  }, [tool.status, tool.result]);
+  }, [tool.status]);
 
   const subtitle =
     typeof tool.args.command === 'string'
@@ -380,6 +381,10 @@ export const ChatView: React.FC = () => {
     activeChat,
     isStreaming,
     sendMessage,
+    queuedMessages,
+    enqueueMessage,
+    removeQueuedMessage,
+    clearQueue,
     stopStreaming,
     undoTurn,
     attachments,
@@ -400,6 +405,8 @@ export const ChatView: React.FC = () => {
 
   const [input, setInput] = useState('');
   const [copiedUserMsgId, setCopiedUserMsgId] = useState<string | null>(null);
+  const [userScrolledUp, setUserScrolledUp] = useState(false);
+  const userScrolledUpRef = useRef(false);
   const [voiceLang, setVoiceLang] = useState<'bn' | 'en' | 'auto'>('bn');
   const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing'>('idle');
   const [voiceSeconds, setVoiceSeconds] = useState(0);
@@ -513,10 +520,36 @@ export const ChatView: React.FC = () => {
   }, [input]);
 
   useEffect(() => {
+    userScrolledUpRef.current = false;
+    setUserScrolledUp(false);
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
+  }, [activeChat?.id]);
+
+  useEffect(() => {
+    if (!userScrolledUpRef.current && scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
   }, [activeChat?.messages]);
+
+  const handleChatScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 72;
+    userScrolledUpRef.current = !nearBottom;
+    if (userScrolledUp !== !nearBottom) {
+      setUserScrolledUp(!nearBottom);
+    }
+  };
+
+  const scrollToBottom = () => {
+    userScrolledUpRef.current = false;
+    setUserScrolledUp(false);
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  };
 
   const activeProfile = settings?.profiles.find((p) => p.id === settings.activeProfileId);
   const missingKey =
@@ -547,7 +580,7 @@ export const ChatView: React.FC = () => {
 
   const submit = async () => {
     const trimmed = input.trim();
-    if ((!trimmed && attachments.length === 0) || isStreaming) return;
+    if (!trimmed && attachments.length === 0) return;
     if (SLASH_COMMANDS.some((s) => s.cmd === trimmed)) {
       await applySlashCommand(trimmed);
       return;
@@ -558,8 +591,15 @@ export const ChatView: React.FC = () => {
     }
     const promptToSend = trimmed || 'Analyze the attached image(s) and summarize everything you see.';
     setInput('');
+    if (isStreaming) {
+      enqueueMessage(promptToSend);
+      return;
+    }
+    scrollToBottom();
     await sendMessage(promptToSend);
   };
+
+  const activeQueue = queuedMessages.filter((q) => q.chatId === activeChat?.id);
 
   const handleUndo = async (userMessageId?: string) => {
     const res = await undoTurn(userMessageId);
@@ -623,7 +663,7 @@ export const ChatView: React.FC = () => {
         </div>
       )}
       {activeChat?.steps && activeChat.steps.length > 0 && <StepsBar steps={activeChat.steps} />}
-      <div className="chat-scroll" ref={scrollRef}>
+      <div className="chat-scroll" ref={scrollRef} onScroll={handleChatScroll} style={{ position: 'relative' }}>
         {messages.length === 0 ? (
           <div
             style={{
@@ -767,7 +807,58 @@ export const ChatView: React.FC = () => {
         )}
       </div>
 
+      {userScrolledUp && (
+        <div style={{ display: 'flex', justifyContent: 'center', marginTop: -34, marginBottom: 6, zIndex: 10 }}>
+          <button className="pill-btn" onClick={scrollToBottom} style={{ boxShadow: '0 4px 16px rgba(0,0,0,0.45)' }}>
+            <ArrowDown size={12} color="var(--teal)" /> Jump to Latest
+          </button>
+        </div>
+      )}
+
       <div className="composer-dock" style={{ position: 'relative' }}>
+        {activeQueue.length > 0 && (
+          <div
+            style={{
+              marginBottom: 8,
+              padding: '7px 10px',
+              borderRadius: 9,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-surface)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
+              <span style={{ fontWeight: 600, color: 'var(--teal)' }}>
+                Queued Prompts ({activeQueue.length}) — will run one after another
+              </span>
+              <button className="btn btn-sm" style={{ padding: '1px 7px', fontSize: 11 }} onClick={clearQueue}>
+                Clear All
+              </button>
+            </div>
+            {activeQueue.map((q, idx) => (
+              <div
+                key={q.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '4px 8px',
+                  borderRadius: 6,
+                  background: 'var(--bg-elevated)',
+                  fontSize: 12,
+                }}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <strong style={{ color: 'var(--text-muted)' }}>#{idx + 1}</strong> {q.prompt}
+                </span>
+                <X size={12} style={{ cursor: 'pointer', flexShrink: 0 }} onClick={() => removeQueuedMessage(q.id)} />
+              </div>
+            ))}
+          </div>
+        )}
         {matchingSlash.length > 0 && (
           <div className="slash-menu">
             {matchingSlash.map((item) => (
@@ -960,9 +1051,19 @@ export const ChatView: React.FC = () => {
             </div>
 
             {isStreaming ? (
-              <button className="btn btn-danger btn-sm" onClick={() => void stopStreaming()}>
-                <Square size={12} /> Stop
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button
+                  className="btn btn-sm"
+                  disabled={!input.trim() && attachments.length === 0}
+                  onClick={() => void submit()}
+                  title="Add prompt to queue (runs automatically after current task finishes)"
+                >
+                  <Send size={12} /> Queue
+                </button>
+                <button className="btn btn-danger btn-sm" onClick={() => void stopStreaming()}>
+                  <Square size={12} /> Stop
+                </button>
+              </div>
             ) : (
               <button
                 className="btn btn-primary btn-sm"
