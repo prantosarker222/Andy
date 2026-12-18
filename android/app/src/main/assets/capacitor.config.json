@@ -1,0 +1,10 @@
+{
+	"appId": "com.andy.assistant",
+	"appName": "Andy",
+	"webDir": "dist",
+	"plugins": {
+		"CapacitorHttp": {
+			"enabled": true
+		}
+	}
+}

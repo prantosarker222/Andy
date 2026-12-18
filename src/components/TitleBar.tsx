@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { FolderOpen, ListTodo, Minus, Pin, Search, Settings, Sparkles, Square, X } from 'lucide-react';
+import { isMobileRuntime } from '../mobile/androidBridge';
 import { useAnddyStore } from '../state/useAnddyStore';
 
 export const TitleBar: React.FC = () => {
@@ -137,21 +138,23 @@ export const TitleBar: React.FC = () => {
           <Settings size={13} />
         </button>
 
-        <div className="win-ctrls">
-          <button className="win-btn" onClick={() => void window.anddy.window.minimize()} title="Minimize">
-            <Minus size={14} />
-          </button>
-          <button
-            className="win-btn"
-            onClick={() => void window.anddy.window.maximize()}
-            title={isMaximized ? 'Restore' : 'Maximize'}
-          >
-            <Square size={11} />
-          </button>
-          <button className="win-btn close" onClick={() => void window.anddy.window.close()} title="Close">
-            <X size={14} />
-          </button>
-        </div>
+        {!isMobileRuntime() && (
+          <div className="win-ctrls">
+            <button className="win-btn" onClick={() => void window.anddy.window.minimize()} title="Minimize">
+              <Minus size={14} />
+            </button>
+            <button
+              className="win-btn"
+              onClick={() => void window.anddy.window.maximize()}
+              title={isMaximized ? 'Restore' : 'Maximize'}
+            >
+              <Square size={11} />
+            </button>
+            <button className="win-btn close" onClick={() => void window.anddy.window.close()} title="Close">
+              <X size={14} />
+            </button>
+          </div>
+        )}
       </div>
     </header>
   );

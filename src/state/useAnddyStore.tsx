@@ -145,7 +145,9 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [isStreaming, setIsStreaming] = useState(false);
   const [isReflecting, setIsReflecting] = useState(false);
   const [pendingApproval, setPendingApproval] = useState<ApprovalRequest | null>(null);
-  const [showDrawer, setShowDrawer] = useState(true);
+  const [showDrawer, setShowDrawer] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth > 900,
+  );
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('tasks');
   const [showSettings, setShowSettings] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
