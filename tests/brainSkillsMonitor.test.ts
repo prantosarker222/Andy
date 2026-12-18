@@ -29,12 +29,12 @@ describe('Hermes Brain, Skills, GitHub & Site Monitor', () => {
       description: 'Generates clean skill cards',
       content: '# Steps\n1. Inspect repo\n2. Generate card',
     });
-    const skillMd = await fs.readFile(path.join(tmpDir, 'anddy', 'skills', 'skill-card-generator', 'SKILL.md'), 'utf8');
+    const skillMd = await fs.readFile(path.join(tmpDir, 'andy', 'skills', 'skill-card-generator', 'SKILL.md'), 'utf8');
     expect(skillMd).toContain('name: Skill Card Generator');
     expect(skillMd).toContain('# Steps');
 
     await store.addMemory('preference', 'User prefers Bengali replies', ['lang']);
-    const memMd = await fs.readFile(path.join(tmpDir, 'anddy', 'MEMORY.md'), 'utf8');
+    const memMd = await fs.readFile(path.join(tmpDir, 'andy', 'MEMORY.md'), 'utf8');
     expect(memMd).toContain('User prefers Bengali replies');
   });
 

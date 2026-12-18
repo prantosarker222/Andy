@@ -53,7 +53,7 @@ export const CommandPalette: React.FC = () => {
     { id: 'tab-files', label: 'Drawer: Open Files Explorer', icon: <FolderOpen size={14} />, run: () => { setDrawerTab('files'); setShowDrawer(true); } },
     { id: 'tab-skills', label: 'Drawer: Open Skills & GitHub Importer', icon: <Zap size={14} />, run: () => { setDrawerTab('skills'); setShowDrawer(true); } },
     { id: 'tab-monitor', label: 'Drawer: Open Site Monitors & Automations', icon: <Sparkles size={14} />, run: () => { setDrawerTab('monitor'); setShowDrawer(true); } },
-    { id: 'settings', label: 'Open Anddy Settings', icon: <Settings size={14} />, run: () => setShowSettings(true) },
+    { id: 'settings', label: 'Open Andy Settings', icon: <Settings size={14} />, run: () => setShowSettings(true) },
   ];
 
   const q = query.trim().toLowerCase();

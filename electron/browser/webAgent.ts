@@ -74,7 +74,7 @@ export class WebBrowserController {
   private screenshotsDir: string;
 
   constructor(userDataDir: string) {
-    this.screenshotsDir = path.join(userDataDir, 'anddy', 'screenshots');
+    this.screenshotsDir = path.join(userDataDir, 'andy', 'screenshots');
   }
 
   private ensureWindow(visible = false): BrowserWindow {
@@ -88,7 +88,7 @@ export class WebBrowserController {
       height: 820,
       show: visible,
       backgroundColor: '#ffffff',
-      title: 'Anddy Web Browser',
+      title: 'Andy Web Browser',
       webPreferences: {
         contextIsolation: true,
         nodeIntegration: false,

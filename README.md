@@ -1,11 +1,11 @@
-# Anddy — Windows Autonomous AI Agent & Assistant (v0.5.0)
+# Andy — Windows Autonomous AI Agent & Assistant (v0.5.1)
 
-**Anddy** combines Antigravity-grade continuous autonomous execution with Hermes-style self-improving memory & skill learning, built with **Electron + React + TypeScript + Vite**.
+**Andy** combines Antigravity-grade continuous autonomous execution with Hermes-style self-improving memory & skill learning, built with **Electron + React + TypeScript + Vite**.
 
 ## Capabilities
 
 - **Continuous Autonomous Execution (`Agent | Plan | Goal` modes)**:
-  - **Agent & Goal Modes**: Never stops mid-task while checklist steps remain unfinished; automatically continues up to 45–80 steps until completed and verified.
+  - **Agent & Goal Modes**: Never stops prematurely mid-task while checklist steps remain unfinished; automatically continues up to 45–80 steps until completed and verified.
   - **Plan Mode**: Inspects read-only, generates a Plan Artifact (`create_artifact`) + checklist, and waits for **Approve & Execute Plan** before making edits or running commands.
   - **Subagents (`invoke_subagent`)**, **Diffs & 1-Click File Revert**, **Live Focus Pill**, **Command Palette (`Ctrl+K`)**, **Slash Commands (`/goal`, `/plan`, `/learn`, `/compact`, `/schedule`, `/skills`)**, and **Scheduled Automations**.
 - **Universal API Model Support & Adjustable Thinking (`Off | Low | Med | High`)**:

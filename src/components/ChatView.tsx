@@ -164,7 +164,7 @@ const ToolCard: React.FC<{ tool: ToolActivity }> = ({ tool }) => {
       {waitingThis && (
         <div className="approval-card">
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12.5 }}>
-            <Terminal size={14} color="var(--warning)" /> Allow Anddy to run this action?
+            <Terminal size={14} color="var(--warning)" /> Allow Andy to run this action?
           </div>
           <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Folder: {pendingApproval.cwd}</div>
           <pre
@@ -287,7 +287,7 @@ const AssistantBubble: React.FC<{
   };
 
   const saveAsNote = async () => {
-    const firstLine = message.content.split(/\r?\n/).find((l) => l.trim()) || 'Anddy Note';
+    const firstLine = message.content.split(/\r?\n/).find((l) => l.trim()) || 'Andy Note';
     await saveNote({
       title: firstLine.replace(/^#+\s*/, '').slice(0, 48),
       content: message.content,
@@ -491,7 +491,7 @@ export const ChatView: React.FC = () => {
             <div className="anddy-orb" style={{ width: 48, height: 48, borderRadius: 15, marginBottom: 14 }}>
               <Sparkles size={24} color="#fff" />
             </div>
-            <h1 style={{ margin: '0 0 6px', fontSize: 22, fontWeight: 700 }}>Hey, I’m Anddy</h1>
+            <h1 style={{ margin: '0 0 6px', fontSize: 22, fontWeight: 700 }}>Hey, I’m Andy</h1>
             <p style={{ margin: 0, color: 'var(--text-secondary)', maxWidth: 460 }}>
               Your personal Windows AI assistant for conversations, tasks, notes, writing, and research — powered by{' '}
               <strong>{activeProfile?.model || 'any API model'}</strong>.
@@ -599,7 +599,7 @@ export const ChatView: React.FC = () => {
           <textarea
             ref={inputRef}
             className="composer-input"
-            placeholder="Ask Anddy anything... (Enter to send, Shift+Enter for new line)"
+            placeholder="Ask Andy anything... (Enter to send, Shift+Enter for new line)"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {

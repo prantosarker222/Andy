@@ -97,7 +97,7 @@ export class SiteMonitorService {
     try {
       const targetUrl = /^https?:\/\//i.test(mon.url) ? mon.url : `https://${mon.url}`;
       const res = await fetch(targetUrl, {
-        headers: { 'User-Agent': 'Anddy-SiteMonitor/0.4' },
+        headers: { 'User-Agent': 'Andy-SiteMonitor/0.5' },
         signal: AbortSignal.timeout(15000),
       });
       status = res.status;
@@ -143,7 +143,7 @@ export class SiteMonitorService {
     this.emit({ type: 'monitors_updated', monitors: nextList });
 
     if (state === 'changed' || state === 'down') {
-      this.notifyFn?.(`Anddy Monitor: ${updated.name}`, `${note} (${updated.url})`);
+      this.notifyFn?.(`Andy Monitor: ${updated.name}`, `${note} (${updated.url})`);
     }
 
     return nextList;

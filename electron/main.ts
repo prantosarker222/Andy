@@ -69,7 +69,7 @@ function toggleWindowVisibility() {
 }
 
 async function createWindow() {
-  const isSmokeTest = process.env.ANDDY_SMOKE_TEST === '1';
+  const isSmokeTest = process.env.ANDY_SMOKE_TEST === '1' || process.env.ANDDY_SMOKE_TEST === '1';
   const settings = await store.getSettings();
 
   mainWindow = new BrowserWindow({
@@ -112,22 +112,22 @@ async function createWindow() {
 
   if (isSmokeTest) {
     mainWindow.webContents.once('did-finish-load', () => {
-      console.log('ANDDY_SMOKE_TEST_OK');
+      console.log('ANDY_SMOKE_TEST_OK');
       app.quit();
     });
     mainWindow.webContents.once('did-fail-load', (_e, code, desc) => {
-      console.error(`ANDDY_SMOKE_TEST_FAILED: ${code} ${desc}`);
+      console.error(`ANDY_SMOKE_TEST_FAILED: ${code} ${desc}`);
       app.exit(1);
     });
   } else {
     try {
       tray = new Tray(createTrayIcon());
-      tray.setToolTip('Anddy AI Assistant (Ctrl+Shift+Space)');
+      tray.setToolTip('Andy AI Assistant (Ctrl+Shift+Space)');
       tray.setContextMenu(
         Menu.buildFromTemplate([
-          { label: 'Show / Hide Anddy', click: () => toggleWindowVisibility() },
+          { label: 'Show / Hide Andy', click: () => toggleWindowVisibility() },
           { type: 'separator' },
-          { label: 'Quit Anddy', click: () => app.quit() },
+          { label: 'Quit Andy', click: () => app.quit() },
         ]),
       );
       tray.on('click', () => toggleWindowVisibility());
@@ -170,7 +170,7 @@ function registerIpc() {
     if (!mainWindow) return null;
     const res = await dialog.showOpenDialog(mainWindow, {
       properties: ['openFile'],
-      title: 'Attach File to Anddy',
+      title: 'Attach File to Andy',
       filters: [
         { name: 'Text & Code', extensions: ['txt', 'md', 'json', 'csv', 'log', 'ts', 'tsx', 'js', 'py'] },
         { name: 'All Files', extensions: ['*'] },
@@ -189,7 +189,7 @@ function registerIpc() {
     if (!mainWindow) return null;
     const res = await dialog.showOpenDialog(mainWindow, {
       properties: ['openDirectory'],
-      title: 'Select Working Folder for Anddy Agent',
+      title: 'Select Working Folder for Andy Agent',
     });
     if (res.canceled || res.filePaths.length === 0) return null;
     return res.filePaths[0];
@@ -197,7 +197,7 @@ function registerIpc() {
 
   ipcMain.handle('dialog:exportMarkdown', async (_e, title: string, markdown: string) => {
     if (!mainWindow) return false;
-    const safeName = title.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 40) || 'anddy-chat';
+    const safeName = title.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 40) || 'andy-chat';
     const res = await dialog.showSaveDialog(mainWindow, {
       title: 'Export Chat as Markdown',
       defaultPath: `${safeName}.md`,
@@ -423,7 +423,7 @@ void app.whenReady().then(async () => {
   engine.setSchedulerService(schedulerService);
   registerIpc();
   await createWindow();
-  if (process.env.ANDDY_SMOKE_TEST !== '1') {
+  if (process.env.ANDY_SMOKE_TEST !== '1' && process.env.ANDDY_SMOKE_TEST !== '1') {
     void monitorService.startAll();
     void schedulerService.startAll();
   }

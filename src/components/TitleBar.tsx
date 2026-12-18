@@ -35,7 +35,7 @@ export const TitleBar: React.FC = () => {
           <div className="anddy-orb">
             <Sparkles size={12} color="#fff" />
           </div>
-          <span>Anddy</span>
+          <span>Andy</span>
         </div>
 
         {activePersona && (

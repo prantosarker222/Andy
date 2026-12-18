@@ -255,7 +255,7 @@ export const AssistantDrawer: React.FC = () => {
           <div style={{ flex: 1, overflowY: 'auto', padding: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
             {tasks.length === 0 && (
               <div style={{ padding: 12, color: 'var(--text-muted)', fontSize: 12.5 }}>
-                No tasks yet. Add one above or ask Anddy to manage tasks for you.
+                No tasks yet. Add one above or ask Andy to manage tasks for you.
               </div>
             )}
             {tasks.map((t) => (
@@ -365,7 +365,7 @@ export const AssistantDrawer: React.FC = () => {
 
             {filteredNotes.length === 0 && !editingNote && (
               <div style={{ padding: 10, color: 'var(--text-muted)', fontSize: 12.5 }}>
-                No notes yet. Click + or ask Anddy to save notes from chat.
+                No notes yet. Click + or ask Andy to save notes from chat.
               </div>
             )}
 
@@ -614,7 +614,7 @@ export const AssistantDrawer: React.FC = () => {
             {skills.length === 0 && !editingSkill && (
               <div style={{ padding: 10, color: 'var(--text-muted)', fontSize: 12 }}>
                 Paste any GitHub repo or SKILL.md URL above (like <code>NVIDIA/skills</code> or{' '}
-                <code>NousResearch/hermes-agent</code>) to integrate skills into Anddy.
+                <code>NousResearch/hermes-agent</code>) to integrate skills into Andy.
               </div>
             )}
 
@@ -717,7 +717,7 @@ export const AssistantDrawer: React.FC = () => {
               <input
                 className="input"
                 style={{ flex: 1, height: 30 }}
-                placeholder="Teach Anddy a memory..."
+                placeholder="Teach Andy a memory..."
                 value={memInput}
                 onChange={(e) => setMemInput(e.target.value)}
               />
@@ -739,7 +739,7 @@ export const AssistantDrawer: React.FC = () => {
             {filteredMemories.length === 0 && (
               <div style={{ padding: 10, color: 'var(--text-muted)', fontSize: 12 }}>
                 Hermes Brain (<code>MEMORY.md</code>) is ready. As you chat or click <strong>Learn from Chat</strong>,
-                Anddy saves facts, preferences, and reusable skills automatically.
+                Andy saves facts, preferences, and reusable skills automatically.
               </div>
             )}
             {filteredMemories.map((m) => (

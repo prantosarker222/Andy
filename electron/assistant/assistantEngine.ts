@@ -117,7 +117,7 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
       type: 'object',
       properties: {
         name: { type: 'string', description: 'Automation name.' },
-        prompt: { type: 'string', description: 'Prompt Anddy should execute automatically each interval.' },
+        prompt: { type: 'string', description: 'Prompt Andy should execute automatically each interval.' },
         intervalMinutes: { type: 'integer', description: 'Run interval in minutes (minimum 1).' },
       },
       required: ['name', 'prompt', 'intervalMinutes'],
@@ -153,7 +153,7 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
   {
     name: 'browse_url',
     description:
-      'Visit any website using Anddy’s built-in Chromium browser, wait for JS rendering, and extract title, readable text, and links.',
+      'Visit any website using Andy’s built-in Chromium browser, wait for JS rendering, and extract title, readable text, and links.',
     parameters: {
       type: 'object',
       properties: {
@@ -234,7 +234,7 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
   {
     name: 'import_github_skills',
     description:
-      'Download and permanently integrate SKILL.md skill(s) (or README knowledge) from a GitHub repo or skill URL into Anddy.',
+      'Download and permanently integrate SKILL.md skill(s) (or README knowledge) from a GitHub repo or skill URL into Andy.',
     parameters: {
       type: 'object',
       properties: {
@@ -259,7 +259,7 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
   },
   {
     name: 'list_skills',
-    description: 'List all saved skills installed or learned inside Anddy.',
+    description: 'List all saved skills installed or learned inside Andy.',
     parameters: { type: 'object', properties: {} },
   },
   {
@@ -273,7 +273,7 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
   },
   {
     name: 'save_skill',
-    description: 'Save or refine a reusable SKILL.md inside Anddy.',
+    description: 'Save or refine a reusable SKILL.md inside Andy.',
     parameters: {
       type: 'object',
       properties: {
@@ -301,7 +301,7 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
   },
   {
     name: 'search_memory',
-    description: 'Search Anddy’s persistent Hermes Brain memories.',
+    description: 'Search Andy’s persistent Hermes Brain memories.',
     parameters: {
       type: 'object',
       properties: { query: { type: 'string' } },

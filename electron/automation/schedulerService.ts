@@ -87,7 +87,7 @@ export class AutomationSchedulerService {
     next[idx] = updated;
     await this.store.saveAutomations(next);
     this.emit({ type: 'automations_updated', jobs: next });
-    this.notifyFn?.(`Anddy Automation: ${updated.name}`, updated.lastSummary || 'Completed');
+    this.notifyFn?.(`Andy Automation: ${updated.name}`, updated.lastSummary || 'Completed');
     return next;
   }
 }

@@ -68,12 +68,12 @@ const DEFAULT_PROFILES: ModelProfile[] = [
 const DEFAULT_PERSONAS: Persona[] = [
   {
     id: 'persona-anddy',
-    name: 'Anddy',
+    name: 'Andy',
     description: 'Autonomous Windows agent that runs commands, builds files, and manages tasks.',
     icon: 'sparkles',
     builtIn: true,
     systemPrompt:
-      'You are Anddy, an autonomous Windows AI agent and personal assistant. Follow the user’s instructions directly by executing commands, creating/editing files, opening apps or URLs, and managing tasks and notes.',
+      'You are Andy, an autonomous Windows AI agent and personal assistant. Follow the user’s instructions directly by executing commands, creating/editing files, opening apps or URLs, and managing tasks and notes.',
   },
   {
     id: 'persona-researcher',
@@ -82,7 +82,7 @@ const DEFAULT_PERSONAS: Persona[] = [
     icon: 'compass',
     builtIn: true,
     systemPrompt:
-      'You are Anddy in Deep Researcher mode. Provide well-structured, thorough analysis with clear headings, trade-offs, and concrete takeaways.',
+      'You are Andy in Deep Researcher mode. Provide well-structured, thorough analysis with clear headings, trade-offs, and concrete takeaways.',
   },
   {
     id: 'persona-writer',
@@ -91,7 +91,7 @@ const DEFAULT_PERSONAS: Persona[] = [
     icon: 'pen',
     builtIn: true,
     systemPrompt:
-      'You are Anddy in Writing Coach mode. Help craft clear, natural prose, emails, and summaries tailored to the user’s desired tone.',
+      'You are Andy in Writing Coach mode. Help craft clear, natural prose, emails, and summaries tailored to the user’s desired tone.',
   },
   {
     id: 'persona-tutor',
@@ -100,7 +100,7 @@ const DEFAULT_PERSONAS: Persona[] = [
     icon: 'graduation',
     builtIn: true,
     systemPrompt:
-      'You are Anddy in Study Tutor mode. Explain concepts step by step with intuitive analogies, check understanding, and keep explanations approachable.',
+      'You are Andy in Study Tutor mode. Explain concepts step by step with intuitive analogies, check understanding, and keep explanations approachable.',
   },
 ];
 
@@ -119,6 +119,7 @@ const DEFAULT_SETTINGS: AnddySettings = {
 };
 
 export class AnddyStore {
+  private userDataDir: string;
   private baseDir: string;
   private settingsPath: string;
   private chatsDir: string;
@@ -131,9 +132,11 @@ export class AnddyStore {
   private monitorsPath: string;
   private automationsPath: string;
   private safeStorage?: SafeStorageLike;
+  private migrated = false;
 
   constructor(userDataDir: string, safeStorage?: SafeStorageLike) {
-    this.baseDir = path.join(userDataDir, 'anddy');
+    this.userDataDir = userDataDir;
+    this.baseDir = path.join(userDataDir, 'andy');
     this.settingsPath = path.join(this.baseDir, 'settings.json');
     this.chatsDir = path.join(this.baseDir, 'chats');
     this.tasksPath = path.join(this.baseDir, 'tasks.json');
@@ -148,6 +151,25 @@ export class AnddyStore {
   }
 
   private async ensureDirs() {
+    if (!this.migrated) {
+      this.migrated = true;
+      const newExists = await fs.access(this.settingsPath).then(() => true).catch(() => false);
+      if (!newExists) {
+        const legacyDirs = [
+          path.resolve(this.userDataDir, '..', 'anddy', 'anddy'),
+          path.join(this.userDataDir, 'anddy'),
+        ];
+        for (const legacyDir of legacyDirs) {
+          const legacySettings = path.join(legacyDir, 'settings.json');
+          const hasLegacy = await fs.access(legacySettings).then(() => true).catch(() => false);
+          if (hasLegacy) {
+            await fs.mkdir(this.baseDir, { recursive: true });
+            await fs.cp(legacyDir, this.baseDir, { recursive: true, force: false });
+            break;
+          }
+        }
+      }
+    }
     await fs.mkdir(this.baseDir, { recursive: true });
     await fs.mkdir(this.chatsDir, { recursive: true });
     await fs.mkdir(this.skillsDir, { recursive: true });
@@ -187,7 +209,9 @@ export class AnddyStore {
       const profiles = (parsed.profiles && parsed.profiles.length > 0 ? parsed.profiles : DEFAULT_PROFILES).map(
         (p) => ({ ...p, apiKey: this.decryptSecret(p.apiKey || '') }),
       );
-      const personas = parsed.personas && parsed.personas.length > 0 ? parsed.personas : DEFAULT_PERSONAS;
+      const personas = (parsed.personas && parsed.personas.length > 0 ? parsed.personas : DEFAULT_PERSONAS).map((p) =>
+        p.id === 'persona-anddy' && p.name === 'Anddy' ? { ...p, name: 'Andy' } : p,
+      );
       return {
         profiles,
         activeProfileId:
@@ -544,7 +568,7 @@ export class AnddyStore {
   private async writeMemories(memories: MemoryFact[]): Promise<MemoryFact[]> {
     await this.ensureDirs();
     await fs.writeFile(this.memoriesPath, JSON.stringify(memories, null, 2), 'utf8');
-    const lines = ['# Anddy Brain Memory (MEMORY.md)', ''];
+    const lines = ['# Andy Brain Memory (MEMORY.md)', ''];
     for (const m of memories) {
       const tagStr = m.tags.length > 0 ? ` [${m.tags.join(', ')}]` : '';
       lines.push(`- **${m.category}**: ${m.content}${tagStr}`);

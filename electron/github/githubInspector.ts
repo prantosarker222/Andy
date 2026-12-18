@@ -68,7 +68,7 @@ export function parseGitHubUrl(input: string): ParsedGitHubTarget {
 function ghHeaders(): Record<string, string> {
   return {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'Anddy-Agent/0.4',
+    'User-Agent': 'Andy-Agent/0.5',
   };
 }
 

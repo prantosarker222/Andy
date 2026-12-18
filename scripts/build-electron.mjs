@@ -28,7 +28,7 @@ async function build() {
       sourcemap: true,
     }),
   ]);
-  console.log('Anddy Electron main and preload built successfully.');
+  console.log('Andy Electron main and preload built successfully.');
 }
 
 build().catch((err) => {

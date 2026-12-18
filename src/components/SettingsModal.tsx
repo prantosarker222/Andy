@@ -151,7 +151,7 @@ export const SettingsModal: React.FC = () => {
       id: `persona_${Date.now()}`,
       name: 'Custom Persona',
       description: 'Tailored assistant behavior',
-      systemPrompt: 'You are Anddy, a helpful personal AI assistant.',
+      systemPrompt: 'You are Andy, a helpful personal AI assistant.',
       icon: 'sparkles',
     };
     setDraft({
@@ -187,7 +187,7 @@ export const SettingsModal: React.FC = () => {
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{ fontWeight: 700, fontSize: 15 }}>Anddy Settings</span>
+            <span style={{ fontWeight: 700, fontSize: 15 }}>Andy Settings</span>
             <button
               className={`pill-btn ${tab === 'models' ? 'active' : ''}`}
               onClick={() => setTab('models')}

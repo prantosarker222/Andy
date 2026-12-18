@@ -364,7 +364,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const exportActiveChat = useCallback(async () => {
     if (!activeChat) return;
     const md = activeChat.messages
-      .map((m) => `### ${m.role === 'user' ? 'You' : 'Anddy'}\n\n${m.content}`)
+      .map((m) => `### ${m.role === 'user' ? 'You' : 'Andy'}\n\n${m.content}`)
       .join('\n\n---\n\n');
     await window.anddy.dialog.exportMarkdown(activeChat.title, `# ${activeChat.title}\n\n${md}`);
   }, [activeChat]);

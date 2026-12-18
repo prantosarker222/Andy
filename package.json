@@ -1,7 +1,7 @@
 {
-  "name": "anddy",
-  "version": "0.5.0",
-  "description": "Anddy — Windows AI Chat & Personal Assistant Desktop App",
+  "name": "andy",
+  "version": "0.5.1",
+  "description": "Andy — Windows Autonomous AI Agent & Assistant",
   "main": "dist-electron/main.cjs",
   "scripts": {
     "build:electron": "node scripts/build-electron.mjs",
@@ -34,8 +34,8 @@
     "vitest": "^3.0.8"
   },
   "build": {
-    "appId": "com.anddy.assistant",
-    "productName": "Anddy",
+    "appId": "com.andy.assistant",
+    "productName": "Andy",
     "directories": {
       "output": "release"
     },
@@ -51,7 +51,7 @@
       ]
     },
     "portable": {
-      "artifactName": "Anddy.exe"
+      "artifactName": "Andy.exe"
     }
   }
 }
