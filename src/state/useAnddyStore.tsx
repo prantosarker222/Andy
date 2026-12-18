@@ -44,6 +44,8 @@ interface AnddyContextValue {
   isStreaming: boolean;
   isReflecting: boolean;
   pendingApproval: ApprovalRequest | null;
+  showSidebar: boolean;
+  setShowSidebar: (v: boolean) => void;
   showDrawer: boolean;
   setShowDrawer: (v: boolean) => void;
   drawerTab: DrawerTab;
@@ -145,6 +147,9 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [isStreaming, setIsStreaming] = useState(false);
   const [isReflecting, setIsReflecting] = useState(false);
   const [pendingApproval, setPendingApproval] = useState<ApprovalRequest | null>(null);
+  const [showSidebar, setShowSidebar] = useState(
+    () => typeof window === 'undefined' || window.innerWidth > 768,
+  );
   const [showDrawer, setShowDrawer] = useState(
     () => typeof window !== 'undefined' && window.innerWidth > 900,
   );
@@ -803,6 +808,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         isStreaming,
         isReflecting,
         pendingApproval,
+        showSidebar,
+        setShowSidebar,
         showDrawer,
         setShowDrawer,
         drawerTab,

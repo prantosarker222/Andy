@@ -750,8 +750,15 @@ textarea {
     gap: 6px;
   }
 
-  .sidebar {
-    display: none;
+  .sidebar,
+  .chat-sidebar {
+    position: fixed;
+    top: 48px;
+    left: 0;
+    bottom: 0;
+    width: min(280px, 85vw);
+    z-index: 60;
+    box-shadow: 8px 0 32px rgba(0, 0, 0, 0.65);
   }
 
   .drawer {

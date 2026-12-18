@@ -544,19 +544,50 @@ export async function runPowerShellCommand(
   cwd: string,
   signal: AbortSignal,
   onOutputDelta?: (chunk: string) => void,
+  timeoutMs = 90000,
 ): Promise<{ exitCode: number; output: string }> {
   return new Promise((resolve, reject) => {
     const fullCommand = `${POWERSHELL_PRELUDE}; ${command}`;
     const proc = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-Command', fullCommand], {
       cwd,
       windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
 
     let stdout = '';
     let stderr = '';
+    let settled = false;
+    let postExitTimer: ReturnType<typeof setTimeout> | null = null;
     const maxBytes = 64 * 1024;
     const append = (cur: string, chunk: Buffer) =>
       cur.length >= maxBytes ? cur : (cur + chunk.toString('utf8')).slice(0, maxBytes);
+
+    const cleanup = () => {
+      signal.removeEventListener('abort', onAbort);
+      clearTimeout(hardTimer);
+      if (postExitTimer) clearTimeout(postExitTimer);
+    };
+
+    const finish = (exitCode: number, extraNote?: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const output = [stdout.trimEnd(), stderr.trimEnd() ? `STDERR:\n${stderr.trimEnd()}` : '', extraNote || '']
+        .filter(Boolean)
+        .join('\n\n');
+      resolve({
+        exitCode,
+        output: output || '(command exited with no output)',
+      });
+    };
+
+    const killTree = () => {
+      if (proc.pid) {
+        spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true });
+      } else {
+        proc.kill();
+      }
+    };
 
     proc.stdout.on('data', (d: Buffer) => {
       stdout = append(stdout, d);
@@ -567,12 +598,16 @@ export async function runPowerShellCommand(
       onOutputDelta?.(d.toString('utf8'));
     });
 
+    const hardTimer = setTimeout(() => {
+      killTree();
+      finish(124, `[Command timed out after ${Math.round(timeoutMs / 1000)}s — partial output returned]`);
+    }, Math.max(5000, timeoutMs));
+
     const onAbort = () => {
-      if (proc.pid) {
-        spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true });
-      } else {
-        proc.kill();
-      }
+      if (settled) return;
+      settled = true;
+      cleanup();
+      killTree();
       reject(new DOMException('Command aborted', 'AbortError'));
     };
 
@@ -583,19 +618,22 @@ export async function runPowerShellCommand(
     signal.addEventListener('abort', onAbort, { once: true });
 
     proc.on('error', (err) => {
-      signal.removeEventListener('abort', onAbort);
+      if (settled) return;
+      settled = true;
+      cleanup();
       reject(err);
     });
 
+    proc.on('exit', (code) => {
+      if (settled || postExitTimer) return;
+      // If a spawned background child keeps stdout/stderr open, don't hang forever after PowerShell exits.
+      postExitTimer = setTimeout(() => {
+        finish(code ?? 0, '[Process exited; detached child output stream closed]');
+      }, 1500);
+    });
+
     proc.on('close', (code) => {
-      signal.removeEventListener('abort', onAbort);
-      const output = [stdout.trimEnd(), stderr.trimEnd() ? `STDERR:\n${stderr.trimEnd()}` : '']
-        .filter(Boolean)
-        .join('\n\n');
-      resolve({
-        exitCode: code ?? 0,
-        output: output || '(command exited with no output)',
-      });
+      finish(code ?? 0);
     });
   });
 }

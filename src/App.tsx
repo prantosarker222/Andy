@@ -6,14 +6,15 @@ import { CommandPalette } from './components/CommandPalette';
 import { PreviewModals } from './components/PreviewModals';
 import { SettingsModal } from './components/SettingsModal';
 import { TitleBar } from './components/TitleBar';
-import { AnddyProvider } from './state/useAnddyStore';
+import { AnddyProvider, useAnddyStore } from './state/useAnddyStore';
 
-export const App: React.FC = () => (
-  <AnddyProvider>
+const AppShell: React.FC = () => {
+  const { showSidebar } = useAnddyStore();
+  return (
     <div className="anddy-shell">
       <TitleBar />
       <div className="anddy-body">
-        <ChatSidebar />
+        {showSidebar && <ChatSidebar />}
         <ChatView />
         <AssistantDrawer />
       </div>
@@ -21,6 +22,12 @@ export const App: React.FC = () => (
       <CommandPalette />
       <PreviewModals />
     </div>
+  );
+};
+
+export const App: React.FC = () => (
+  <AnddyProvider>
+    <AppShell />
   </AnddyProvider>
 );
 

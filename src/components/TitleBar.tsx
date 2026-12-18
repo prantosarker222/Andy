@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { FolderOpen, ListTodo, Minus, Pin, Search, Settings, Sparkles, Square, X } from 'lucide-react';
+import { FolderOpen, ListTodo, Minus, PanelLeft, PanelLeftClose, Pin, Search, Settings, Sparkles, Square, X } from 'lucide-react';
 import { isMobileRuntime } from '../mobile/androidBridge';
 import { useAnddyStore } from '../state/useAnddyStore';
 
@@ -7,6 +7,8 @@ export const TitleBar: React.FC = () => {
   const {
     settings,
     tasks,
+    showSidebar,
+    setShowSidebar,
     showDrawer,
     setShowDrawer,
     setShowSettings,
@@ -34,6 +36,14 @@ export const TitleBar: React.FC = () => {
   return (
     <header className="titlebar">
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }} className="no-drag">
+        <button
+          className={`pill-btn ${showSidebar ? 'active' : ''}`}
+          onClick={() => setShowSidebar(!showSidebar)}
+          title={showSidebar ? 'Hide Chats Sidebar' : 'Show Chats Sidebar'}
+          style={{ padding: '0 7px' }}
+        >
+          {showSidebar ? <PanelLeftClose size={13} /> : <PanelLeft size={13} />}
+        </button>
         <div className="anddy-brand">
           <div className="anddy-orb">
             <Sparkles size={12} color="#fff" />

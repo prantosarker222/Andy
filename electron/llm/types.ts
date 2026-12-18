@@ -67,10 +67,27 @@ export async function readSseStream(
   body: ReadableStream<Uint8Array>,
   onEvent: (eventName: string | null, data: string) => void,
   signal?: AbortSignal,
+  chunkTimeoutMs = 90000,
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
+
+  const readWithTimeout = async () => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        reader.read(),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error(`Model stream timed out (no data received for ${Math.round(chunkTimeoutMs / 1000)}s).`));
+          }, chunkTimeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
 
   const processBlock = (block: string) => {
     const lines = block.split(/\r?\n/);
@@ -95,7 +112,7 @@ export async function readSseStream(
       if (signal?.aborted) {
         throw new DOMException('Aborted', 'AbortError');
       }
-      const { done, value } = await reader.read();
+      const { done, value } = await readWithTimeout();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
 

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ChatStreamEvent } from '../shared/types';
-import { AssistantEngine, buildProjectSnapshot } from '../electron/assistant/assistantEngine';
+import { AssistantEngine, buildProjectSnapshot, runPowerShellCommand } from '../electron/assistant/assistantEngine';
 import type { LlmResponse } from '../electron/llm/types';
 import { AnddyStore } from '../electron/storage/store';
 
@@ -246,4 +246,17 @@ describe('AssistantEngine', () => {
     expect(capturedSystem).toContain('index.ts');
     expect(capturedSystem).toContain('ANTIGRAVITY CODEBASE & CLEAN ORGANIZATION RULES');
   });
+
+  it('times out hung PowerShell commands cleanly instead of blocking forever', async () => {
+    const controller = new AbortController();
+    const res = await runPowerShellCommand(
+      'Start-Sleep -Seconds 30',
+      os.tmpdir(),
+      controller.signal,
+      undefined,
+      5000,
+    );
+    expect(res.exitCode).toBe(124);
+    expect(res.output).toContain('timed out');
+  }, 15000);
 });
