@@ -42,6 +42,7 @@ const api: AnddyApi = {
   llm: {
     testConnection: (profile: ModelProfile) => ipcRenderer.invoke('llm:testConnection', profile),
     listModels: (profile: ModelProfile) => ipcRenderer.invoke('llm:listModels', profile),
+    transcribeAudio: (params) => ipcRenderer.invoke('llm:transcribeAudio', params),
   },
   chats: {
     list: () => ipcRenderer.invoke('chats:list'),

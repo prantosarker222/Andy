@@ -852,6 +852,11 @@ export function initAndroidBridge() {
           return { ok: false, models: [], error: err instanceof Error ? err.message : String(err) };
         }
       },
+      transcribeAudio: async () => ({
+        ok: false,
+        text: '',
+        error: 'Use device keyboard voice input on mobile.',
+      }),
     },
     chats: {
       list: async () => {

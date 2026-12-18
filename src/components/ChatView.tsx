@@ -15,6 +15,8 @@ import {
   FileText,
   GitCompare,
   Loader2,
+  Mic,
+  MicOff,
   Paperclip,
   Play,
   RefreshCw,
@@ -31,6 +33,7 @@ import {
 } from 'lucide-react';
 import type { AgentMode, AgentStep, ChatMessage, ThinkingEffort, ToolActivity } from '../../shared/types';
 import { useAnddyStore } from '../state/useAnddyStore';
+import { blobToWavBase64 } from '../utils/audioWav';
 
 const SLASH_COMMANDS = [
   { cmd: '/goal', desc: 'Switch to Continuous Goal Mode (never stops early)' },
@@ -395,8 +398,110 @@ export const ChatView: React.FC = () => {
 
   const [input, setInput] = useState('');
   const [copiedUserMsgId, setCopiedUserMsgId] = useState<string | null>(null);
+  const [voiceLang, setVoiceLang] = useState<'bn' | 'en' | 'auto'>('bn');
+  const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing'>('idle');
+  const [voiceSeconds, setVoiceSeconds] = useState(0);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const voiceChunksRef = useRef<BlobPart[]>([]);
+  const voiceTimerRef = useRef<number | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (voiceTimerRef.current) window.clearInterval(voiceTimerRef.current);
+      mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
+
+  const insertTextAtCursor = (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    const el = inputRef.current;
+    if (!el) {
+      setInput((prev) => (prev ? `${prev} ${clean}` : clean));
+      return;
+    }
+    const start = el.selectionStart ?? input.length;
+    const end = el.selectionEnd ?? input.length;
+    const prefix = input.slice(0, start);
+    const suffix = input.slice(end);
+    const spacer = prefix && !/\s$/.test(prefix) ? ' ' : '';
+    const next = `${prefix}${spacer}${clean}${suffix}`;
+    setInput(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      const pos = prefix.length + spacer.length + clean.length;
+      el.setSelectionRange(pos, pos);
+    });
+  };
+
+  const toggleVoiceTyping = async () => {
+    setVoiceError(null);
+    if (voiceState === 'transcribing') return;
+
+    if (voiceState === 'recording') {
+      if (voiceTimerRef.current) {
+        window.clearInterval(voiceTimerRef.current);
+        voiceTimerRef.current = null;
+      }
+      mediaRecorderRef.current?.stop();
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      voiceChunksRef.current = [];
+      const recorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) voiceChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
+        setVoiceState('transcribing');
+        try {
+          const blob = new Blob(voiceChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+          const { base64, mimeType } = await blobToWavBase64(blob);
+          const res = await window.anddy.llm.transcribeAudio({
+            audioBase64: base64,
+            mimeType,
+            language: voiceLang,
+          });
+          if (res.ok && res.text) {
+            insertTextAtCursor(res.text);
+          } else {
+            setVoiceError(res.error || 'Voice transcription failed.');
+          }
+        } catch (err) {
+          setVoiceError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setVoiceState('idle');
+          setVoiceSeconds(0);
+        }
+      };
+
+      recorder.start(250);
+      setVoiceSeconds(0);
+      setVoiceState('recording');
+      voiceTimerRef.current = window.setInterval(() => {
+        setVoiceSeconds((s) => s + 1);
+      }, 1000);
+    } catch (err) {
+      setVoiceError(
+        err instanceof Error
+          ? `Microphone error: ${err.message}`
+          : 'Could not access microphone.',
+      );
+      setVoiceState('idle');
+    }
+  };
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -677,6 +782,26 @@ export const ChatView: React.FC = () => {
             </div>
           )}
 
+          {voiceError && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                padding: '6px 10px',
+                borderRadius: 7,
+                background: 'rgba(239, 68, 68, 0.14)',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                color: '#fca5a5',
+                fontSize: 12,
+              }}
+            >
+              <span>{voiceError}</span>
+              <X size={13} style={{ cursor: 'pointer' }} onClick={() => setVoiceError(null)} />
+            </div>
+          )}
+
           <textarea
             ref={inputRef}
             className="composer-input"
@@ -730,6 +855,46 @@ export const ChatView: React.FC = () => {
               </button>
               <button className="pill-btn" onClick={() => void pickAttachment()} title="Attach an image or text file">
                 <Paperclip size={13} /> Attach
+              </button>
+              <div className="thinking-group" title="Voice Typing Language (Bangla / English / Auto)">
+                {(['bn', 'en', 'auto'] as const).map((lang) => (
+                  <button
+                    key={lang}
+                    type="button"
+                    disabled={voiceState !== 'idle'}
+                    className={`thinking-chip ${voiceLang === lang ? 'active-teal' : ''}`}
+                    onClick={() => setVoiceLang(lang)}
+                  >
+                    {lang === 'bn' ? 'বাংলা' : lang === 'en' ? 'EN' : 'Auto'}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className={`pill-btn ${voiceState === 'recording' ? 'active' : ''}`}
+                style={
+                  voiceState === 'recording'
+                    ? { borderColor: '#ef4444', color: '#fca5a5', background: 'rgba(239,68,68,0.16)' }
+                    : undefined
+                }
+                disabled={voiceState === 'transcribing' || isStreaming}
+                onClick={() => void toggleVoiceTyping()}
+                title="Voice Type with API (Click to start speaking, click again to transcribe)"
+              >
+                {voiceState === 'transcribing' ? (
+                  <>
+                    <Loader2 size={12} className="spin" /> Transcribing...
+                  </>
+                ) : voiceState === 'recording' ? (
+                  <>
+                    <MicOff size={12} color="#ef4444" /> Stop ({Math.floor(voiceSeconds / 60)}:
+                    {String(voiceSeconds % 60).padStart(2, '0')})
+                  </>
+                ) : (
+                  <>
+                    <Mic size={12} color="var(--teal)" /> Voice
+                  </>
+                )}
               </button>
               <button
                 className={`pill-btn ${settings?.enableAssistantTools ? 'active' : ''}`}

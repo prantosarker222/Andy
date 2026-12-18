@@ -453,6 +453,11 @@ export interface AnddyApi {
   llm: {
     testConnection: (profile: ModelProfile) => Promise<{ ok: boolean; latencyMs: number; message: string }>;
     listModels: (profile: ModelProfile) => Promise<{ ok: boolean; models: string[]; error?: string }>;
+    transcribeAudio: (params: {
+      audioBase64: string;
+      mimeType: string;
+      language: 'bn' | 'en' | 'auto';
+    }) => Promise<{ ok: boolean; text: string; provider?: string; error?: string }>;
   };
   chats: {
     list: () => Promise<ChatSessionSummary[]>;

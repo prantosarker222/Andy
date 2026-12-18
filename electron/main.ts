@@ -9,6 +9,7 @@ import {
   nativeImage,
   Notification,
   safeStorage,
+  session,
   shell,
   Tray,
 } from 'electron';
@@ -29,6 +30,7 @@ import { AutomationSchedulerService } from './automation/schedulerService';
 import { WebBrowserController } from './browser/webAgent';
 import { importSkillsFromGitHub } from './github/githubInspector';
 import { listModels, testConnection } from './llm/client';
+import { transcribeAudioWithApi, type VoiceLanguage } from './llm/speechToText';
 import { SiteMonitorService } from './monitor/siteMonitor';
 import { migrateLegacyLocalStateSync } from './storage/legacyMigration';
 import { AnddyStore } from './storage/store';
@@ -248,6 +250,20 @@ function registerIpc() {
   ipcMain.handle('settings:save', (_e, s: AnddySettings) => store.saveSettings(s));
   ipcMain.handle('llm:testConnection', (_e, profile: ModelProfile) => testConnection(profile));
   ipcMain.handle('llm:listModels', (_e, profile: ModelProfile) => listModels(profile));
+  ipcMain.handle(
+    'llm:transcribeAudio',
+    async (_e, params: { audioBase64: string; mimeType: string; language: VoiceLanguage }) => {
+      const s = await store.getSettings();
+      const activeProfile = s.profiles.find((p) => p.id === s.activeProfileId) ?? s.profiles[0];
+      return transcribeAudioWithApi({
+        audioBase64: params.audioBase64,
+        mimeType: params.mimeType,
+        language: params.language,
+        activeProfile,
+        allProfiles: s.profiles,
+      });
+    },
+  );
 
   ipcMain.handle('chats:list', () => store.listChats());
   ipcMain.handle('chats:get', (_e, id: string) => store.getChat(id));
@@ -395,6 +411,9 @@ function registerIpc() {
 }
 
 void app.whenReady().then(async () => {
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(permission === 'media' || permission === 'clipboard-read');
+  });
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       {
