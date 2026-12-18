@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { FolderOpen, ListTodo, Minus, PanelLeft, PanelLeftClose, Pin, Search, Settings, Sparkles, Square, X } from 'lucide-react';
+import { FolderOpen, ListTodo, Minus, Moon, PanelLeft, PanelLeftClose, Pin, Search, Settings, Sparkles, Square, Sun, X } from 'lucide-react';
 import { isMobileRuntime } from '../mobile/androidBridge';
 import { useAnddyStore } from '../state/useAnddyStore';
 
@@ -17,6 +17,7 @@ export const TitleBar: React.FC = () => {
     connectionStatus,
     recheckConnection,
     toggleAlwaysOnTop,
+    toggleTheme,
     pickWorkingDirectory,
   } = useAnddyStore();
 
@@ -118,7 +119,7 @@ export const TitleBar: React.FC = () => {
               title="Switch active AI model"
             >
               {settings.profiles.map((p) => (
-                <option key={p.id} value={p.id} style={{ background: '#10151e', color: '#edf2fa' }}>
+                <option key={p.id} value={p.id} style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
                   {p.name} ({p.model})
                 </option>
               ))}
@@ -142,6 +143,14 @@ export const TitleBar: React.FC = () => {
           <ListTodo size={13} />
           <span>Assistant</span>
           {pendingTasks > 0 && <span className="badge">{pendingTasks}</span>}
+        </button>
+
+        <button
+          className="pill-btn"
+          onClick={() => void toggleTheme()}
+          title={settings?.theme === 'light' ? 'Switch to Dark Theme' : 'Switch to White (Light) Theme'}
+        >
+          {settings?.theme === 'light' ? <Moon size={13} /> : <Sun size={13} color="var(--warning)" />}
         </button>
 
         <button className="pill-btn" onClick={() => setShowSettings(true)} title="API Models & Personas">

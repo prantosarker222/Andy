@@ -126,6 +126,7 @@ const DEFAULT_SETTINGS: AnddySettings = {
   thinkingEffort: 'high',
   autoLearnBrain: true,
   agentMode: 'agent',
+  theme: 'dark',
 };
 
 export class AnddyStore {
@@ -306,6 +307,7 @@ export class AnddyStore {
           parsed.agentMode === 'plan' || parsed.agentMode === 'goal' || parsed.agentMode === 'agent'
             ? parsed.agentMode
             : 'agent',
+        theme: parsed.theme === 'light' ? 'light' : 'dark',
       };
     } catch {
       const initial = structuredClone(DEFAULT_SETTINGS);

@@ -373,6 +373,7 @@ export interface AnddySettings {
   thinkingEffort: ThinkingEffort;
   autoLearnBrain: boolean;
   agentMode: AgentMode;
+  theme?: 'dark' | 'light';
 }
 
 export type ChatStreamEvent =

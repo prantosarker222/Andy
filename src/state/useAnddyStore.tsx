@@ -129,6 +129,7 @@ interface AnddyContextValue {
   toggleAutoLearnBrain: () => Promise<void>;
   setThinkingEffort: (effort: ThinkingEffort) => Promise<void>;
   setAgentMode: (mode: AgentMode) => Promise<void>;
+  toggleTheme: () => Promise<void>;
   pickWorkingDirectory: () => Promise<void>;
 }
 
@@ -219,6 +220,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         window.anddy.automations.list(),
       ]);
       setSettings(s);
+      document.documentElement.dataset.theme = s.theme === 'light' ? 'light' : 'dark';
       setChats(chatList);
       setTasks(t);
       setNotes(n);
@@ -748,6 +750,13 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [settings],
   );
 
+  const toggleTheme = useCallback(async () => {
+    if (!settings) return;
+    const nextTheme = settings.theme === 'light' ? 'dark' : 'light';
+    document.documentElement.dataset.theme = nextTheme;
+    setSettings(await window.anddy.settings.save({ ...settings, theme: nextTheme }));
+  }, [settings]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.key.toLowerCase() === 'k') {
@@ -875,6 +884,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         toggleAutoLearnBrain,
         setThinkingEffort,
         setAgentMode,
+        toggleTheme,
         pickWorkingDirectory,
       }}
     >
