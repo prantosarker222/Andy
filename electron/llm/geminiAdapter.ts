@@ -1,4 +1,5 @@
 import type { ModelProfile } from '../../shared/types';
+import { sanitizeApiKey } from '../storage/store';
 import {
   LlmCompletionRequest,
   LlmMessage,
@@ -31,7 +32,15 @@ function toGeminiPayload(messages: LlmMessage[], tools?: LlmToolDefinition[]) {
       continue;
     }
     if (msg.role === 'user') {
-      contents.push({ role: 'user', parts: [{ text: msg.content }] });
+      const parts: Array<Record<string, unknown>> = [{ text: msg.content || 'Analyze the attached image(s).' }];
+      if (msg.images && msg.images.length > 0) {
+        for (const img of msg.images) {
+          const commaIdx = img.dataUrl.indexOf(',');
+          const b64 = commaIdx !== -1 ? img.dataUrl.slice(commaIdx + 1) : img.dataUrl;
+          parts.push({ inlineData: { mimeType: img.mimeType || 'image/png', data: b64 } });
+        }
+      }
+      contents.push({ role: 'user', parts });
       continue;
     }
     if (msg.role === 'assistant') {
@@ -94,7 +103,7 @@ export async function streamGeminiCompletion(
 ): Promise<LlmResponse> {
   const baseUrl = profile.baseUrl.replace(/\/+$/, '');
   const modelName = profile.model.replace(/^models\//, '');
-  const url = `${baseUrl}/models/${encodeURIComponent(modelName)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(profile.apiKey.trim())}`;
+  const url = `${baseUrl}/models/${encodeURIComponent(modelName)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(sanitizeApiKey(profile.apiKey))}`;
 
   const payload = toGeminiPayload(request.messages, request.tools);
   const generationConfig: Record<string, unknown> = {};
@@ -183,7 +192,7 @@ export async function listGeminiModels(
 ): Promise<{ ok: boolean; models: string[]; error?: string }> {
   const baseUrl = profile.baseUrl.replace(/\/+$/, '');
   try {
-    const res = await fetch(`${baseUrl}/models?key=${encodeURIComponent(profile.apiKey.trim())}`, {
+    const res = await fetch(`${baseUrl}/models?key=${encodeURIComponent(sanitizeApiKey(profile.apiKey))}`, {
       method: 'GET',
       headers: profile.customHeaders ?? {},
     });

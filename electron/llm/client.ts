@@ -42,7 +42,7 @@ export async function testConnection(
   try {
     const res = await streamCompletion(
       profile,
-      { messages: [{ role: 'user', content: 'Reply with OK.' }] },
+      { messages: [{ role: 'user', content: 'Reply with OK.' }], thinkingEffort: 'off' },
       {},
       AbortSignal.timeout(20000),
     );

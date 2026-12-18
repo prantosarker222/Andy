@@ -1,4 +1,5 @@
 import type { ModelProfile } from '../../shared/types';
+import { sanitizeApiKey } from '../storage/store';
 import {
   LlmCompletionRequest,
   LlmMessage,
@@ -14,8 +15,9 @@ function buildHeaders(profile: ModelProfile): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  if (profile.apiKey.trim()) {
-    headers['Authorization'] = `Bearer ${profile.apiKey.trim()}`;
+  const apiKey = sanitizeApiKey(profile.apiKey);
+  if (apiKey) {
+    headers['Authorization'] = `Bearer ${apiKey}`;
   }
   if (profile.customHeaders) {
     for (const [k, v] of Object.entries(profile.customHeaders)) {
@@ -46,6 +48,18 @@ function toOpenAiMessages(messages: LlmMessage[]): Array<Record<string, unknown>
         role: 'tool',
         tool_call_id: msg.toolCallId ?? '',
         content: msg.content,
+      };
+    }
+    if (msg.role === 'user' && msg.images && msg.images.length > 0) {
+      return {
+        role: 'user',
+        content: [
+          { type: 'text', text: msg.content || 'Analyze the attached image(s).' },
+          ...msg.images.map((img) => ({
+            type: 'image_url',
+            image_url: { url: img.dataUrl },
+          })),
+        ],
       };
     }
     return {
@@ -164,6 +178,16 @@ export async function streamOpenAiCompletion(
 
   if (!res.ok) {
     const errText = await res.text().catch(() => res.statusText);
+    if (res.status === 401) {
+      if (!sanitizeApiKey(profile.apiKey)) {
+        throw new Error(
+          'OpenAI-compatible API error (401): Missing API key. Open Settings → API Models, paste your API key, and click Save Settings.',
+        );
+      }
+      throw new Error(
+        `OpenAI-compatible API error (401): ${errText} — Check your API key in Settings → API Models and click Save Settings.`,
+      );
+    }
     throw new Error(`OpenAI-compatible API error (${res.status}): ${errText}`);
   }
 

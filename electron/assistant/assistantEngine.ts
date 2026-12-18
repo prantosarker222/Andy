@@ -19,6 +19,7 @@ import type {
   SkillItem,
   ThinkingEffort,
   ToolActivity,
+  UndoTurnResult,
 } from '../../shared/types';
 import type { AutomationSchedulerService } from '../automation/schedulerService';
 import type { WebBrowserController } from '../browser/webAgent';
@@ -32,6 +33,7 @@ import { streamCompletion } from '../llm/client';
 import type { LlmMessage, LlmToolDefinition } from '../llm/types';
 import type { SiteMonitorService } from '../monitor/siteMonitor';
 import { AnddyStore } from '../storage/store';
+import { analyzeImageWithNemotronPipeline, isNativelyMultimodalProfile } from '../vision/visionAnalyzer';
 import { computeLineDiff } from './diffUtil';
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'dist-electron', 'release', '__pycache__', '.venv']);
@@ -49,6 +51,19 @@ const MID_TASK_NARRATION_REGEX =
   /\b(next[,]?\s+i\s+will|now\s+i\s+will|let\s+me\s+now|proceeding\s+to|i'll\s+now|now\s+let's|going\s+to\s+run|next\s+step\s+is|i\s+will\s+now)\b/i;
 
 export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
+  {
+    name: 'analyze_image',
+    description:
+      'Analyze any image file on disk using the two-model Vision pipeline: NVIDIA nemotron-graphic-elements-v1 (chart/graphic element detector) + Vision-Language Model.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Path to the image file (.png, .jpg, .jpeg, .webp).' },
+        question: { type: 'string', description: 'Specific question or analysis focus.' },
+      },
+      required: ['path'],
+    },
+  },
   // --- Antigravity Planning, Focus, Artifacts, Subagents & Automations ---
   {
     name: 'update_focus',
@@ -692,16 +707,39 @@ ${reasoningInstruction}
 - Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${memoryBlock}${skillsBlock}`;
 }
 
-function buildLlmMessages(chat: ChatSession, systemPrompt: string, extraTurns: LlmMessage[] = []): LlmMessage[] {
+function buildLlmMessages(
+  chat: ChatSession,
+  systemPrompt: string,
+  extraTurns: LlmMessage[] = [],
+  passNativeImages = false,
+): LlmMessage[] {
   const out: LlmMessage[] = [{ role: 'system', content: systemPrompt }];
 
   for (const m of chat.messages) {
     if (m.role === 'user') {
       let text = m.content;
+      const images: Array<{ mimeType: string; dataUrl: string }> = [];
       if (m.attachments && m.attachments.length > 0) {
-        text += m.attachments.map((a) => `\n\n--- Attached File: ${a.name} ---\n${a.content}`).join('');
+        for (const a of m.attachments) {
+          if (a.kind === 'image') {
+            if (a.content && a.content !== '[Image attached]') {
+              text += `\n\n${a.content}`;
+            } else {
+              text += `\n\n[Attached Image: ${a.name}]`;
+            }
+            if (passNativeImages && a.dataUrl) {
+              images.push({ mimeType: a.mimeType || 'image/png', dataUrl: a.dataUrl });
+            }
+          } else {
+            text += `\n\n--- Attached File: ${a.name} ---\n${a.content}`;
+          }
+        }
       }
-      out.push({ role: 'user', content: text });
+      out.push({
+        role: 'user',
+        content: text,
+        images: images.length > 0 ? images : undefined,
+      });
     } else {
       const toolCalls = (m.toolActivities ?? []).map((t) => ({
         id: t.id,
@@ -846,6 +884,78 @@ export class AssistantEngine {
     }
     change.reverted = true;
     return this.deps.store.saveChat(chat);
+  }
+
+  async undoTurn(chatId: string, userMessageId?: string): Promise<UndoTurnResult> {
+    this.stop(chatId);
+    const chat = await this.deps.store.getChat(chatId);
+    if (!chat) throw new Error('Chat not found.');
+
+    let targetIdx = -1;
+    if (userMessageId) {
+      targetIdx = chat.messages.findIndex((m) => m.id === userMessageId && m.role === 'user');
+    } else {
+      for (let i = chat.messages.length - 1; i >= 0; i--) {
+        if (chat.messages[i].role === 'user') {
+          targetIdx = i;
+          break;
+        }
+      }
+    }
+
+    if (targetIdx === -1) {
+      throw new Error('No user message found to undo.');
+    }
+
+    const targetMsg = chat.messages[targetIdx];
+    const removedMessages = chat.messages.slice(targetIdx);
+    const removedDiffIds = new Set<string>();
+    for (const msg of removedMessages) {
+      for (const act of msg.toolActivities ?? []) {
+        if (act.diffId) removedDiffIds.add(act.diffId);
+      }
+    }
+
+    const allChanges = chat.fileChanges ?? [];
+    const changesToRevert: FileChangeRecord[] = [];
+    const keptChanges: FileChangeRecord[] = [];
+
+    for (const chg of allChanges) {
+      const belongsToRemovedTurn = removedDiffIds.has(chg.id) || chg.timestamp >= targetMsg.timestamp;
+      if (belongsToRemovedTurn) {
+        changesToRevert.push(chg);
+      } else {
+        keptChanges.push(chg);
+      }
+    }
+
+    let revertedFilesCount = 0;
+    for (const chg of [...changesToRevert].reverse()) {
+      if (chg.reverted) continue;
+      if (chg.isNewFile) {
+        await fs.rm(chg.filePath, { force: true });
+      } else {
+        await fs.mkdir(path.dirname(chg.filePath), { recursive: true });
+        await fs.writeFile(chg.filePath, chg.beforeContent, 'utf8');
+      }
+      revertedFilesCount += 1;
+    }
+
+    chat.messages = chat.messages.slice(0, targetIdx);
+    chat.fileChanges = keptChanges;
+    chat.focusText = undefined;
+    chat.steps = undefined;
+    if (chat.messages.length === 0) {
+      chat.title = 'New Chat';
+    }
+
+    const saved = await this.deps.store.saveChat(chat);
+    return {
+      chat: saved,
+      restoredPrompt: targetMsg.content,
+      restoredAttachments: targetMsg.attachments ?? [],
+      revertedFilesCount,
+    };
   }
 
   async compactChat(chatId: string): Promise<ChatSession> {
@@ -1049,6 +1159,27 @@ ${transcript}`;
       skills,
     });
 
+    const passNativeImages = isNativelyMultimodalProfile(profile);
+    const lastUserMsg = [...chat.messages].reverse().find((m) => m.role === 'user');
+    if (lastUserMsg?.attachments?.some((a) => a.kind === 'image' && a.dataUrl && !a.content.startsWith('### Visual Analysis Report'))) {
+      const focus = 'Analyzing image (Nemotron Graphic Elements v1 + Vision)...';
+      chat.focusText = focus;
+      this.deps.emit({ type: 'focus_update', chatId: chat.id, focusText: focus });
+      for (const att of lastUserMsg.attachments) {
+        if (att.kind === 'image' && att.dataUrl && !att.content.startsWith('### Visual Analysis Report')) {
+          const visionRes = await analyzeImageWithNemotronPipeline({
+            attachment: att,
+            userPrompt: lastUserMsg.content,
+            activeProfile: profile,
+            allProfiles: settings.profiles,
+            signal: controller.signal,
+          });
+          att.content = visionRes.summaryReport;
+        }
+      }
+      await this.deps.store.saveChat(chat);
+    }
+
     const maxSteps = mode === 'goal' ? 80 : 45;
     let consecutiveNudges = 0;
     let planArtifactCreatedInTurn: string | undefined;
@@ -1069,7 +1200,7 @@ ${transcript}`;
         };
         chat.messages.push(assistantMsg);
 
-        const llmMsgs = buildLlmMessages(chat, systemPrompt, continuationTurns);
+        const llmMsgs = buildLlmMessages(chat, systemPrompt, continuationTurns, passNativeImages);
         // Remove the empty trailing assistant message just pushed; keep any prior continuationTurns
         llmMsgs.splice(llmMsgs.length - continuationTurns.length - 1, 1);
 
@@ -1885,6 +2016,39 @@ ${transcript}`;
         const matches = await this.deps.store.searchNotes(String(args.query ?? ''));
         activity.status = 'completed';
         activity.result = matches.length === 0 ? 'No matching notes found.' : JSON.stringify(matches, null, 2);
+        return;
+      }
+
+      case 'analyze_image': {
+        const targetPath = resolveTargetPath(workingDir, String(args.path ?? ''));
+        const buf = await fs.readFile(targetPath);
+        const ext = path.extname(targetPath).toLowerCase();
+        const mimeMap: Record<string, string> = {
+          '.png': 'image/png',
+          '.jpg': 'image/jpeg',
+          '.jpeg': 'image/jpeg',
+          '.webp': 'image/webp',
+          '.gif': 'image/gif',
+          '.bmp': 'image/bmp',
+        };
+        const mimeType = mimeMap[ext] || 'image/png';
+        const dataUrl = `data:${mimeType};base64,${buf.toString('base64')}`;
+        const latestSettings = await this.deps.store.getSettings();
+        const visionRes = await analyzeImageWithNemotronPipeline({
+          attachment: {
+            name: path.basename(targetPath),
+            content: '[Image attached]',
+            kind: 'image',
+            mimeType,
+            dataUrl,
+          },
+          userPrompt: String(args.question ?? 'Analyze this image in detail.'),
+          activeProfile: profile,
+          allProfiles: latestSettings.profiles,
+          signal,
+        });
+        activity.status = 'completed';
+        activity.result = visionRes.summaryReport;
         return;
       }
 

@@ -377,7 +377,9 @@ export const ChatView: React.FC = () => {
     isStreaming,
     sendMessage,
     stopStreaming,
+    undoTurn,
     attachments,
+    addAttachment,
     pickAttachment,
     removeAttachment,
     toggleAssistantTools,
@@ -431,13 +433,44 @@ export const ChatView: React.FC = () => {
 
   const submit = async () => {
     const trimmed = input.trim();
-    if (!trimmed || isStreaming) return;
+    if ((!trimmed && attachments.length === 0) || isStreaming) return;
     if (SLASH_COMMANDS.some((s) => s.cmd === trimmed)) {
       await applySlashCommand(trimmed);
       return;
     }
+    if (missingKey) {
+      setShowSettings(true);
+      return;
+    }
+    const promptToSend = trimmed || 'Analyze the attached image(s) and summarize everything you see.';
     setInput('');
-    await sendMessage(trimmed);
+    await sendMessage(promptToSend);
+  };
+
+  const handleUndo = async (userMessageId?: string) => {
+    const res = await undoTurn(userMessageId);
+    if (!res) return;
+    setInput(res.restoredPrompt);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+    });
+  };
+
+  const hasUserMessages = (activeChat?.messages ?? []).some((m) => m.role === 'user');
+  const attachImageBlob = (file: File, fallbackName: string) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        addAttachment({
+          name: file.name || fallbackName,
+          content: '[Image attached]',
+          kind: 'image',
+          mimeType: file.type || 'image/png',
+          dataUrl: reader.result,
+        });
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
   const showSlashPopup = input.startsWith('/') && !input.includes(' ');
@@ -523,7 +556,13 @@ export const ChatView: React.FC = () => {
                 <button
                   key={item.title}
                   className="starter-card"
-                  onClick={() => void sendMessage(item.prompt)}
+                  onClick={() => {
+                    if (missingKey) {
+                      setShowSettings(true);
+                      return;
+                    }
+                    void sendMessage(item.prompt);
+                  }}
                 >
                   <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>{item.title}</div>
                   <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{item.prompt}</div>
@@ -540,26 +579,46 @@ export const ChatView: React.FC = () => {
                     <div style={{ whiteSpace: 'pre-wrap' }}>{m.content}</div>
                     {m.attachments && m.attachments.length > 0 && (
                       <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
-                        {m.attachments.map((att, idx) => (
-                          <span key={idx} className="badge">
-                            {att.name}
-                          </span>
-                        ))}
+                        {m.attachments.map((att, idx) =>
+                          att.kind === 'image' && att.dataUrl ? (
+                            <img
+                              key={idx}
+                              src={att.dataUrl}
+                              alt={att.name}
+                              title={att.name}
+                              className="msg-image-preview"
+                            />
+                          ) : (
+                            <span key={idx} className="badge">
+                              {att.name}
+                            </span>
+                          ),
+                        )}
                       </div>
                     )}
                   </div>
-                  <button
-                    className="icon-btn"
-                    title="Copy message"
-                    onClick={() => {
-                      void window.anddy.clipboard.writeText(m.content).then(() => {
-                        setCopiedUserMsgId(m.id);
-                        setTimeout(() => setCopiedUserMsgId(null), 1400);
-                      });
-                    }}
-                  >
-                    {copiedUserMsgId === m.id ? <Check size={12} color="var(--success)" /> : <Copy size={12} />}
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <button
+                      className="icon-btn"
+                      title="Undo back to here (restores prompt to input box & reverts file changes)"
+                      disabled={isStreaming}
+                      onClick={() => void handleUndo(m.id)}
+                    >
+                      <RotateCcw size={12} />
+                    </button>
+                    <button
+                      className="icon-btn"
+                      title="Copy message"
+                      onClick={() => {
+                        void window.anddy.clipboard.writeText(m.content).then(() => {
+                          setCopiedUserMsgId(m.id);
+                          setTimeout(() => setCopiedUserMsgId(null), 1400);
+                        });
+                      }}
+                    >
+                      {copiedUserMsgId === m.id ? <Check size={12} color="var(--success)" /> : <Copy size={12} />}
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <AssistantBubble key={m.id} message={m} isLastAssistant={m.id === lastAssistantId} />
@@ -584,24 +643,57 @@ export const ChatView: React.FC = () => {
             ))}
           </div>
         )}
-        <div className="composer-card">
+        <div
+          className="composer-card"
+          onDragOver={(e) => {
+            if (Array.from(e.dataTransfer.items).some((it) => it.type.startsWith('image/'))) {
+              e.preventDefault();
+            }
+          }}
+          onDrop={(e) => {
+            const imgFiles = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith('image/'));
+            if (imgFiles.length > 0) {
+              e.preventDefault();
+              imgFiles.forEach((f, i) => attachImageBlob(f, `dropped-image-${i + 1}.png`));
+            }
+          }}
+        >
           {attachments.length > 0 && (
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {attachments.map((att, idx) => (
-                <span key={idx} className="badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  {att.name}
-                  <X size={11} style={{ cursor: 'pointer' }} onClick={() => removeAttachment(idx)} />
-                </span>
-              ))}
+              {attachments.map((att, idx) =>
+                att.kind === 'image' && att.dataUrl ? (
+                  <span key={idx} className="att-thumb">
+                    <img src={att.dataUrl} alt={att.name} />
+                    <span>{att.name}</span>
+                    <X size={11} style={{ cursor: 'pointer' }} onClick={() => removeAttachment(idx)} />
+                  </span>
+                ) : (
+                  <span key={idx} className="badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    {att.name}
+                    <X size={11} style={{ cursor: 'pointer' }} onClick={() => removeAttachment(idx)} />
+                  </span>
+                ),
+              )}
             </div>
           )}
 
           <textarea
             ref={inputRef}
             className="composer-input"
-            placeholder="Ask Andy anything... (Enter to send, Shift+Enter for new line)"
+            placeholder="Ask Andy anything or paste/drop an image... (Enter to send, Shift+Enter for new line)"
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onPaste={(e) => {
+              const items = Array.from(e.clipboardData?.items ?? []);
+              const imgItem = items.find((it) => it.type.startsWith('image/'));
+              if (imgItem) {
+                const file = imgItem.getAsFile();
+                if (file) {
+                  e.preventDefault();
+                  attachImageBlob(file, `pasted-image-${Date.now().toString().slice(-4)}.png`);
+                }
+              }
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
@@ -628,7 +720,15 @@ export const ChatView: React.FC = () => {
               <button className="pill-btn" onClick={() => void pasteIntoInput()} title="Paste from clipboard (Ctrl+V)">
                 <ClipboardPaste size={13} /> Paste
               </button>
-              <button className="pill-btn" onClick={() => void pickAttachment()} title="Attach a text or markdown file">
+              <button
+                className="pill-btn"
+                disabled={!hasUserMessages || isStreaming}
+                onClick={() => void handleUndo()}
+                title="Undo last turn (restores last prompt to input box & reverts file changes)"
+              >
+                <RotateCcw size={12} /> Undo
+              </button>
+              <button className="pill-btn" onClick={() => void pickAttachment()} title="Attach an image or text file">
                 <Paperclip size={13} /> Attach
               </button>
               <button
@@ -665,7 +765,11 @@ export const ChatView: React.FC = () => {
                 <Square size={12} /> Stop
               </button>
             ) : (
-              <button className="btn btn-primary btn-sm" disabled={!input.trim()} onClick={() => void submit()}>
+              <button
+                className="btn btn-primary btn-sm"
+                disabled={!input.trim() && attachments.length === 0}
+                onClick={() => void submit()}
+              >
                 <Send size={12} /> Send
               </button>
             )}

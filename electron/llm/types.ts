@@ -6,9 +6,15 @@ export interface LlmToolCall {
   arguments: Record<string, unknown>;
 }
 
+export interface LlmImageAttachment {
+  mimeType: string;
+  dataUrl: string;
+}
+
 export interface LlmMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
+  images?: LlmImageAttachment[];
   thinking?: string;
   toolCalls?: LlmToolCall[];
   toolCallId?: string;

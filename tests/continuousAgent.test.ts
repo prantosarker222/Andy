@@ -164,4 +164,52 @@ describe('Continuous Antigravity Agent Loop (v0.5.0)', () => {
     expect(afterRevert.fileChanges?.[0].reverted).toBe(true);
     await expect(fs.access(path.join(workDir, 'created.txt'))).rejects.toThrow();
   });
+
+  it('undoes the last turn, restores prompt & attachments, and reverts all turn file edits in reverse order', async () => {
+    await fs.writeFile(path.join(workDir, 'existing.txt'), 'original', 'utf8');
+    let step = 0;
+    const engine = new AssistantEngine({
+      store,
+      emit: () => {},
+      llmStreamFn: async (): Promise<LlmResponse> => {
+        step += 1;
+        if (step === 1) {
+          return {
+            text: '',
+            thinking: '',
+            toolCalls: [
+              { id: 'c1', name: 'write_file', arguments: { path: 'existing.txt', content: 'v1' } },
+              { id: 'c2', name: 'write_file', arguments: { path: 'existing.txt', content: 'v2' } },
+              { id: 'c3', name: 'write_file', arguments: { path: 'brand-new.txt', content: 'new file' } },
+            ],
+          };
+        }
+        return { text: 'Updated files.', thinking: '', toolCalls: [] };
+      },
+    });
+
+    const s = await store.getSettings();
+    const chat = await store.createChat(s.activePersonaId, s.activeProfileId);
+    await engine.send({
+      chatId: chat.id,
+      prompt: 'Edit existing.txt and create brand-new.txt',
+      personaId: s.activePersonaId,
+      modelProfileId: s.activeProfileId,
+      attachments: [{ name: 'notes.txt', content: 'keep me', kind: 'text' }],
+    });
+
+    expect(await fs.readFile(path.join(workDir, 'existing.txt'), 'utf8')).toBe('v2');
+    expect(await fs.readFile(path.join(workDir, 'brand-new.txt'), 'utf8')).toBe('new file');
+
+    const undone = await engine.undoTurn(chat.id);
+    expect(undone.restoredPrompt).toBe('Edit existing.txt and create brand-new.txt');
+    expect(undone.restoredAttachments).toHaveLength(1);
+    expect(undone.restoredAttachments[0].name).toBe('notes.txt');
+    expect(undone.revertedFilesCount).toBe(3);
+    expect(undone.chat.messages).toHaveLength(0);
+    expect(undone.chat.fileChanges).toHaveLength(0);
+
+    expect(await fs.readFile(path.join(workDir, 'existing.txt'), 'utf8')).toBe('original');
+    await expect(fs.access(path.join(workDir, 'brand-new.txt'))).rejects.toThrow();
+  });
 });

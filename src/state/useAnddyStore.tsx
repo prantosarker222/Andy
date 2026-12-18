@@ -11,15 +11,25 @@ import type {
   FileChangeRecord,
   MemoryCategory,
   MemoryFact,
+  ModelProfile,
   NoteItem,
   ScheduledJob,
   SiteMonitor,
   SkillItem,
   TaskItem,
   ThinkingEffort,
+  UndoTurnResult,
 } from '../../shared/types';
 
 export type DrawerTab = 'tasks' | 'notes' | 'files' | 'skills' | 'brain' | 'monitor';
+
+export type ConnectionState = 'checking' | 'connected' | 'error' | 'unconfigured';
+
+export interface ModelConnectionStatus {
+  state: ConnectionState;
+  message: string;
+  latencyMs?: number;
+}
 
 interface AnddyContextValue {
   settings: AnddySettings | null;
@@ -49,8 +59,11 @@ interface AnddyContextValue {
   viewingFile: { filePath: string; content: string } | null;
   setViewingFile: (f: { filePath: string; content: string } | null) => void;
   attachments: ChatAttachment[];
+  addAttachment: (att: ChatAttachment) => void;
   pickAttachment: () => Promise<void>;
   removeAttachment: (idx: number) => void;
+  connectionStatus: ModelConnectionStatus;
+  recheckConnection: () => Promise<void>;
 
   createChat: () => Promise<void>;
   selectChat: (id: string) => Promise<void>;
@@ -64,6 +77,7 @@ interface AnddyContextValue {
   approveAction: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
   approvePlan: () => Promise<void>;
   revertFileChange: (changeId: string) => Promise<void>;
+  undoTurn: (userMessageId?: string) => Promise<UndoTurnResult | null>;
   compactActiveChat: () => Promise<void>;
   openFileViewer: (filePath: string) => Promise<void>;
   saveFileViewer: () => Promise<void>;
@@ -139,6 +153,47 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [viewingDiff, setViewingDiff] = useState<FileChangeRecord | null>(null);
   const [viewingFile, setViewingFile] = useState<{ filePath: string; content: string } | null>(null);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [connectionStatus, setConnectionStatus] = useState<ModelConnectionStatus>({
+    state: 'checking',
+    message: 'Checking model connection...',
+  });
+
+  const checkProfileConnection = useCallback(async (profile?: ModelProfile) => {
+    if (!profile) {
+      setConnectionStatus({ state: 'unconfigured', message: 'No model profile selected.' });
+      return;
+    }
+    const isLocal = profile.baseUrl.includes('localhost') || profile.baseUrl.includes('127.0.0.1');
+    if (!profile.apiKey.trim() && !isLocal) {
+      setConnectionStatus({
+        state: 'unconfigured',
+        message: `Missing API key for ${profile.name}. Click to open Settings.`,
+      });
+      return;
+    }
+    setConnectionStatus({ state: 'checking', message: `Connecting to ${profile.model}...` });
+    try {
+      const res = await window.anddy.llm.testConnection(profile);
+      if (res.ok) {
+        setConnectionStatus({
+          state: 'connected',
+          message: res.message,
+          latencyMs: res.latencyMs,
+        });
+      } else {
+        setConnectionStatus({
+          state: 'error',
+          message: res.message || `Failed to connect to ${profile.model}`,
+          latencyMs: res.latencyMs,
+        });
+      }
+    } catch (err) {
+      setConnectionStatus({
+        state: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }, []);
 
   const refreshChats = useCallback(async () => {
     setChats(await window.anddy.chats.list());
@@ -164,6 +219,9 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setMemories(mem);
       setMonitors(mon);
       setAutomations(autoJobs);
+
+      const activeProf = s.profiles.find((p) => p.id === s.activeProfileId) ?? s.profiles[0];
+      void checkProfileConnection(activeProf);
 
       if (chatList.length > 0) {
         const first = await window.anddy.chats.get(chatList[0].id);
@@ -317,9 +375,20 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (event.type === 'artifact_created') {
         setViewingArtifact(event.artifact);
       }
-      if (event.type === 'done' || event.type === 'error') {
+      if (event.type === 'done') {
         setIsStreaming(false);
         setPendingApproval(null);
+        setConnectionStatus((prev) =>
+          prev.state === 'connected'
+            ? prev
+            : { state: 'connected', message: 'Connected (last response succeeded).' },
+        );
+        void refreshChats();
+      }
+      if (event.type === 'error') {
+        setIsStreaming(false);
+        setPendingApproval(null);
+        setConnectionStatus({ state: 'error', message: event.error });
         void refreshChats();
       }
     });
@@ -452,6 +521,18 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [activeChat],
   );
 
+  const undoTurn = useCallback(
+    async (userMessageId?: string): Promise<UndoTurnResult | null> => {
+      if (!activeChat || isStreaming) return null;
+      const res = await window.anddy.assistant.undoTurn(activeChat.id, userMessageId);
+      setActiveChat(res.chat);
+      setAttachments(res.restoredAttachments);
+      await refreshChats();
+      return res;
+    },
+    [activeChat, isStreaming, refreshChats],
+  );
+
   const compactActiveChat = useCallback(async () => {
     if (!activeChat) return;
     const updated = await window.anddy.assistant.compactChat(activeChat.id);
@@ -469,6 +550,10 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!viewingFile) return;
     await window.anddy.workspace.writeFile(viewingFile.filePath, viewingFile.content);
   }, [viewingFile]);
+
+  const addAttachment = useCallback((att: ChatAttachment) => {
+    setAttachments((prev) => [...prev, att]);
+  }, []);
 
   const attachFileFromViewer = useCallback(() => {
     if (!viewingFile) return;
@@ -580,18 +665,32 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setAutomations(await window.anddy.automations.delete(id));
   }, []);
 
-  const saveSettings = useCallback(async (next: AnddySettings) => {
-    const saved = await window.anddy.settings.save(next);
-    setSettings(saved);
-  }, []);
+  const saveSettings = useCallback(
+    async (next: AnddySettings) => {
+      const saved = await window.anddy.settings.save(next);
+      setSettings(saved);
+      const activeProf = saved.profiles.find((p) => p.id === saved.activeProfileId) ?? saved.profiles[0];
+      void checkProfileConnection(activeProf);
+    },
+    [checkProfileConnection],
+  );
 
   const setActiveModelProfile = useCallback(
     async (profileId: string) => {
       if (!settings) return;
-      setSettings(await window.anddy.settings.save({ ...settings, activeProfileId: profileId }));
+      const saved = await window.anddy.settings.save({ ...settings, activeProfileId: profileId });
+      setSettings(saved);
+      const activeProf = saved.profiles.find((p) => p.id === saved.activeProfileId) ?? saved.profiles[0];
+      void checkProfileConnection(activeProf);
     },
-    [settings],
+    [checkProfileConnection, settings],
   );
+
+  const recheckConnection = useCallback(async () => {
+    if (!settings) return;
+    const activeProf = settings.profiles.find((p) => p.id === settings.activeProfileId) ?? settings.profiles[0];
+    await checkProfileConnection(activeProf);
+  }, [checkProfileConnection, settings]);
 
   const setActivePersona = useCallback(
     async (personaId: string) => {
@@ -690,8 +789,11 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         viewingFile,
         setViewingFile,
         attachments,
+        addAttachment,
         pickAttachment,
         removeAttachment,
+        connectionStatus,
+        recheckConnection,
         createChat,
         selectChat,
         togglePinChat,
@@ -703,6 +805,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         approveAction,
         approvePlan,
         revertFileChange,
+        undoTurn,
         compactActiveChat,
         openFileViewer,
         saveFileViewer,

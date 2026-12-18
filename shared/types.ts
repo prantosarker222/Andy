@@ -204,6 +204,9 @@ export interface SiteMonitor {
 export interface ChatAttachment {
   name: string;
   content: string;
+  kind?: 'text' | 'image';
+  mimeType?: string;
+  dataUrl?: string;
 }
 
 export interface ToolActivity {
@@ -296,6 +299,13 @@ export interface ChatSession {
   fileChanges?: FileChangeRecord[];
   createdAt: number;
   updatedAt: number;
+}
+
+export interface UndoTurnResult {
+  chat: ChatSession;
+  restoredPrompt: string;
+  restoredAttachments: ChatAttachment[];
+  revertedFilesCount: number;
 }
 
 export interface ChatSessionSummary {
@@ -521,6 +531,7 @@ export interface AnddyApi {
     approveAction: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
     approvePlan: (chatId: string) => Promise<void>;
     revertFileChange: (chatId: string, changeId: string) => Promise<ChatSession>;
+    undoTurn: (chatId: string, userMessageId?: string) => Promise<UndoTurnResult>;
     compactChat: (chatId: string) => Promise<ChatSession>;
     onEvent: (cb: (event: ChatStreamEvent) => void) => () => void;
   };

@@ -1,4 +1,5 @@
 import type { ModelProfile } from '../../shared/types';
+import { sanitizeApiKey } from '../storage/store';
 import {
   LlmCompletionRequest,
   LlmMessage,
@@ -13,7 +14,7 @@ import {
 function buildAnthropicHeaders(profile: ModelProfile): Record<string, string> {
   return {
     'content-type': 'application/json',
-    'x-api-key': profile.apiKey.trim(),
+    'x-api-key': sanitizeApiKey(profile.apiKey),
     'anthropic-version': '2023-06-01',
     ...(profile.customHeaders ?? {}),
   };
@@ -29,7 +30,24 @@ function toAnthropicMessages(messages: LlmMessage[]) {
       continue;
     }
     if (msg.role === 'user') {
-      formatted.push({ role: 'user', content: msg.content });
+      if (msg.images && msg.images.length > 0) {
+        const blocks: Array<Record<string, unknown>> = msg.images.map((img) => {
+          const commaIdx = img.dataUrl.indexOf(',');
+          const b64 = commaIdx !== -1 ? img.dataUrl.slice(commaIdx + 1) : img.dataUrl;
+          return {
+            type: 'image',
+            source: {
+              type: 'base64',
+              media_type: img.mimeType || 'image/png',
+              data: b64,
+            },
+          };
+        });
+        blocks.push({ type: 'text', text: msg.content || 'Analyze the attached image(s).' });
+        formatted.push({ role: 'user', content: blocks });
+      } else {
+        formatted.push({ role: 'user', content: msg.content });
+      }
       continue;
     }
     if (msg.role === 'assistant') {

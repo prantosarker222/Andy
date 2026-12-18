@@ -2,7 +2,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { AnddyStore } from '../electron/storage/store';
+import { AnddyStore, sanitizeApiKey } from '../electron/storage/store';
+import { migrateLegacyLocalStateSync } from '../electron/storage/legacyMigration';
 
 describe('AnddyStore', () => {
   let tmpDir = '';
@@ -45,5 +46,70 @@ describe('AnddyStore', () => {
     expect(list[0].id).toBe(c1.id);
     expect(list[0].pinned).toBe(true);
     expect(list[1].id).toBe(c2.id);
+  });
+
+  it('sanitizes accidental quotes, Bearer prefix, and newlines from API keys', () => {
+    expect(sanitizeApiKey('  "Bearer nvapi-abc123"\r\n')).toBe('nvapi-abc123');
+    expect(sanitizeApiKey("  'nvapi-xyz789'  ")).toBe('nvapi-xyz789');
+    expect(sanitizeApiKey('bearer nvapi-test\nkey')).toBe('nvapi-testkey');
+    expect(sanitizeApiKey('   ')).toBe('');
+  });
+
+  it('migrates and self-heals legacy anddy Local State key when enc: ciphertext matches', async () => {
+    const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'andy-migrate-'));
+    try {
+      const legacyDir = path.join(parent, 'anddy');
+      const newDir = path.join(parent, 'andy');
+      await fs.mkdir(path.join(legacyDir, 'anddy'), { recursive: true });
+      await fs.mkdir(path.join(newDir, 'andy'), { recursive: true });
+
+      const legacyLocalState = { os_crypt: { encrypted_key: 'OLD_KEY_BASE64' }, other: true };
+      const legacySettings = {
+        profiles: [{ id: 'profile-nvidia-nim', apiKey: 'enc:shared_cipher' }],
+      };
+      await fs.writeFile(path.join(legacyDir, 'Local State'), JSON.stringify(legacyLocalState), 'utf8');
+      await fs.writeFile(path.join(legacyDir, 'anddy', 'settings.json'), JSON.stringify(legacySettings), 'utf8');
+
+      // 1. Fresh migration copies Local State
+      expect(migrateLegacyLocalStateSync(newDir)).toBe(true);
+      const copied = JSON.parse(await fs.readFile(path.join(newDir, 'Local State'), 'utf8')) as {
+        os_crypt: { encrypted_key: string };
+      };
+      expect(copied.os_crypt.encrypted_key).toBe('OLD_KEY_BASE64');
+
+      // 2. Self-healing overwrites mismatched Local State when enc: ciphertext matches legacy settings
+      await fs.writeFile(
+        path.join(newDir, 'Local State'),
+        JSON.stringify({ os_crypt: { encrypted_key: 'NEW_WRONG_KEY' }, extra: 1 }),
+        'utf8',
+      );
+      await fs.writeFile(path.join(newDir, 'andy', 'settings.json'), JSON.stringify(legacySettings), 'utf8');
+      expect(migrateLegacyLocalStateSync(newDir)).toBe(true);
+      const healed = JSON.parse(await fs.readFile(path.join(newDir, 'Local State'), 'utf8')) as {
+        os_crypt: { encrypted_key: string };
+        extra?: number;
+      };
+      expect(healed.os_crypt.encrypted_key).toBe('OLD_KEY_BASE64');
+      expect(healed.extra).toBe(1);
+
+      // 3. Does NOT overwrite if user re-saved a brand new encrypted key
+      await fs.writeFile(
+        path.join(newDir, 'Local State'),
+        JSON.stringify({ os_crypt: { encrypted_key: 'USER_NEW_KEY' } }),
+        'utf8',
+      );
+      await fs.writeFile(
+        path.join(newDir, 'andy', 'settings.json'),
+        JSON.stringify({ profiles: [{ id: 'profile-nvidia-nim', apiKey: 'enc:brand_new_cipher' }] }),
+        'utf8',
+      );
+      expect(migrateLegacyLocalStateSync(newDir)).toBe(false);
+      const kept = JSON.parse(await fs.readFile(path.join(newDir, 'Local State'), 'utf8')) as {
+        os_crypt: { encrypted_key: string };
+      };
+      expect(kept.os_crypt.encrypted_key).toBe('USER_NEW_KEY');
+    } finally {
+      await fs.rm(parent, { recursive: true, force: true });
+    }
   });
 });

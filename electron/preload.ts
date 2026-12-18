@@ -117,6 +117,8 @@ const api: AnddyApi = {
     approvePlan: (chatId: string) => ipcRenderer.invoke('assistant:approvePlan', chatId),
     revertFileChange: (chatId: string, changeId: string) =>
       ipcRenderer.invoke('assistant:revertFileChange', chatId, changeId),
+    undoTurn: (chatId: string, userMessageId?: string) =>
+      ipcRenderer.invoke('assistant:undoTurn', chatId, userMessageId),
     compactChat: (chatId: string) => ipcRenderer.invoke('assistant:compactChat', chatId),
     onEvent: (cb) => subscribe<ChatStreamEvent>('assistant:event', cb),
   },

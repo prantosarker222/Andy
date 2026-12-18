@@ -23,6 +23,16 @@ export interface SafeStorageLike {
   decryptString: (encrypted: Buffer) => string;
 }
 
+export function sanitizeApiKey(raw: string): string {
+  if (!raw) return '';
+  let key = raw.replace(/[\r\n]+/g, '').trim();
+  if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
+    key = key.slice(1, -1).trim();
+  }
+  key = key.replace(/^bearer\s+/i, '').trim();
+  return key;
+}
+
 const DEFAULT_PROFILES: ModelProfile[] = [
   {
     id: 'profile-nvidia-nim',
@@ -176,15 +186,16 @@ export class AnddyStore {
   }
 
   private encryptSecret(plain: string): string {
-    if (!plain) return '';
+    const cleaned = sanitizeApiKey(plain);
+    if (!cleaned) return '';
     try {
       if (this.safeStorage?.isEncryptionAvailable()) {
-        return `enc:${this.safeStorage.encryptString(plain).toString('base64')}`;
+        return `enc:${this.safeStorage.encryptString(cleaned).toString('base64')}`;
       }
     } catch {
       // Fallback if OS encryption is unavailable
     }
-    return plain;
+    return cleaned;
   }
 
   private decryptSecret(stored: string): string {
@@ -192,13 +203,14 @@ export class AnddyStore {
     if (stored.startsWith('enc:')) {
       try {
         if (this.safeStorage?.isEncryptionAvailable()) {
-          return this.safeStorage.decryptString(Buffer.from(stored.slice(4), 'base64'));
+          return sanitizeApiKey(this.safeStorage.decryptString(Buffer.from(stored.slice(4), 'base64')));
         }
       } catch {
+        console.warn('[Andy] Failed to decrypt stored API key; re-save key in Settings.');
         return '';
       }
     }
-    return stored;
+    return sanitizeApiKey(stored);
   }
 
   async getSettings(): Promise<AnddySettings> {
@@ -252,15 +264,22 @@ export class AnddyStore {
 
   async saveSettings(settings: AnddySettings): Promise<AnddySettings> {
     await this.ensureDirs();
-    const payload: AnddySettings = {
+    const cleanedSettings: AnddySettings = {
       ...settings,
       profiles: settings.profiles.map((p) => ({
         ...p,
-        apiKey: this.encryptSecret(p.apiKey || ''),
+        apiKey: sanitizeApiKey(p.apiKey || ''),
+      })),
+    };
+    const payload: AnddySettings = {
+      ...cleanedSettings,
+      profiles: cleanedSettings.profiles.map((p) => ({
+        ...p,
+        apiKey: this.encryptSecret(p.apiKey),
       })),
     };
     await fs.writeFile(this.settingsPath, JSON.stringify(payload, null, 2), 'utf8');
-    return settings;
+    return cleanedSettings;
   }
 
   private chatPath(id: string): string {

@@ -30,7 +30,12 @@ import { WebBrowserController } from './browser/webAgent';
 import { importSkillsFromGitHub } from './github/githubInspector';
 import { listModels, testConnection } from './llm/client';
 import { SiteMonitorService } from './monitor/siteMonitor';
+import { migrateLegacyLocalStateSync } from './storage/legacyMigration';
 import { AnddyStore } from './storage/store';
+
+// Migrate legacy `%APPDATA%/anddy/Local State` BEFORE `app.whenReady()` so Chromium
+// OSCrypt initializes with the key that encrypted pre-rename API keys.
+migrateLegacyLocalStateSync(app.getPath('userData'));
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -112,7 +117,10 @@ async function createWindow() {
 
   if (isSmokeTest) {
     mainWindow.webContents.once('did-finish-load', () => {
-      console.log('ANDY_SMOKE_TEST_OK');
+      const activeProf = settings.profiles.find((p) => p.id === settings.activeProfileId);
+      console.log(
+        `ANDY_SMOKE_TEST_OK activeProfile=${activeProf?.id ?? 'none'} keyLen=${activeProf?.apiKey.trim().length ?? 0}`,
+      );
       app.quit();
     });
     mainWindow.webContents.once('did-fail-load', (_e, code, desc) => {
@@ -170,18 +178,41 @@ function registerIpc() {
     if (!mainWindow) return null;
     const res = await dialog.showOpenDialog(mainWindow, {
       properties: ['openFile'],
-      title: 'Attach File to Andy',
+      title: 'Attach Image or File to Andy',
       filters: [
+        { name: 'Images & Text', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'txt', 'md', 'json', 'csv', 'log', 'ts', 'tsx', 'js', 'py'] },
+        { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] },
         { name: 'Text & Code', extensions: ['txt', 'md', 'json', 'csv', 'log', 'ts', 'tsx', 'js', 'py'] },
         { name: 'All Files', extensions: ['*'] },
       ],
     });
     if (res.canceled || res.filePaths.length === 0) return null;
     const filePath = res.filePaths[0];
+    const ext = path.extname(filePath).toLowerCase();
+    const imageMimeMap: Record<string, string> = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.bmp': 'image/bmp',
+    };
+    if (imageMimeMap[ext]) {
+      const buf = await fs.readFile(filePath);
+      const mimeType = imageMimeMap[ext];
+      return {
+        name: path.basename(filePath),
+        content: '[Image attached]',
+        kind: 'image' as const,
+        mimeType,
+        dataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
+      };
+    }
     const content = await fs.readFile(filePath, 'utf8');
     return {
       name: path.basename(filePath),
       content: content.slice(0, 24000),
+      kind: 'text' as const,
     };
   });
 
@@ -356,6 +387,9 @@ function registerIpc() {
   });
   ipcMain.handle('assistant:revertFileChange', (_e, chatId: string, changeId: string) =>
     engine.revertFileChange(chatId, changeId),
+  );
+  ipcMain.handle('assistant:undoTurn', (_e, chatId: string, userMessageId?: string) =>
+    engine.undoTurn(chatId, userMessageId),
   );
   ipcMain.handle('assistant:compactChat', (_e, chatId: string) => engine.compactChat(chatId));
 }

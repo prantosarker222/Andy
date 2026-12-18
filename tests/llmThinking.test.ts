@@ -71,4 +71,27 @@ describe('ThinkingEffort mapping for NVIDIA NIM', () => {
     const retryBody = JSON.parse(String(fetchSpy.mock.calls[1][1]?.body)) as Record<string, unknown>;
     expect(retryBody.chat_template_kwargs).toEqual({ enable_thinking: true });
   });
+
+  it('strips accidental Bearer/quotes from Authorization header and adds 401 guidance', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(makeOkSse())
+      .mockResolvedValueOnce(new Response('Unauthorized access', { status: 401 }));
+
+    await streamCompletion(
+      { ...nimProfile, apiKey: '  "Bearer nvapi-clean123"  ' },
+      { messages: [{ role: 'user', content: 'hi' }] },
+      {},
+    );
+    const headers = fetchSpy.mock.calls[0][1]?.headers as Record<string, string>;
+    expect(headers.Authorization).toBe('Bearer nvapi-clean123');
+
+    await expect(
+      streamCompletion(
+        { ...nimProfile, apiKey: '' },
+        { messages: [{ role: 'user', content: 'hi' }] },
+        {},
+      ),
+    ).rejects.toThrow(/Missing API key.*Settings/i);
+  });
 });

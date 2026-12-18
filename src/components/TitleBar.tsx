@@ -11,6 +11,8 @@ export const TitleBar: React.FC = () => {
     setShowSettings,
     setShowCommandPalette,
     setActiveModelProfile,
+    connectionStatus,
+    recheckConnection,
     toggleAlwaysOnTop,
     pickWorkingDirectory,
   } = useAnddyStore();
@@ -66,19 +68,51 @@ export const TitleBar: React.FC = () => {
         </button>
 
         {settings && (
-          <select
-            className="pill-btn"
-            style={{ maxWidth: 230 }}
-            value={settings.activeProfileId}
-            onChange={(e) => void setActiveModelProfile(e.target.value)}
-            title="Switch active AI model"
-          >
-            {settings.profiles.map((p) => (
-              <option key={p.id} value={p.id} style={{ background: '#10151e', color: '#edf2fa' }}>
-                {p.name} ({p.model})
-              </option>
-            ))}
-          </select>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <button
+              className="conn-pill"
+              onClick={() => {
+                if (connectionStatus.state === 'unconfigured') {
+                  setShowSettings(true);
+                } else {
+                  void recheckConnection();
+                }
+              }}
+              title={`${connectionStatus.message}\n(Click to ${connectionStatus.state === 'unconfigured' ? 'open Settings' : 're-test connection'})`}
+            >
+              <span
+                className={`conn-dot ${
+                  connectionStatus.state === 'connected'
+                    ? 'connected'
+                    : connectionStatus.state === 'checking'
+                      ? 'checking'
+                      : 'error'
+                }`}
+              />
+              <span>
+                {connectionStatus.state === 'connected'
+                  ? 'Connected'
+                  : connectionStatus.state === 'checking'
+                    ? 'Checking'
+                    : connectionStatus.state === 'unconfigured'
+                      ? 'No Key'
+                      : 'Offline'}
+              </span>
+            </button>
+            <select
+              className="pill-btn"
+              style={{ maxWidth: 230 }}
+              value={settings.activeProfileId}
+              onChange={(e) => void setActiveModelProfile(e.target.value)}
+              title="Switch active AI model"
+            >
+              {settings.profiles.map((p) => (
+                <option key={p.id} value={p.id} style={{ background: '#10151e', color: '#edf2fa' }}>
+                  {p.name} ({p.model})
+                </option>
+              ))}
+            </select>
+          </div>
         )}
 
         <button
