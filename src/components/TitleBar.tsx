@@ -157,6 +157,16 @@ export const TitleBar: React.FC = () => {
           {pendingTasks > 0 && <span className="badge">{pendingTasks}</span>}
         </button>
 
+        {!isMobileRuntime() && (
+          <button
+            className="pill-btn"
+            onClick={() => void window.anddy.hud.toggle()}
+            title="Open Quick Spotlight HUD (Ctrl+Shift+H)"
+          >
+            <Sparkles size={13} color="var(--teal)" />
+          </button>
+        )}
+
         <button className="pill-btn" onClick={() => setShowSettings(true)} title="Settings (Models, Theme, Pin, Personas)">
           <Settings size={13} />
         </button>

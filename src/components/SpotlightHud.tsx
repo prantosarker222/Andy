@@ -91,7 +91,7 @@ export const SpotlightHud: React.FC = () => {
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700 }}>
           <Sparkles size={13} color="var(--teal)" />
           <span>Andy Quick Spotlight</span>
-          <span style={{ fontSize: 10.5, color: 'var(--text-muted)', fontWeight: 400 }}>(Alt+Space)</span>
+          <span style={{ fontSize: 10.5, color: 'var(--text-muted)', fontWeight: 400 }}>(Ctrl+Shift+H)</span>
         </div>
         <div style={{ display: 'flex', gap: 4, WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
           <button

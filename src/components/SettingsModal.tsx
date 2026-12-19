@@ -51,6 +51,9 @@ export const SettingsModal: React.FC = () => {
   const [localModels, setLocalModels] = useState<DiscoveredLocalModelInfo[]>([]);
   const [scanningLocal, setScanningLocal] = useState(false);
   const [companionStatus, setCompanionStatus] = useState<CompanionBridgeStatus | null>(null);
+  const [remotePrompt, setRemotePrompt] = useState('');
+  const [remoteResult, setRemoteResult] = useState('');
+  const [remoteBusy, setRemoteBusy] = useState(false);
 
   useEffect(() => {
     void window.anddy.app.getVersion().then(setAppVersion).catch(() => {});
@@ -307,7 +310,7 @@ export const SettingsModal: React.FC = () => {
             <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Updates</div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '0.9.0'}</strong>
+                Installed Version: <strong>v{appVersion || '1.0.0'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -492,6 +495,95 @@ export const SettingsModal: React.FC = () => {
                       Start Companion Bridge & Generate QR
                     </button>
                   )}
+                </div>
+
+                <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600 }}>Connect Phone / Client to PC Companion</div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <input
+                      className="input"
+                      style={{ flex: 2, minWidth: 160, height: 28, fontSize: 12 }}
+                      placeholder="PC URL (e.g. http://192.168.1.10:47910)"
+                      value={draft.companionUrl || ''}
+                      onChange={(e) => setDraft({ ...draft, companionUrl: e.target.value })}
+                    />
+                    <input
+                      className="input"
+                      style={{ flex: 1, minWidth: 120, height: 28, fontSize: 12 }}
+                      type="password"
+                      placeholder="Companion Token"
+                      value={draft.companionToken || ''}
+                      onChange={(e) => setDraft({ ...draft, companionToken: e.target.value })}
+                    />
+                    <button
+                      className="btn btn-sm"
+                      disabled={remoteBusy || !draft.companionUrl?.trim()}
+                      onClick={async () => {
+                        setRemoteBusy(true);
+                        setRemoteResult('');
+                        try {
+                          const base = (draft.companionUrl || '').replace(/\/+$/, '');
+                          const r = await fetch(`${base}/api/state`, {
+                            headers: { 'x-andy-token': (draft.companionToken || '').trim() },
+                            signal: AbortSignal.timeout(5000),
+                          });
+                          const j = (await r.json()) as { ok?: boolean; workingDirectory?: string; error?: string };
+                          setRemoteResult(
+                            r.ok && j.ok
+                              ? `Connected! PC Folder: ${j.workingDirectory}`
+                              : `Error ${r.status}: ${j.error || 'Auth failed'}`,
+                          );
+                        } catch (err) {
+                          setRemoteResult(err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setRemoteBusy(false);
+                        }
+                      }}
+                    >
+                      Test PC
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      className="input"
+                      style={{ flex: 1, height: 28, fontSize: 12 }}
+                      placeholder="Send command/prompt to paired PC..."
+                      value={remotePrompt}
+                      onChange={(e) => setRemotePrompt(e.target.value)}
+                    />
+                    <button
+                      className="btn btn-sm btn-primary"
+                      disabled={remoteBusy || !remotePrompt.trim() || !draft.companionUrl?.trim()}
+                      onClick={async () => {
+                        setRemoteBusy(true);
+                        setRemoteResult('');
+                        try {
+                          const base = (draft.companionUrl || '').replace(/\/+$/, '');
+                          const r = await fetch(`${base}/api/send`, {
+                            method: 'POST',
+                            headers: {
+                              'Content-Type': 'application/json',
+                              'x-andy-token': (draft.companionToken || '').trim(),
+                            },
+                            body: JSON.stringify({ prompt: remotePrompt.trim() }),
+                            signal: AbortSignal.timeout(8000),
+                          });
+                          const j = (await r.json()) as { ok?: boolean; chatId?: string; error?: string };
+                          setRemoteResult(
+                            r.ok && j.ok ? `Sent to PC (chat ${j.chatId})` : `Failed: ${j.error || r.status}`,
+                          );
+                          if (r.ok && j.ok) setRemotePrompt('');
+                        } catch (err) {
+                          setRemoteResult(err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setRemoteBusy(false);
+                        }
+                      }}
+                    >
+                      Send to PC
+                    </button>
+                  </div>
+                  {remoteResult && <div style={{ fontSize: 11.5, color: 'var(--teal)' }}>{remoteResult}</div>}
                 </div>
               </div>
             </div>
@@ -1104,7 +1196,7 @@ export const SettingsModal: React.FC = () => {
             </button>
           ) : (
             <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              Shortcuts: Ctrl+Shift+Space (Window) • Ctrl+Shift+S (Capture) • Ctrl+Shift+M (Voice)
+              Shortcuts: Ctrl+Shift+Space (Window) • Ctrl+Shift+H (Spotlight HUD) • Ctrl+Shift+S (Capture) • Ctrl+Shift+M (Voice)
             </span>
           )}
           <div style={{ display: 'flex', gap: 8 }}>

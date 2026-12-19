@@ -373,7 +373,7 @@ async function createWindow() {
             },
           },
           {
-            label: 'Quick Spotlight HUD (Alt+Space)',
+            label: 'Quick Spotlight HUD (Ctrl+Shift+H)',
             click: () => void toggleHudWindow(),
           },
           { label: 'Hide to Tray', click: () => mainWindow?.hide() },
@@ -400,7 +400,12 @@ async function createWindow() {
 
     try {
       globalShortcut.register('CommandOrControl+Shift+Space', () => toggleWindowVisibility());
-      globalShortcut.register('Alt+Space', () => void toggleHudWindow());
+      globalShortcut.register('CommandOrControl+Shift+H', () => void toggleHudWindow());
+      try {
+        globalShortcut.register('Alt+Space', () => void toggleHudWindow());
+      } catch {
+        // Alt+Space is reserved on some Windows setups; Ctrl+Shift+H remains primary HUD hotkey
+      }
       globalShortcut.register('CommandOrControl+Shift+M', () => {
         if (!mainWindow || mainWindow.isDestroyed()) return;
         mainWindow.show();

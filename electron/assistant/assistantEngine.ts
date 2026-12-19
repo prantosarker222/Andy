@@ -1482,18 +1482,30 @@ ${transcript}`;
           ) {
             throw primaryErr;
           }
-          const backupProfiles = latestBeforeTurn.profiles.filter(
-            (p) =>
-              p.id !== activeCallProfile.id &&
-              (p.capability ?? 'text') === 'text' &&
-              (Boolean(p.apiKey?.trim()) ||
-                p.baseUrl.includes('127.0.0.1') ||
-                p.baseUrl.includes('localhost')),
-          );
+          const seenCreds = new Set<string>([
+            `${activeCallProfile.baseUrl.trim().toLowerCase()}|${activeCallProfile.apiKey.trim()}`,
+          ]);
+          const backupProfiles = latestBeforeTurn.profiles
+            .filter((p) => {
+              if (p.id === activeCallProfile.id || (p.capability ?? 'text') !== 'text') return false;
+              const isLocal = p.baseUrl.includes('127.0.0.1') || p.baseUrl.includes('localhost');
+              if (!isLocal && !p.apiKey?.trim()) return false;
+              const credKey = `${p.baseUrl.trim().toLowerCase()}|${p.apiKey.trim()}`;
+              if (seenCreds.has(credKey)) return false;
+              seenCreds.add(credKey);
+              return true;
+            })
+            .sort((a, b) => {
+              const aLocal = a.baseUrl.includes('127.0.0.1') || a.baseUrl.includes('localhost') ? 0 : 1;
+              const bLocal = b.baseUrl.includes('127.0.0.1') || b.baseUrl.includes('localhost') ? 0 : 1;
+              return aLocal - bLocal;
+            });
           if (backupProfiles.length === 0) throw primaryErr;
 
           let recovered = false;
           for (const backup of backupProfiles.slice(0, 2)) {
+            assistantMsg.content = '';
+            assistantMsg.thinking = '';
             this.deps.emit({
               type: 'focus_update',
               chatId: chat.id,

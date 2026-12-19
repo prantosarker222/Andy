@@ -71,7 +71,11 @@ export async function recordInteractiveBrowserSession(
     void injectRecorder();
   });
 
-  win.webContents.on('console-message', (_event, _level, message) => {
+  win.webContents.on('console-message', (detailsOrEvent, _level, legacyMessage) => {
+    const message =
+      typeof legacyMessage === 'string' && legacyMessage
+        ? legacyMessage
+        : ((detailsOrEvent as unknown as { message?: string } | undefined)?.message ?? '');
     if (!message.startsWith('__ANDY_REC__')) return;
     try {
       const payload = JSON.parse(message.slice('__ANDY_REC__'.length)) as Partial<RecordedBrowserStep>;
