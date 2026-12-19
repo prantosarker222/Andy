@@ -8,6 +8,8 @@ import type {
   ChatAttachment,
   ChatSession,
   ChatSessionSummary,
+  EventTriggerKind,
+  EventTriggerRule,
   FileChangeRecord,
   MemoryCategory,
   MemoryFact,
@@ -26,6 +28,7 @@ export type DrawerTab =
   | 'notes'
   | 'files'
   | 'terminal'
+  | 'remote'
   | 'git'
   | 'preview'
   | 'skills'
@@ -65,7 +68,11 @@ interface AnddyContextValue {
   memories: MemoryFact[];
   monitors: SiteMonitor[];
   automations: ScheduledJob[];
+  triggers: EventTriggerRule[];
   subagents: SubagentBadge[];
+  snippingImage: ChatAttachment | null;
+  setSnippingImage: (att: ChatAttachment | null) => void;
+  captureSnipScreen: () => Promise<void>;
   isStreaming: boolean;
   isReflecting: boolean;
   pendingApproval: ApprovalRequest | null;
@@ -151,6 +158,10 @@ interface AnddyContextValue {
   runAutomationNow: (id: string) => Promise<void>;
   deleteAutomation: (id: string) => Promise<void>;
 
+  addTrigger: (input: { name: string; kind: EventTriggerKind; pattern?: string; prompt: string }) => Promise<void>;
+  toggleTrigger: (id: string) => Promise<void>;
+  deleteTrigger: (id: string) => Promise<void>;
+
   saveSettings: (next: AnddySettings) => Promise<void>;
   setActiveModelProfile: (profileId: string) => Promise<void>;
   setActivePersona: (personaId: string) => Promise<void>;
@@ -176,7 +187,9 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [memories, setMemories] = useState<MemoryFact[]>([]);
   const [monitors, setMonitors] = useState<SiteMonitor[]>([]);
   const [automations, setAutomations] = useState<ScheduledJob[]>([]);
+  const [triggers, setTriggers] = useState<EventTriggerRule[]>([]);
   const [subagents, setSubagents] = useState<SubagentBadge[]>([]);
+  const [snippingImage, setSnippingImage] = useState<ChatAttachment | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const [isReflecting, setIsReflecting] = useState(false);
   const [pendingApproval, setPendingApproval] = useState<ApprovalRequest | null>(null);
@@ -243,7 +256,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   useEffect(() => {
     void (async () => {
-      const [s, chatList, t, n, sk, mem, mon, autoJobs] = await Promise.all([
+      const [s, chatList, t, n, sk, mem, mon, autoJobs, trg] = await Promise.all([
         window.anddy.settings.get(),
         window.anddy.chats.list(),
         window.anddy.tasks.list(),
@@ -252,6 +265,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         window.anddy.brain.listMemories(),
         window.anddy.monitors.list(),
         window.anddy.automations.list(),
+        window.anddy.triggers.list(),
       ]);
       setSettings(s);
       document.documentElement.dataset.theme = s.theme === 'light' ? 'light' : 'dark';
@@ -262,6 +276,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setMemories(mem);
       setMonitors(mon);
       setAutomations(autoJobs);
+      setTriggers(trg);
 
       const activeProf = s.profiles.find((p) => p.id === s.activeProfileId) ?? s.profiles[0];
       void checkProfileConnection(activeProf);
@@ -282,6 +297,27 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     const unsubScreen = window.anddy.screen.onCaptured((att) => {
       setAttachments((prev) => [...prev, att]);
+    });
+    const unsubSnip = window.anddy.screen.onSnipCaptured((att) => {
+      setSnippingImage(att);
+    });
+    const unsubCtx = window.anddy.app.onContextOpen((payload) => {
+      if (payload.kind === 'directory') {
+        void (async () => {
+          const cur = await window.anddy.settings.get();
+          const saved = await window.anddy.settings.save({ ...cur, workingDirectory: payload.path });
+          setSettings(saved);
+        })();
+      } else {
+        setAttachments((prev) => [
+          ...prev,
+          {
+            name: payload.path.split(/[\\/]/).pop() || 'file',
+            content: `Right-clicked file path: ${payload.path}\nUse read_file or analyze_image on this path to inspect it.`,
+            kind: 'text',
+          },
+        ]);
+      }
     });
     const onShared = (ev: Event) => {
       const detail = (ev as CustomEvent<{ text?: string; imageDataUrl?: string; name?: string }>).detail;
@@ -311,6 +347,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     window.addEventListener('andy-shared-content', onShared);
     return () => {
       unsubScreen();
+      unsubSnip();
+      unsubCtx();
       window.removeEventListener('andy-shared-content', onShared);
     };
   }, []);
@@ -343,6 +381,10 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       if (event.type === 'automations_updated') {
         setAutomations(event.jobs);
+        return;
+      }
+      if (event.type === 'triggers_updated') {
+        setTriggers(event.triggers);
         return;
       }
       if (event.type === 'subagent_update') {
@@ -544,6 +586,11 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const captureScreen = useCallback(async () => {
     const att = await window.anddy.screen.capture();
     if (att) setAttachments((prev) => [...prev, att]);
+  }, []);
+
+  const captureSnipScreen = useCallback(async () => {
+    const att = await window.anddy.screen.captureForSnip();
+    if (att) setSnippingImage(att);
   }, []);
 
   const removeAttachment = useCallback((idx: number) => {
@@ -814,6 +861,21 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setAutomations(await window.anddy.automations.delete(id));
   }, []);
 
+  const addTrigger = useCallback(
+    async (input: { name: string; kind: EventTriggerKind; pattern?: string; prompt: string }) => {
+      setTriggers(await window.anddy.triggers.add(input));
+    },
+    [],
+  );
+
+  const toggleTrigger = useCallback(async (id: string) => {
+    setTriggers(await window.anddy.triggers.toggle(id));
+  }, []);
+
+  const deleteTrigger = useCallback(async (id: string) => {
+    setTriggers(await window.anddy.triggers.delete(id));
+  }, []);
+
   const saveSettings = useCallback(
     async (next: AnddySettings) => {
       const saved = await window.anddy.settings.save(next);
@@ -954,7 +1016,11 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         memories,
         monitors,
         automations,
+        triggers,
         subagents,
+        snippingImage,
+        setSnippingImage,
+        captureSnipScreen,
         isStreaming,
         isReflecting,
         pendingApproval,
@@ -1022,6 +1088,9 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         toggleAutomation,
         runAutomationNow,
         deleteAutomation,
+        addTrigger,
+        toggleTrigger,
+        deleteTrigger,
         saveSettings,
         setActiveModelProfile,
         setActivePersona,

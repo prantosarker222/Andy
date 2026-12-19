@@ -152,6 +152,7 @@ export class CompanionBridgeServer {
             workingDirectory: settings.workingDirectory,
             activeProfileId: settings.activeProfileId,
             activePersonaId: settings.activePersonaId,
+            pendingApprovals: this.engine.listPendingApprovals(),
             chats,
             tasks,
           });
@@ -193,7 +194,7 @@ export class CompanionBridgeServer {
           const body = await this.readJsonBody(req);
           this.engine.resolveApproval(
             String(body.approvalId || ''),
-            (body.decision as ApprovalDecision) || 'allow_once',
+            (body.decision as ApprovalDecision) || 'approve',
           );
           this.sendJson(res, 200, { ok: true });
           return;

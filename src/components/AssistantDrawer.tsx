@@ -19,6 +19,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Smartphone,
   Sparkles,
   Square,
   StickyNote,
@@ -27,13 +28,18 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  EventTriggerKind,
   GitWorkspaceStatus,
   MemoryCategory,
   ProjectSearchMatch,
+  RagHit,
+  RagIndexStats,
   WorkspaceCheckpointSummary,
   WorkspaceEntry,
 } from '../../shared/types';
 import { DrawerTab, useAnddyStore } from '../state/useAnddyStore';
+import { RemoteCompanionPanel } from './RemoteCompanionPanel';
+import { XtermTerminalPanel } from './XtermTerminalPanel';
 
 export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) => {
   const {
@@ -71,6 +77,10 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     toggleAutomation,
     runAutomationNow,
     deleteAutomation,
+    triggers,
+    addTrigger,
+    toggleTrigger,
+    deleteTrigger,
     openFileViewer,
     setViewingArtifact,
     setViewingDiff,
@@ -86,11 +96,26 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
   const [dirEntries, setDirEntries] = useState<WorkspaceEntry[]>([]);
 
   // Terminal state
+  const [termMode, setTermMode] = useState<'pty' | 'quick'>('pty');
   const [termCmd, setTermCmd] = useState('');
   const [termCwd, setTermCwd] = useState('');
   const [termRunning, setTermRunning] = useState(false);
   const [termLive, setTermLive] = useState('');
   const [termLogs, setTermLogs] = useState<Array<{ cmd: string; exitCode: number; output: string }>>([]);
+
+  // RAG & Event Triggers state
+  const [ragStats, setRagStats] = useState<RagIndexStats | null>(null);
+  const [ragIndexing, setRagIndexing] = useState(false);
+  const [ragQuery, setRagQuery] = useState('');
+  const [ragHits, setRagHits] = useState<RagHit[]>([]);
+  const [trgName, setTrgName] = useState('');
+  const [trgKind, setTrgKind] = useState<EventTriggerKind>('file_change');
+  const [trgPattern, setTrgPattern] = useState('.ts');
+  const [trgPrompt, setTrgPrompt] = useState('');
+
+  useEffect(() => {
+    void window.anddy.rag.getStats().then(setRagStats).catch(() => {});
+  }, []);
 
   // Preview state
   const [previewUrl, setPreviewUrl] = useState('');
@@ -264,11 +289,12 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     { id: 'notes', label: 'Notes', icon: <StickyNote size={12} />, count: notes.length },
     { id: 'files', label: 'Files', icon: <Folder size={12} /> },
     { id: 'terminal', label: 'Term', icon: <Terminal size={12} /> },
+    { id: 'remote', label: 'Remote', icon: <Smartphone size={12} /> },
     { id: 'git', label: 'Git', icon: <GitBranch size={12} /> },
     { id: 'preview', label: 'Preview', icon: <Globe size={12} /> },
     { id: 'skills', label: 'Skills', icon: <Zap size={12} />, count: skills.length },
     { id: 'brain', label: 'Brain', icon: <Brain size={12} />, count: memories.length },
-    { id: 'monitor', label: 'Watch', icon: <Activity size={12} />, count: monitors.length + automations.length },
+    { id: 'monitor', label: 'Watch', icon: <Activity size={12} />, count: monitors.length + automations.length + triggers.length },
   ];
 
   const filteredNotes = notes.filter((n) => {
@@ -871,6 +897,92 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
               value={memSearch}
               onChange={(e) => setMemSearch(e.target.value)}
             />
+
+            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+              {(['preference', 'environment', 'workflow', 'lesson', 'fact'] as const).map((cat) => {
+                const count = memories.filter((m) => m.category === cat).length;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    className={`pill-btn ${memSearch === cat ? 'active' : ''}`}
+                    style={{ height: 20, fontSize: 10.5 }}
+                    onClick={() => setMemSearch((prev) => (prev === cat ? '' : cat))}
+                  >
+                    {cat}: {count}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              style={{
+                padding: 8,
+                borderRadius: 8,
+                background: 'var(--bg-elevated)',
+                border: '1px solid var(--border-subtle)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span style={{ fontSize: 11, fontWeight: 600 }}>
+                  RAG Knowledge Base ({ragStats?.totalDocuments ?? 0} docs · {ragStats?.totalChunks ?? 0} chunks)
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ height: 22, fontSize: 10.5 }}
+                  disabled={ragIndexing}
+                  onClick={async () => {
+                    setRagIndexing(true);
+                    try {
+                      setRagStats(await window.anddy.rag.rebuild());
+                    } finally {
+                      setRagIndexing(false);
+                    }
+                  }}
+                >
+                  {ragIndexing ? <Loader2 size={10} className="spin" /> : <RefreshCw size={10} />} Index Docs
+                </button>
+              </div>
+              <div style={{ display: 'flex', gap: 5 }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, height: 26, fontSize: 11.5 }}
+                  placeholder="Query indexed PDFs, DOCX, Notes & Code..."
+                  value={ragQuery}
+                  onChange={(e) => setRagQuery(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ height: 26 }}
+                  onClick={async () => {
+                    if (!ragQuery.trim()) return;
+                    setRagHits(await window.anddy.rag.query(ragQuery.trim()));
+                  }}
+                >
+                  <Search size={11} />
+                </button>
+              </div>
+              {ragHits.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 140, overflowY: 'auto' }}>
+                  {ragHits.map((h, i) => (
+                    <div
+                      key={`${h.relativePath}-${h.chunkIndex}-${i}`}
+                      style={{ fontSize: 10.5, padding: 5, borderRadius: 6, background: 'var(--bg-app)' }}
+                    >
+                      <div style={{ fontWeight: 600, color: 'var(--teal)' }}>
+                        {h.relativePath} (score {h.score})
+                      </div>
+                      <div style={{ color: 'var(--text-secondary)' }}>{h.snippet.slice(0, 140)}...</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           <div style={{ flex: 1, overflowY: 'auto', padding: 10, display: 'flex', flexDirection: 'column', gap: 7 }}>
@@ -899,64 +1011,86 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
 
       {drawerTab === 'terminal' && (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-          <div style={{ padding: '6px 10px', fontSize: 11, color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            CWD: <code>{termCwd || settings?.workingDirectory}</code>
-          </div>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const cmd = termCmd.trim();
-              if (!cmd || termRunning) return;
-              setTermRunning(true);
-              setTermLive('');
-              setTermCmd('');
-              try {
-                const res = await window.anddy.workspace.runTerminal(cmd);
-                if (res.cwd) setTermCwd(res.cwd);
-                setTermLogs((prev) => [{ cmd, exitCode: res.exitCode, output: res.output }, ...prev].slice(0, 25));
-              } finally {
-                setTermRunning(false);
-                setTermLive('');
-              }
-            }}
-            style={{ padding: 10, display: 'flex', gap: 6, borderBottom: '1px solid var(--border-subtle)' }}
-          >
-            <input
-              className="input"
-              style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: 12 }}
-              placeholder="PowerShell command or cd folder..."
-              value={termCmd}
-              onChange={(e) => setTermCmd(e.target.value)}
-            />
-            {termRunning ? (
+          <div style={{ padding: '6px 10px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, borderBottom: '1px solid var(--border-subtle)' }}>
+            <div style={{ display: 'flex', gap: 4 }}>
               <button
-                type="button"
-                className="btn btn-danger btn-sm"
-                onClick={() => void window.anddy.workspace.killTerminal()}
-                title="Stop running command"
+                className={`pill-btn ${termMode === 'pty' ? 'active' : ''}`}
+                style={{ height: 22, fontSize: 11 }}
+                onClick={() => setTermMode('pty')}
               >
-                <Square size={12} />
+                Interactive PTY
               </button>
-            ) : (
-              <button type="submit" className="btn btn-primary btn-sm" disabled={!termCmd.trim()}>
-                <Play size={12} />
+              <button
+                className={`pill-btn ${termMode === 'quick' ? 'active' : ''}`}
+                style={{ height: 22, fontSize: 11 }}
+                onClick={() => setTermMode('quick')}
+              >
+                Command Logs
               </button>
-            )}
-          </form>
-          <div className="drawer-list">
-            {termRunning && (
-              <div className="drawer-card" style={{ cursor: 'default', borderColor: 'var(--teal)' }}>
-                <div style={{ fontSize: 11, color: 'var(--teal)', marginBottom: 4 }}>Running...</div>
-                <pre style={{ margin: 0, fontSize: 11, fontFamily: 'var(--font-mono)', whiteSpace: 'pre-wrap' }}>
-                  {termLive || '(waiting for output...)'}
-                </pre>
-              </div>
-            )}
-            {!termRunning && termLogs.length === 0 && (
-              <div style={{ padding: 12, fontSize: 12, color: 'var(--text-muted)' }}>
-                Run any PowerShell command (<code>cd</code> persists across commands) inside your Project Folder.
-              </div>
-            )}
+            </div>
+            <span style={{ fontSize: 10.5, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {termCwd || settings?.workingDirectory}
+            </span>
+          </div>
+          {termMode === 'pty' ? (
+            <XtermTerminalPanel />
+          ) : (
+            <>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const cmd = termCmd.trim();
+                  if (!cmd || termRunning) return;
+                  setTermRunning(true);
+                  setTermLive('');
+                  setTermCmd('');
+                  try {
+                    const res = await window.anddy.workspace.runTerminal(cmd);
+                    if (res.cwd) setTermCwd(res.cwd);
+                    setTermLogs((prev) => [{ cmd, exitCode: res.exitCode, output: res.output }, ...prev].slice(0, 25));
+                  } finally {
+                    setTermRunning(false);
+                    setTermLive('');
+                  }
+                }}
+                style={{ padding: 10, display: 'flex', gap: 6, borderBottom: '1px solid var(--border-subtle)' }}
+              >
+                <input
+                  className="input"
+                  style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: 12 }}
+                  placeholder="PowerShell command or cd folder..."
+                  value={termCmd}
+                  onChange={(e) => setTermCmd(e.target.value)}
+                />
+                {termRunning ? (
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() => void window.anddy.workspace.killTerminal()}
+                    title="Stop running command"
+                  >
+                    <Square size={12} />
+                  </button>
+                ) : (
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={!termCmd.trim()}>
+                    <Play size={12} />
+                  </button>
+                )}
+              </form>
+              <div className="drawer-list">
+                {termRunning && (
+                  <div className="drawer-card" style={{ cursor: 'default', borderColor: 'var(--teal)' }}>
+                    <div style={{ fontSize: 11, color: 'var(--teal)', marginBottom: 4 }}>Running...</div>
+                    <pre style={{ margin: 0, fontSize: 11, fontFamily: 'var(--font-mono)', whiteSpace: 'pre-wrap' }}>
+                      {termLive || '(waiting for output...)'}
+                    </pre>
+                  </div>
+                )}
+                {!termRunning && termLogs.length === 0 && (
+                  <div style={{ padding: 12, fontSize: 12, color: 'var(--text-muted)' }}>
+                    Run any PowerShell command (<code>cd</code> persists across commands) inside your Project Folder.
+                  </div>
+                )}
             {termLogs.map((item, idx) => (
               <div key={idx} className="drawer-card" style={{ cursor: 'default' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, marginBottom: 4 }}>
@@ -982,8 +1116,12 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
               </div>
             ))}
           </div>
+          </>
+          )}
         </div>
       )}
+
+      {drawerTab === 'remote' && <RemoteCompanionPanel />}
 
       {drawerTab === 'preview' && (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
@@ -1272,6 +1410,99 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
                 </div>
                 {job.lastSummary && (
                   <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 3 }}>{job.lastSummary}</div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!trgPrompt.trim()) return;
+              await addTrigger({
+                name: trgName.trim() || `On ${trgKind}`,
+                kind: trgKind,
+                pattern: trgPattern.trim() || undefined,
+                prompt: trgPrompt.trim(),
+              });
+              setTrgName('');
+              setTrgPrompt('');
+            }}
+            style={{
+              padding: 10,
+              borderTop: '1px solid var(--border-subtle)',
+              borderBottom: '1px solid var(--border-subtle)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 5 }}>
+              <Zap size={12} color="var(--teal)" /> Event-Driven Watchers
+            </div>
+            <div style={{ display: 'flex', gap: 5 }}>
+              <select
+                className="select"
+                style={{ flex: 1, height: 28, fontSize: 11.5 }}
+                value={trgKind}
+                onChange={(e) => setTrgKind(e.target.value as EventTriggerKind)}
+              >
+                <option value="file_change">On File Save</option>
+                <option value="monitor_down">On Monitor Down</option>
+                <option value="clipboard_error">On Clipboard Error</option>
+              </select>
+              {trgKind !== 'clipboard_error' && (
+                <input
+                  className="input"
+                  style={{ width: 90, height: 28, fontSize: 11.5 }}
+                  placeholder="Match (.ts)"
+                  value={trgPattern}
+                  onChange={(e) => setTrgPattern(e.target.value)}
+                />
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: 5 }}>
+              <input
+                className="input"
+                style={{ flex: 1, height: 28 }}
+                placeholder="Rule name (e.g. Auto test on save)"
+                value={trgName}
+                onChange={(e) => setTrgName(e.target.value)}
+              />
+            </div>
+            <div style={{ display: 'flex', gap: 5 }}>
+              <input
+                className="input"
+                style={{ flex: 1, height: 28 }}
+                placeholder="Prompt to run when event fires..."
+                value={trgPrompt}
+                onChange={(e) => setTrgPrompt(e.target.value)}
+              />
+              <button type="submit" className="btn btn-primary btn-sm" style={{ height: 28 }}>
+                <Plus size={13} />
+              </button>
+            </div>
+          </form>
+
+          <div style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 7 }}>
+            {triggers.map((tr) => (
+              <div key={tr.id} className="drawer-card" style={{ cursor: 'default' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <input type="checkbox" checked={tr.enabled} onChange={() => void toggleTrigger(tr.id)} />
+                    <span style={{ fontWeight: 600, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {tr.name}
+                    </span>
+                  </div>
+                  <button className="icon-btn" onClick={() => void deleteTrigger(tr.id)}>
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3 }}>
+                  {tr.kind}{tr.pattern ? ` (${tr.pattern})` : ''} · {tr.prompt}
+                </div>
+                {tr.lastResult && (
+                  <div style={{ fontSize: 11, color: 'var(--teal)', marginTop: 3 }}>{tr.lastResult}</div>
                 )}
               </div>
             ))}

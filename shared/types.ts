@@ -444,6 +444,60 @@ export interface RecordedBrowserStep {
   timestamp: number;
 }
 
+export type EventTriggerKind = 'file_change' | 'monitor_down' | 'clipboard_error';
+
+export interface EventTriggerRule {
+  id: string;
+  name: string;
+  kind: EventTriggerKind;
+  pattern?: string;
+  prompt: string;
+  enabled: boolean;
+  lastTriggeredAt?: number;
+  lastResult?: string;
+  createdAt: number;
+}
+
+export interface TelemetryEntry {
+  id: string;
+  profileId: string;
+  profileName: string;
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  latencyMs: number;
+  success: boolean;
+  error?: string;
+  timestamp: number;
+}
+
+export interface TelemetrySummaryItem {
+  profileId: string;
+  profileName: string;
+  model: string;
+  calls: number;
+  errors: number;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  avgLatencyMs: number;
+  lastUsedAt: number;
+}
+
+export interface RagHit {
+  sourcePath: string;
+  relativePath: string;
+  chunkIndex: number;
+  score: number;
+  snippet: string;
+}
+
+export interface RagIndexStats {
+  totalDocuments: number;
+  totalChunks: number;
+  hasVectors: boolean;
+  indexedAt?: number;
+}
+
 export interface AnddySettings {
   profiles: ModelProfile[];
   activeProfileId: string;
@@ -467,6 +521,7 @@ export interface AnddySettings {
   companionEnabled?: boolean;
   companionUrl?: string;
   companionToken?: string;
+  contextMenuRegistered?: boolean;
 }
 
 export type ChatStreamEvent =
@@ -536,6 +591,10 @@ export type ChatStreamEvent =
       jobs: ScheduledJob[];
     }
   | {
+      type: 'triggers_updated';
+      triggers: EventTriggerRule[];
+    }
+  | {
       type: 'subagent_update';
       subagent: {
         id: string;
@@ -593,7 +652,9 @@ export interface AnddyApi {
   };
   screen: {
     capture: () => Promise<ChatAttachment | null>;
+    captureForSnip: () => Promise<ChatAttachment | null>;
     onCaptured: (cb: (att: ChatAttachment) => void) => () => void;
+    onSnipCaptured: (cb: (att: ChatAttachment) => void) => () => void;
   };
   voice: {
     getOfflineStatus: () => Promise<OfflineVoiceStatus>;
@@ -700,6 +761,25 @@ export interface AnddyApi {
     killTerminal: () => Promise<void>;
     getTerminalCwd: () => Promise<string>;
     onTerminalOutput: (cb: (chunk: string) => void) => () => void;
+    startShell: () => Promise<{ ok: boolean; cwd: string }>;
+    writeShellInput: (data: string) => Promise<void>;
+    interruptShell: () => Promise<void>;
+    onShellData: (cb: (chunk: string) => void) => () => void;
+  };
+  rag: {
+    getStats: () => Promise<RagIndexStats>;
+    rebuild: () => Promise<RagIndexStats>;
+    query: (q: string) => Promise<RagHit[]>;
+  };
+  triggers: {
+    list: () => Promise<EventTriggerRule[]>;
+    add: (input: { name: string; kind: EventTriggerKind; pattern?: string; prompt: string }) => Promise<EventTriggerRule[]>;
+    toggle: (id: string) => Promise<EventTriggerRule[]>;
+    delete: (id: string) => Promise<EventTriggerRule[]>;
+  };
+  telemetry: {
+    getSummary: () => Promise<TelemetrySummaryItem[]>;
+    clear: () => Promise<void>;
   };
   checkpoints: {
     list: () => Promise<WorkspaceCheckpointSummary[]>;
@@ -733,11 +813,15 @@ export interface AnddyApi {
       latestVersion: string;
       releaseUrl: string;
       downloadUrl?: string;
+      expectedSha256?: string;
       error?: string;
     }>;
-    downloadAndInstallUpdate: (downloadUrl: string) => Promise<{ ok: boolean; error?: string }>;
+    downloadAndInstallUpdate: (downloadUrl: string, expectedSha256?: string) => Promise<{ ok: boolean; error?: string }>;
     onUpdateProgress: (cb: (progress: { percent: number; status: string }) => void) => () => void;
     onVoiceToggle: (cb: () => void) => () => void;
+    onContextOpen: (cb: (payload: { path: string; kind: 'file' | 'directory' }) => void) => () => void;
+    setContextMenuEnabled: (enabled: boolean) => Promise<{ ok: boolean; enabled: boolean; error?: string }>;
+    getContextMenuEnabled: () => Promise<boolean>;
     openExternal: (url: string) => Promise<void>;
   };
   assistant: {

@@ -855,7 +855,9 @@ export function initAndroidBridge() {
     },
     screen: {
       capture: async () => null,
+      captureForSnip: async () => null,
       onCaptured: () => () => {},
+      onSnipCaptured: () => () => {},
     },
     voice: {
       getOfflineStatus: async () => ({
@@ -1109,6 +1111,25 @@ export function initAndroidBridge() {
       killTerminal: async () => {},
       getTerminalCwd: async () => '/AndyWorkspace',
       onTerminalOutput: () => () => {},
+      startShell: async () => ({ ok: false, cwd: '/AndyWorkspace' }),
+      writeShellInput: async () => {},
+      interruptShell: async () => {},
+      onShellData: () => () => {},
+    },
+    rag: {
+      getStats: async () => ({ totalDocuments: 0, totalChunks: 0, hasVectors: false }),
+      rebuild: async () => ({ totalDocuments: 0, totalChunks: 0, hasVectors: false }),
+      query: async () => [],
+    },
+    triggers: {
+      list: async () => [],
+      add: async () => [],
+      toggle: async () => [],
+      delete: async () => [],
+    },
+    telemetry: {
+      getSummary: async () => [],
+      clear: async () => {},
     },
     checkpoints: {
       list: async () => [],
@@ -1130,16 +1151,19 @@ export function initAndroidBridge() {
       recordSession: async () => ({ ok: false, steps: [], summaryMarkdown: '', error: 'Browser recorder runs on Windows desktop.' }),
     },
     app: {
-      getVersion: async () => '1.0.0',
+      getVersion: async () => '1.1.0',
       checkForUpdate: async () => ({
         hasUpdate: false,
-        currentVersion: '1.0.0',
-        latestVersion: '1.0.0',
+        currentVersion: '1.1.0',
+        latestVersion: '1.1.0',
         releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
       }),
       downloadAndInstallUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       onUpdateProgress: () => () => {},
       onVoiceToggle: () => () => {},
+      onContextOpen: () => () => {},
+      setContextMenuEnabled: async () => ({ ok: false, enabled: false, error: 'Windows only.' }),
+      getContextMenuEnabled: async () => false,
       openExternal: async (url) => {
         window.open(url, '_blank');
       },

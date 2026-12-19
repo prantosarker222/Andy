@@ -15,16 +15,19 @@ export class SiteMonitorService {
   private store: AnddyStore;
   private emit: (event: ChatStreamEvent) => void;
   private notifyFn?: (title: string, body: string) => void;
+  private onDownFn?: (monitor: SiteMonitor) => void;
   private timers = new Map<string, ReturnType<typeof setInterval>>();
 
   constructor(
     store: AnddyStore,
     emit: (event: ChatStreamEvent) => void,
     notifyFn?: (title: string, body: string) => void,
+    onDownFn?: (monitor: SiteMonitor) => void,
   ) {
     this.store = store;
     this.emit = emit;
     this.notifyFn = notifyFn;
+    this.onDownFn = onDownFn;
   }
 
   async startAll(): Promise<void> {
@@ -144,6 +147,9 @@ export class SiteMonitorService {
 
     if (state === 'changed' || state === 'down') {
       this.notifyFn?.(`Andy Monitor: ${updated.name}`, `${note} (${updated.url})`);
+    }
+    if (state === 'down') {
+      this.onDownFn?.(updated);
     }
 
     return nextList;

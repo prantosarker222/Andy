@@ -7,6 +7,7 @@ import type {
   AgentMode,
   AgentStep,
   ApprovalDecision,
+  ApprovalRequest,
   ArtifactItem,
   ChatAttachment,
   ChatMessage,
@@ -35,6 +36,7 @@ import type { LlmMessage, LlmToolDefinition } from '../llm/types';
 import { McpManager } from '../mcp/mcpManager';
 import type { SiteMonitorService } from '../monitor/siteMonitor';
 import { extractDocumentText } from '../parsers/docReader';
+import { RagKnowledgeBase } from '../rag/knowledgeBase';
 import { AnddyStore } from '../storage/store';
 import { analyzeImageWithNemotronPipeline, isNativelyMultimodalProfile } from '../vision/visionAnalyzer';
 import { computeLineDiff } from './diffUtil';
@@ -610,6 +612,19 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
     },
   },
   {
+    name: 'search_knowledge_base',
+    description:
+      'Query the indexed RAG knowledge base across PDF, DOCX, Markdown, code files, and Notes using semantic + lexical retrieval.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        topK: { type: 'number', description: 'Number of chunks (default 6)' },
+      },
+      required: ['query'],
+    },
+  },
+  {
     name: 'get_current_time',
     description: 'Get the current local date, time, and timezone.',
     parameters: { type: 'object', properties: {} },
@@ -631,10 +646,12 @@ export interface AssistantEngineDeps {
   monitorService?: SiteMonitorService;
   schedulerService?: AutomationSchedulerService;
   mcpManager?: McpManager;
+  ragKb?: RagKnowledgeBase;
 }
 
 interface PendingApproval {
   chatId: string;
+  request: ApprovalRequest;
   resolve: (decision: ApprovalDecision) => void;
 }
 
@@ -998,15 +1015,25 @@ export class AssistantEngine {
   private sessionAutoApprove = new Set<string>();
   private schedulerService?: AutomationSchedulerService;
   private mcpManager: McpManager;
+  private ragKb: RagKnowledgeBase;
 
   constructor(deps: AssistantEngineDeps) {
     this.deps = deps;
     this.schedulerService = deps.schedulerService;
     this.mcpManager = deps.mcpManager ?? new McpManager();
+    this.ragKb = deps.ragKb ?? new RagKnowledgeBase();
   }
 
   getMcpManager(): McpManager {
     return this.mcpManager;
+  }
+
+  getRagKb(): RagKnowledgeBase {
+    return this.ragKb;
+  }
+
+  listPendingApprovals(): ApprovalRequest[] {
+    return Array.from(this.pendingApprovals.values()).map((p) => p.request);
   }
 
   setSchedulerService(svc: AutomationSchedulerService) {
@@ -1458,6 +1485,8 @@ ${transcript}`;
 
         let activeCallProfile = profile;
         let res;
+        const callStart = Date.now();
+        const promptChars = llmMsgs.reduce((acc, m) => acc + (m.content?.length || 0), 0);
         try {
           res = await streamFn(
             activeCallProfile,
@@ -1474,7 +1503,30 @@ ${transcript}`;
             },
             controller.signal,
           );
+          void this.deps.store
+            .recordTelemetry({
+              profileId: activeCallProfile.id,
+              profileName: activeCallProfile.name,
+              model: activeCallProfile.model,
+              promptTokens: Math.round(promptChars / 4),
+              completionTokens: Math.round(((res.text?.length || 0) + (res.thinking?.length || 0)) / 4),
+              latencyMs: Date.now() - callStart,
+              success: true,
+            })
+            .catch(() => {});
         } catch (primaryErr) {
+          void this.deps.store
+            .recordTelemetry({
+              profileId: activeCallProfile.id,
+              profileName: activeCallProfile.name,
+              model: activeCallProfile.model,
+              promptTokens: Math.round(promptChars / 4),
+              completionTokens: 0,
+              latencyMs: Date.now() - callStart,
+              success: false,
+              error: primaryErr instanceof Error ? primaryErr.message : String(primaryErr),
+            })
+            .catch(() => {});
           if (
             controller.signal.aborted ||
             (primaryErr instanceof DOMException && primaryErr.name === 'AbortError') ||
@@ -1662,21 +1714,22 @@ ${transcript}`;
     const approvalId = `appr_${crypto.randomUUID().slice(0, 8)}`;
     activity.status = 'awaiting_approval';
     activity.approvalId = approvalId;
+    const reqPayload: ApprovalRequest = {
+      approvalId,
+      chatId,
+      toolId: activity.id,
+      toolName: activity.name,
+      summary,
+      cwd,
+    };
     this.deps.emit({ type: 'tool_start', chatId, messageId, tool: activity });
     this.deps.emit({
       type: 'approval_required',
-      request: {
-        approvalId,
-        chatId,
-        toolId: activity.id,
-        toolName: activity.name,
-        summary,
-        cwd,
-      },
+      request: reqPayload,
     });
 
     const decision = await new Promise<ApprovalDecision>((resolve) => {
-      this.pendingApprovals.set(approvalId, { chatId, resolve });
+      this.pendingApprovals.set(approvalId, { chatId, request: reqPayload, resolve });
     });
 
     if (decision === 'reject') {
@@ -1898,17 +1951,35 @@ ${transcript}`;
       case 'invoke_parallel_subagents': {
         const rawTasks = Array.isArray(args.tasks) ? args.tasks.slice(0, 4) : [];
         if (rawTasks.length === 0) throw new Error('tasks array is required.');
+        const latestSettings = await this.deps.store.getSettings();
+        const pickRoleProfile = (roleName: string): ModelProfile => {
+          const lower = roleName.toLowerCase();
+          const roles = latestSettings.roleAssignments ?? {};
+          const assignedId = lower.includes('research')
+            ? roles.research
+            : lower.includes('code') || lower.includes('dev') || lower.includes('test')
+              ? roles.coder
+              : lower.includes('vision') || lower.includes('ui')
+                ? roles.vision
+                : undefined;
+          if (assignedId) {
+            const match = latestSettings.profiles.find((p) => p.id === assignedId);
+            if (match) return match;
+          }
+          return profile;
+        };
         const reports = await Promise.all(
           rawTasks.map(async (item, idx) => {
             const t = item as { role?: unknown; prompt?: unknown; allowWrites?: unknown };
             const role = String(t.role || `Worker-${idx + 1}`);
             const prompt = String(t.prompt || '');
             const allowWrites = Boolean(t.allowWrites);
+            const workerProfile = pickRoleProfile(role);
             const subId = `sub_${crypto.randomUUID().slice(0, 6)}`;
             const startedAt = Date.now();
             this.deps.emit({
               type: 'subagent_update',
-              subagent: { id: subId, role, status: 'running', startedAt },
+              subagent: { id: subId, role: `${role} (${workerProfile.name.split(' ')[0]})`, status: 'running', startedAt },
             });
             try {
               const report = await this.runSubagentLoop({
@@ -1916,19 +1987,19 @@ ${transcript}`;
                 prompt,
                 allowWrites,
                 workingDir,
-                profile,
+                profile: workerProfile,
                 signal,
               });
               this.deps.emit({
                 type: 'subagent_update',
-                subagent: { id: subId, role, status: 'completed', summary: report.slice(0, 180), startedAt },
+                subagent: { id: subId, role: `${role} (${workerProfile.name.split(' ')[0]})`, status: 'completed', summary: report.slice(0, 180), startedAt },
               });
-              return `### Subagent: ${role}\n${report}`;
+              return `### Subagent: ${role} [${workerProfile.name}]\n${report}`;
             } catch (err) {
               const msg = err instanceof Error ? err.message : String(err);
               this.deps.emit({
                 type: 'subagent_update',
-                subagent: { id: subId, role, status: 'error', summary: msg.slice(0, 180), startedAt },
+                subagent: { id: subId, role: `${role} (${workerProfile.name.split(' ')[0]})`, status: 'error', summary: msg.slice(0, 180), startedAt },
               });
               return `### Subagent: ${role} (Error)\n${msg}`;
             }
@@ -2333,6 +2404,17 @@ ${transcript}`;
         const chg = recordFileChange(filePath, original, next, false);
         activity.status = 'completed';
         activity.result = `Edited ${filePath} (+${chg.additions} -${chg.deletions})`;
+        return;
+      }
+
+      case 'search_knowledge_base': {
+        const query = String(args.query ?? '').trim();
+        if (!query) throw new Error('query is required.');
+        const topK = typeof args.topK === 'number' ? Math.min(12, Math.max(1, args.topK)) : 6;
+        const hits = await this.ragKb.query(this.deps.store, query, topK);
+        activity.status = 'completed';
+        activity.result =
+          hits.length === 0 ? 'No matching knowledge base entries found.' : JSON.stringify(hits, null, 2);
         return;
       }
 

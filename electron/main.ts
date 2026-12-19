@@ -16,10 +16,12 @@ import {
   Tray,
 } from 'electron';
 import QRCode from 'qrcode';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import type {
   AgentMode,
@@ -27,6 +29,7 @@ import type {
   ApprovalDecision,
   ChatAttachment,
   ChatSession,
+  EventTriggerKind,
   McpServerConfig,
   MemoryCategory,
   ModelProfile,
@@ -34,6 +37,7 @@ import type {
 } from '../shared/types';
 import { AssistantEngine, runPowerShellCommand } from './assistant/assistantEngine';
 import { AutomationSchedulerService } from './automation/schedulerService';
+import { EventWatcherService } from './automation/watcherService';
 import { recordInteractiveBrowserSession } from './browser/recorder';
 import { WebBrowserController } from './browser/webAgent';
 import { CompanionBridgeServer } from './companion/companionServer';
@@ -47,7 +51,10 @@ import { SiteMonitorService } from './monitor/siteMonitor';
 import { extractDocumentText } from './parsers/docReader';
 import { migrateLegacyLocalStateSync } from './storage/legacyMigration';
 import { AnddyStore } from './storage/store';
+import { InteractiveShellManager } from './terminal/interactiveShell';
 import { searchProjectText } from './workspace/projectSearch';
+
+const execFileAsync = promisify(execFile);
 
 // Migrate legacy `%APPDATA%/anddy/Local State` BEFORE `app.whenReady()` so Chromium
 // OSCrypt initializes with the key that encrypted pre-rename API keys.
@@ -64,7 +71,67 @@ let engine: AssistantEngine;
 let browserController: WebBrowserController;
 let monitorService: SiteMonitorService;
 let schedulerService: AutomationSchedulerService;
+let watcherService: EventWatcherService;
+let interactiveShell: InteractiveShellManager;
 let companionServer: CompanionBridgeServer;
+let pendingContextArg: { path: string; kind: 'file' | 'directory' } | null = null;
+
+async function extractContextArgFromArgv(argv: string[]): Promise<{ path: string; kind: 'file' | 'directory' } | null> {
+  const idx = argv.findIndex((a) => a === '--context-path');
+  const candidate = idx !== -1 ? argv[idx + 1] : undefined;
+  if (!candidate || candidate.startsWith('--')) return null;
+  try {
+    const st = await fs.stat(candidate);
+    return { path: path.resolve(candidate), kind: st.isDirectory() ? 'directory' : 'file' };
+  } catch {
+    return null;
+  }
+}
+
+async function getWindowsContextMenuStatus(): Promise<boolean> {
+  if (process.platform !== 'win32') return false;
+  try {
+    await execFileAsync('reg.exe', ['query', 'HKCU\\Software\\Classes\\*\\shell\\AskAndy'], { timeout: 3000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function setWindowsContextMenuEnabled(
+  enabled: boolean,
+): Promise<{ ok: boolean; enabled: boolean; error?: string }> {
+  if (process.platform !== 'win32') {
+    return { ok: false, enabled: false, error: 'Windows only.' };
+  }
+  const keys = [
+    'HKCU\\Software\\Classes\\*\\shell\\AskAndy',
+    'HKCU\\Software\\Classes\\Directory\\shell\\AskAndy',
+    'HKCU\\Software\\Classes\\Directory\\Background\\shell\\AskAndy',
+  ];
+  try {
+    if (!enabled) {
+      for (const k of keys) {
+        await execFileAsync('reg.exe', ['delete', k, '/f'], { timeout: 3000 }).catch(() => {});
+      }
+      return { ok: true, enabled: false };
+    }
+    const exePath = process.execPath;
+    for (const k of keys) {
+      const argVar = k.includes('Background') ? '%V' : '%1';
+      await execFileAsync('reg.exe', ['add', k, '/ve', '/d', 'Ask Andy', '/f'], { timeout: 3000 });
+      await execFileAsync('reg.exe', ['add', k, '/v', 'Icon', '/d', `${exePath},0`, '/f'], { timeout: 3000 });
+      await execFileAsync(
+        'reg.exe',
+        ['add', `${k}\\command`, '/ve', '/d', `"${exePath}" --context-path "${argVar}"`, '/f'],
+        { timeout: 3000 },
+      );
+    }
+    return { ok: true, enabled: true };
+  } catch (err) {
+    return { ok: false, enabled: await getWindowsContextMenuStatus(), error: err instanceof Error ? err.message : String(err) };
+  }
+}
 
 function escapeHtml(text: string): string {
   return text
@@ -426,6 +493,19 @@ async function createWindow() {
           // Ignore capture failure
         }
       });
+      globalShortcut.register('CommandOrControl+Shift+A', async () => {
+        try {
+          const att = await capturePrimaryScreen();
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.show();
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.focus();
+            if (att) sendToRenderer('screen:snipCaptured', att);
+          }
+        } catch {
+          // Ignore capture failure
+        }
+      });
     } catch {
       // Ignore if shortcut already claimed by another app
     }
@@ -568,6 +648,7 @@ function registerIpc() {
   });
 
   ipcMain.handle('screen:capture', async () => capturePrimaryScreen());
+  ipcMain.handle('screen:captureForSnip', async () => capturePrimaryScreen());
 
   ipcMain.handle('voice:getOfflineStatus', () => getOfflineWhisperStatus(app.getPath('userData')));
   ipcMain.handle('voice:installOffline', () =>
@@ -863,9 +944,47 @@ function registerIpc() {
     }
   });
 
+  ipcMain.handle('workspace:startShell', async () => {
+    const s = await store.getSettings();
+    return interactiveShell.start(terminalCwd || s.workingDirectory);
+  });
+  ipcMain.handle('workspace:writeShellInput', (_e, data: string) => interactiveShell.write(data));
+  ipcMain.handle('workspace:interruptShell', () => interactiveShell.interrupt());
+
+  ipcMain.handle('rag:getStats', () => engine.getRagKb().getStats(store));
+  ipcMain.handle('rag:rebuild', () => engine.getRagKb().rebuild(store));
+  ipcMain.handle('rag:query', (_e, q: string) => engine.getRagKb().query(store, q));
+
+  ipcMain.handle('triggers:list', () => store.listTriggers());
+  ipcMain.handle(
+    'triggers:add',
+    async (_e, input: { name: string; kind: EventTriggerKind; pattern?: string; prompt: string }) => {
+      const list = await store.addTrigger(input);
+      void watcherService.refreshWatchers();
+      return list;
+    },
+  );
+  ipcMain.handle('triggers:toggle', async (_e, id: string) => {
+    const list = await store.toggleTrigger(id);
+    void watcherService.refreshWatchers();
+    return list;
+  });
+  ipcMain.handle('triggers:delete', (_e, id: string) => store.deleteTrigger(id));
+
+  ipcMain.handle('telemetry:getSummary', () => store.getTelemetrySummary());
+  ipcMain.handle('telemetry:clear', () => store.clearTelemetry());
+
+  ipcMain.handle('app:getContextMenuEnabled', () => getWindowsContextMenuStatus());
+  ipcMain.handle('app:setContextMenuEnabled', async (_e, enabled: boolean) => {
+    const res = await setWindowsContextMenuEnabled(enabled);
+    const s = await store.getSettings();
+    await store.saveSettings({ ...s, contextMenuRegistered: res.enabled });
+    return res;
+  });
+
   ipcMain.handle('app:getVersion', () => app.getVersion());
   ipcMain.handle('app:openExternal', (_e, url: string) => shell.openExternal(url));
-  ipcMain.handle('app:downloadAndInstallUpdate', async (_e, downloadUrl: string) => {
+  ipcMain.handle('app:downloadAndInstallUpdate', async (_e, downloadUrl: string, expectedSha256?: string) => {
     try {
       if (!/^https:\/\/github\.com\//i.test(downloadUrl)) {
         return { ok: false, error: 'Invalid update URL.' };
@@ -885,7 +1004,7 @@ function registerIpc() {
         if (value) {
           chunks.push(value);
           received += value.byteLength;
-          const pct = total > 0 ? Math.min(95, Math.round((received / total) * 95)) : 50;
+          const pct = total > 0 ? Math.min(92, Math.round((received / total) * 92)) : 50;
           sendToRenderer('app:updateProgress', { percent: pct, status: `Downloading (${Math.round(received / (1024 * 1024))} MB)...` });
         }
       }
@@ -893,9 +1012,17 @@ function registerIpc() {
       if (buf.byteLength < 5 * 1024 * 1024) {
         return { ok: false, error: 'Downloaded installer looks incomplete.' };
       }
+      if (expectedSha256?.trim()) {
+        sendToRenderer('app:updateProgress', { percent: 95, status: 'Verifying SHA-256 checksum...' });
+        const actualSha = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
+        const wantSha = expectedSha256.replace(/^sha256:/i, '').trim().toLowerCase();
+        if (actualSha !== wantSha) {
+          return { ok: false, error: `SHA-256 verification failed! Expected ${wantSha.slice(0, 12)}..., got ${actualSha.slice(0, 12)}...` };
+        }
+      }
       const destPath = path.join(os.tmpdir(), `Andy-Setup-Update-${Date.now()}.exe`);
       await fs.writeFile(destPath, buf);
-      sendToRenderer('app:updateProgress', { percent: 100, status: 'Installing & restarting...' });
+      sendToRenderer('app:updateProgress', { percent: 100, status: 'SHA-256 verified. Installing & restarting...' });
       spawn(destPath, ['/S'], { detached: true, stdio: 'ignore' }).unref();
       setTimeout(() => {
         isQuitting = true;
@@ -925,7 +1052,7 @@ function registerIpc() {
       const json = (await res.json()) as {
         tag_name?: string;
         html_url?: string;
-        assets?: Array<{ name?: string; browser_download_url?: string }>;
+        assets?: Array<{ name?: string; browser_download_url?: string; digest?: string }>;
       };
       const latestVersion = (json.tag_name || currentVersion).replace(/^v/i, '');
       const toNums = (v: string) => v.split('.').map((n) => parseInt(n, 10) || 0);
@@ -943,6 +1070,7 @@ function registerIpc() {
         latestVersion,
         releaseUrl: json.html_url || 'https://github.com/prantosarker222/Andy/releases',
         downloadUrl: setupAsset?.browser_download_url,
+        expectedSha256: setupAsset?.digest,
       };
     } catch (err) {
       return {
@@ -996,11 +1124,14 @@ const isSmokeEnv = process.env.ANDY_SMOKE_TEST === '1' || process.env.ANDDY_SMOK
 if (!isSmokeEnv && !app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, argv) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (!mainWindow.isVisible()) mainWindow.show();
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
+    void extractContextArgFromArgv(argv).then((ctx) => {
+      if (ctx) sendToRenderer('app:contextOpen', ctx);
+    });
   });
 }
 
@@ -1044,6 +1175,9 @@ void app.whenReady().then(async () => {
         // Ignore if OS blocks toast notification
       }
     },
+    (mon) => {
+      void watcherService?.onMonitorDown(mon);
+    },
   );
   engine = new AssistantEngine({
     store,
@@ -1072,6 +1206,16 @@ void app.whenReady().then(async () => {
     },
   );
   engine.setSchedulerService(schedulerService);
+  interactiveShell = new InteractiveShellManager((chunk) => sendToRenderer('terminal:shellData', chunk));
+  watcherService = new EventWatcherService({
+    store,
+    emit: (event) => sendToRenderer('assistant:event', event),
+    runPrompt: (rule, context) =>
+      engine.runAutomatedPrompt(
+        `[Trigger: ${rule.name} (${rule.kind})]\nContext:\n${context}\n\nInstruction:\n${rule.prompt}`,
+      ),
+    readClipboard: () => clipboard.readText(),
+  });
   companionServer = new CompanionBridgeServer({
     store,
     engine,
@@ -1090,11 +1234,17 @@ void app.whenReady().then(async () => {
       return { ...res, cwd: terminalCwd };
     },
   });
+  pendingContextArg = await extractContextArgFromArgv(process.argv);
   registerIpc();
   await createWindow();
+  if (pendingContextArg && mainWindow && !mainWindow.isDestroyed()) {
+    const payload = pendingContextArg;
+    mainWindow.webContents.once('did-finish-load', () => sendToRenderer('app:contextOpen', payload));
+  }
   if (process.env.ANDY_SMOKE_TEST !== '1' && process.env.ANDDY_SMOKE_TEST !== '1') {
     void monitorService.startAll();
     void schedulerService.startAll();
+    void watcherService.refreshWatchers();
     void store.getSettings().then((s) => {
       if (s.companionEnabled) void companionServer.start(47910).catch(() => {});
     });
@@ -1112,6 +1262,8 @@ app.on('will-quit', () => {
   engine?.stopAll();
   monitorService?.stopAll();
   schedulerService?.stopAll();
+  watcherService?.stopAll();
+  interactiveShell?.dispose();
   companionServer?.stop();
   browserController?.dispose();
   if (hudWindow && !hudWindow.isDestroyed()) hudWindow.destroy();

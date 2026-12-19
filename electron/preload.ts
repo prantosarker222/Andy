@@ -7,6 +7,7 @@ import type {
   ChatAttachment,
   ChatSession,
   ChatStreamEvent,
+  EventTriggerKind,
   McpServerConfig,
   MemoryCategory,
   ModelProfile,
@@ -35,7 +36,9 @@ const api: AnddyApi = {
   },
   screen: {
     capture: () => ipcRenderer.invoke('screen:capture'),
+    captureForSnip: () => ipcRenderer.invoke('screen:captureForSnip'),
     onCaptured: (cb) => subscribe<ChatAttachment>('screen:captured', cb),
+    onSnipCaptured: (cb) => subscribe<ChatAttachment>('screen:snipCaptured', cb),
   },
   voice: {
     getOfflineStatus: () => ipcRenderer.invoke('voice:getOfflineStatus'),
@@ -123,6 +126,26 @@ const api: AnddyApi = {
     killTerminal: () => ipcRenderer.invoke('workspace:killTerminal'),
     getTerminalCwd: () => ipcRenderer.invoke('workspace:getTerminalCwd'),
     onTerminalOutput: (cb) => subscribe<string>('terminal:output', cb),
+    startShell: () => ipcRenderer.invoke('workspace:startShell'),
+    writeShellInput: (data: string) => ipcRenderer.invoke('workspace:writeShellInput', data),
+    interruptShell: () => ipcRenderer.invoke('workspace:interruptShell'),
+    onShellData: (cb) => subscribe<string>('terminal:shellData', cb),
+  },
+  rag: {
+    getStats: () => ipcRenderer.invoke('rag:getStats'),
+    rebuild: () => ipcRenderer.invoke('rag:rebuild'),
+    query: (q: string) => ipcRenderer.invoke('rag:query', q),
+  },
+  triggers: {
+    list: () => ipcRenderer.invoke('triggers:list'),
+    add: (input: { name: string; kind: EventTriggerKind; pattern?: string; prompt: string }) =>
+      ipcRenderer.invoke('triggers:add', input),
+    toggle: (id: string) => ipcRenderer.invoke('triggers:toggle', id),
+    delete: (id: string) => ipcRenderer.invoke('triggers:delete', id),
+  },
+  telemetry: {
+    getSummary: () => ipcRenderer.invoke('telemetry:getSummary'),
+    clear: () => ipcRenderer.invoke('telemetry:clear'),
   },
   checkpoints: {
     list: () => ipcRenderer.invoke('checkpoints:list'),
@@ -146,9 +169,13 @@ const api: AnddyApi = {
   app: {
     getVersion: () => ipcRenderer.invoke('app:getVersion'),
     checkForUpdate: () => ipcRenderer.invoke('app:checkForUpdate'),
-    downloadAndInstallUpdate: (downloadUrl: string) => ipcRenderer.invoke('app:downloadAndInstallUpdate', downloadUrl),
+    downloadAndInstallUpdate: (downloadUrl: string, expectedSha256?: string) =>
+      ipcRenderer.invoke('app:downloadAndInstallUpdate', downloadUrl, expectedSha256),
     onUpdateProgress: (cb) => subscribe<{ percent: number; status: string }>('app:updateProgress', cb),
     onVoiceToggle: (cb) => subscribe<void>('voice:toggle', cb),
+    onContextOpen: (cb) => subscribe<{ path: string; kind: 'file' | 'directory' }>('app:contextOpen', cb),
+    setContextMenuEnabled: (enabled: boolean) => ipcRenderer.invoke('app:setContextMenuEnabled', enabled),
+    getContextMenuEnabled: () => ipcRenderer.invoke('app:getContextMenuEnabled'),
     openExternal: (url: string) => ipcRenderer.invoke('app:openExternal', url),
   },
   assistant: {

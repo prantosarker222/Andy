@@ -19,7 +19,12 @@ export const TitleBar: React.FC = () => {
   } = useAnddyStore();
 
   const [isMaximized, setIsMaximized] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<{ latestVersion: string; url: string; isExe: boolean } | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<{
+    latestVersion: string;
+    url: string;
+    expectedSha256?: string;
+    isExe: boolean;
+  } | null>(null);
   const [updateProgress, setUpdateProgress] = useState<{ percent: number; status: string } | null>(null);
 
   useEffect(() => {
@@ -34,7 +39,12 @@ export const TitleBar: React.FC = () => {
       .then((res) => {
         if (res.hasUpdate) {
           const url = res.downloadUrl || res.releaseUrl;
-          setUpdateInfo({ latestVersion: res.latestVersion, url, isExe: Boolean(res.downloadUrl?.endsWith('.exe')) });
+          setUpdateInfo({
+            latestVersion: res.latestVersion,
+            url,
+            expectedSha256: res.expectedSha256,
+            isExe: Boolean(res.downloadUrl?.endsWith('.exe')),
+          });
         }
       })
       .catch(() => {});
@@ -131,7 +141,10 @@ export const TitleBar: React.FC = () => {
             disabled={Boolean(updateProgress)}
             onClick={async () => {
               if (updateInfo.isExe) {
-                const res = await window.anddy.app.downloadAndInstallUpdate(updateInfo.url);
+                const res = await window.anddy.app.downloadAndInstallUpdate(
+                  updateInfo.url,
+                  updateInfo.expectedSha256,
+                );
                 if (!res.ok) {
                   setUpdateProgress(null);
                   void window.anddy.app.openExternal(updateInfo.url);

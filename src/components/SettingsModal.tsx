@@ -12,6 +12,7 @@ import {
   ModelProfile,
   OfflineVoiceStatus,
   Persona,
+  TelemetrySummaryItem,
 } from '../../shared/types';
 import { useAnddyStore } from '../state/useAnddyStore';
 
@@ -54,11 +55,15 @@ export const SettingsModal: React.FC = () => {
   const [remotePrompt, setRemotePrompt] = useState('');
   const [remoteResult, setRemoteResult] = useState('');
   const [remoteBusy, setRemoteBusy] = useState(false);
+  const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
+  const [telemetry, setTelemetry] = useState<TelemetrySummaryItem[]>([]);
 
   useEffect(() => {
     void window.anddy.app.getVersion().then(setAppVersion).catch(() => {});
     void window.anddy.voice.getOfflineStatus().then(setOfflineVoice).catch(() => {});
     void window.anddy.companion.getStatus().then(setCompanionStatus).catch(() => {});
+    void window.anddy.app.getContextMenuEnabled().then(setContextMenuEnabled).catch(() => {});
+    void window.anddy.telemetry.getSummary().then(setTelemetry).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -310,7 +315,7 @@ export const SettingsModal: React.FC = () => {
             <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Updates</div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.0.0'}</strong>
+                Installed Version: <strong>v{appVersion || '1.1.0'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -621,6 +626,72 @@ export const SettingsModal: React.FC = () => {
                 </label>
               ))}
             </div>
+
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Windows Explorer Right-Click Integration</div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={contextMenuEnabled}
+                onChange={async (e) => {
+                  const res = await window.anddy.app.setContextMenuEnabled(e.target.checked);
+                  setContextMenuEnabled(res.enabled);
+                  setDraft({ ...draft, contextMenuRegistered: res.enabled });
+                }}
+              />
+              Register "Ask Andy" in Windows Explorer right-click menu (files & folders)
+            </label>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 8 }}>
+              <span style={{ fontWeight: 600, fontSize: 14 }}>Model Usage, Latency & Telemetry</span>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  className="btn btn-sm"
+                  onClick={async () => setTelemetry(await window.anddy.telemetry.getSummary())}
+                >
+                  Refresh
+                </button>
+                <button
+                  className="btn btn-sm"
+                  onClick={async () => {
+                    await window.anddy.telemetry.clear();
+                    setTelemetry([]);
+                  }}
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+            {telemetry.length === 0 ? (
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                No model telemetry recorded yet. Stats appear automatically after chatting.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {telemetry.map((t) => (
+                  <div
+                    key={t.profileId}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '2fr 1fr 1fr 1fr 1fr',
+                      gap: 8,
+                      padding: '6px 10px',
+                      borderRadius: 8,
+                      background: 'var(--bg-elevated)',
+                      border: '1px solid var(--border-subtle)',
+                      fontSize: 11.5,
+                    }}
+                  >
+                    <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {t.profileName}
+                    </span>
+                    <span>{t.calls} calls</span>
+                    <span style={{ color: t.errors > 0 ? '#fca5a5' : 'var(--teal)' }}>{t.errors} err</span>
+                    <span>{Math.round((t.totalPromptTokens + t.totalCompletionTokens) / 1000)}k tok</span>
+                    <span>{t.avgLatencyMs} ms</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         ) : tab === 'mcp' ? (
           <div style={{ flex: 1, padding: 20, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>

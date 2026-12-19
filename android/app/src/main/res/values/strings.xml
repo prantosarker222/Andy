@@ -4,4 +4,6 @@
     <string name="title_activity_main">Andy</string>
     <string name="package_name">com.andy.assistant</string>
     <string name="custom_url_scheme">com.andy.assistant</string>
+    <string name="voice_shortcut_short">Voice Ask</string>
+    <string name="voice_shortcut_long">Voice Ask Andy (Bangla / English)</string>
 </resources>

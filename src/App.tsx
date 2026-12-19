@@ -3,6 +3,7 @@ import { AssistantDrawer } from './components/AssistantDrawer';
 import { ChatSidebar } from './components/ChatSidebar';
 import { ChatView } from './components/ChatView';
 import { CommandPalette } from './components/CommandPalette';
+import { ImageAnnotatorModal } from './components/ImageAnnotatorModal';
 import { PreviewModals } from './components/PreviewModals';
 import { SettingsModal } from './components/SettingsModal';
 import { SpotlightHud } from './components/SpotlightHud';
@@ -71,6 +72,7 @@ const AppShell: React.FC = () => {
       <SettingsModal />
       <CommandPalette />
       <PreviewModals />
+      <ImageAnnotatorModal />
     </div>
   );
 };

@@ -93,7 +93,7 @@ class StdioMcpSession {
       await this.request('initialize', {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'Andy', version: '1.0.0' },
+        clientInfo: { name: 'Andy', version: '1.1.0' },
       });
       proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
     }

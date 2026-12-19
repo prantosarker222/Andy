@@ -24,6 +24,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Scissors,
   Send,
   ShieldCheck,
   Sparkles,
@@ -416,6 +417,7 @@ export const ChatView: React.FC = () => {
     addAttachment,
     pickAttachment,
     captureScreen,
+    captureSnipScreen,
     removeAttachment,
     toggleAssistantTools,
     toggleAutoApprove,
@@ -512,9 +514,15 @@ export const ChatView: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    return window.anddy.app.onVoiceToggle(() => {
+    const unsub = window.anddy.app.onVoiceToggle(() => {
       void toggleVoiceRef.current();
     });
+    const onOpenVoice = () => void toggleVoiceRef.current();
+    window.addEventListener('andy-open-voice', onOpenVoice);
+    return () => {
+      unsub();
+      window.removeEventListener('andy-open-voice', onOpenVoice);
+    };
   }, []);
 
   const insertTextAtCursor = (text: string) => {
@@ -1126,6 +1134,13 @@ export const ChatView: React.FC = () => {
                 title="Capture primary screen screenshot (Ctrl+Shift+S)"
               >
                 <Camera size={12} /> Capture
+              </button>
+              <button
+                className="pill-btn"
+                onClick={() => void captureSnipScreen()}
+                title="Snip screen region & draw annotations (Ctrl+Shift+A)"
+              >
+                <Scissors size={12} /> Snip
               </button>
               <button
                 type="button"

@@ -23,9 +23,24 @@ public class MainActivity extends BridgeActivity {
         handleShareIntent(intent);
     }
 
+    @SuppressWarnings("deprecation")
     private void handleShareIntent(Intent intent) {
         if (intent == null) return;
         String action = intent.getAction();
+        Uri dataUri = intent.getData();
+
+        if (Intent.ACTION_VIEW.equals(action) && dataUri != null && "andy".equals(dataUri.getScheme())) {
+            if ("voice".equals(dataUri.getHost()) && getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().postDelayed(() -> {
+                    if (getBridge() != null && getBridge().getWebView() != null) {
+                        getBridge().getWebView().evaluateJavascript(
+                                "window.dispatchEvent(new CustomEvent('andy-open-voice'));", null);
+                    }
+                }, 900);
+            }
+            return;
+        }
+
         String type = intent.getType();
         if (!Intent.ACTION_SEND.equals(action) || type == null) return;
 

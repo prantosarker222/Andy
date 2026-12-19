@@ -6,6 +6,8 @@ import type {
   AnddySettings,
   ChatSession,
   ChatSessionSummary,
+  EventTriggerKind,
+  EventTriggerRule,
   MemoryCategory,
   MemoryFact,
   ModelProfile,
@@ -15,6 +17,8 @@ import type {
   SiteMonitor,
   SkillItem,
   TaskItem,
+  TelemetryEntry,
+  TelemetrySummaryItem,
   WorkspaceCheckpointSummary,
 } from '../../shared/types';
 
@@ -197,6 +201,7 @@ const DEFAULT_SETTINGS: AnddySettings = {
   companionEnabled: false,
   companionUrl: '',
   companionToken: '',
+  contextMenuRegistered: false,
 };
 
 export class AnddyStore {
@@ -214,6 +219,8 @@ export class AnddyStore {
   private monitorsPath: string;
   private automationsPath: string;
   private checkpointsDir: string;
+  private triggersPath: string;
+  private telemetryPath: string;
   private safeStorage?: SafeStorageLike;
   private migrated = false;
   private activeWorkingDir = os.homedir();
@@ -233,6 +240,8 @@ export class AnddyStore {
     this.monitorsPath = path.join(this.baseDir, 'monitors.json');
     this.automationsPath = path.join(this.baseDir, 'automations.json');
     this.checkpointsDir = path.join(this.baseDir, 'checkpoints');
+    this.triggersPath = path.join(this.baseDir, 'triggers.json');
+    this.telemetryPath = path.join(this.globalBaseDir, 'telemetry.json');
     this.safeStorage = safeStorage;
   }
 
@@ -251,6 +260,7 @@ export class AnddyStore {
     this.monitorsPath = path.join(this.baseDir, 'monitors.json');
     this.automationsPath = path.join(this.baseDir, 'automations.json');
     this.checkpointsDir = path.join(this.baseDir, 'checkpoints');
+    this.triggersPath = path.join(this.baseDir, 'triggers.json');
   }
 
   getActiveDataDir(): string {
@@ -407,6 +417,7 @@ export class AnddyStore {
         companionEnabled: Boolean(parsed.companionEnabled),
         companionUrl: typeof parsed.companionUrl === 'string' ? parsed.companionUrl : '',
         companionToken: parsed.companionToken ? this.decryptSecret(parsed.companionToken) : '',
+        contextMenuRegistered: Boolean(parsed.contextMenuRegistered),
       };
     } catch {
       const initial = structuredClone(DEFAULT_SETTINGS);
@@ -995,5 +1006,106 @@ export class AnddyStore {
     const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '');
     await fs.unlink(path.join(this.checkpointsDir, `${safeId}.json`)).catch(() => {});
     return this.listCheckpoints();
+  }
+
+  // --- Event-Driven Triggers ---
+  async listTriggers(): Promise<EventTriggerRule[]> {
+    await this.ensureDirs();
+    try {
+      const raw = await fs.readFile(this.triggersPath, 'utf8');
+      return JSON.parse(raw) as EventTriggerRule[];
+    } catch {
+      return [];
+    }
+  }
+
+  async saveTriggers(triggers: EventTriggerRule[]): Promise<EventTriggerRule[]> {
+    await this.ensureDirs();
+    await fs.writeFile(this.triggersPath, JSON.stringify(triggers, null, 2), 'utf8');
+    return triggers;
+  }
+
+  async addTrigger(input: {
+    name: string;
+    kind: EventTriggerKind;
+    pattern?: string;
+    prompt: string;
+  }): Promise<EventTriggerRule[]> {
+    const list = await this.listTriggers();
+    const rule: EventTriggerRule = {
+      id: `trg_${crypto.randomUUID().slice(0, 8)}`,
+      name: input.name.trim() || 'Event Trigger',
+      kind: input.kind,
+      pattern: input.pattern?.trim() || undefined,
+      prompt: input.prompt.trim(),
+      enabled: true,
+      createdAt: Date.now(),
+    };
+    return this.saveTriggers([rule, ...list]);
+  }
+
+  async toggleTrigger(id: string): Promise<EventTriggerRule[]> {
+    const list = await this.listTriggers();
+    return this.saveTriggers(list.map((t) => (t.id === id ? { ...t, enabled: !t.enabled } : t)));
+  }
+
+  async deleteTrigger(id: string): Promise<EventTriggerRule[]> {
+    const list = await this.listTriggers();
+    return this.saveTriggers(list.filter((t) => t.id !== id));
+  }
+
+  // --- Telemetry ---
+  async recordTelemetry(entry: Omit<TelemetryEntry, 'id' | 'timestamp'>): Promise<void> {
+    await fs.mkdir(this.globalBaseDir, { recursive: true });
+    let items: TelemetryEntry[] = [];
+    try {
+      const raw = await fs.readFile(this.telemetryPath, 'utf8');
+      items = JSON.parse(raw) as TelemetryEntry[];
+    } catch {
+      items = [];
+    }
+    items.unshift({
+      ...entry,
+      id: `tel_${crypto.randomUUID().slice(0, 8)}`,
+      timestamp: Date.now(),
+    });
+    await fs.writeFile(this.telemetryPath, JSON.stringify(items.slice(0, 500), null, 2), 'utf8');
+  }
+
+  async getTelemetrySummary(): Promise<TelemetrySummaryItem[]> {
+    let items: TelemetryEntry[] = [];
+    try {
+      const raw = await fs.readFile(this.telemetryPath, 'utf8');
+      items = JSON.parse(raw) as TelemetryEntry[];
+    } catch {
+      return [];
+    }
+    const grouped = new Map<string, TelemetrySummaryItem>();
+    for (const item of items) {
+      const cur = grouped.get(item.profileId) ?? {
+        profileId: item.profileId,
+        profileName: item.profileName,
+        model: item.model,
+        calls: 0,
+        errors: 0,
+        totalPromptTokens: 0,
+        totalCompletionTokens: 0,
+        avgLatencyMs: 0,
+        lastUsedAt: item.timestamp,
+      };
+      const prevTotalLatency = cur.avgLatencyMs * cur.calls;
+      cur.calls += 1;
+      if (!item.success) cur.errors += 1;
+      cur.totalPromptTokens += item.promptTokens;
+      cur.totalCompletionTokens += item.completionTokens;
+      cur.avgLatencyMs = Math.round((prevTotalLatency + item.latencyMs) / cur.calls);
+      cur.lastUsedAt = Math.max(cur.lastUsedAt, item.timestamp);
+      grouped.set(item.profileId, cur);
+    }
+    return Array.from(grouped.values()).sort((a, b) => b.lastUsedAt - a.lastUsedAt);
+  }
+
+  async clearTelemetry(): Promise<void> {
+    await fs.unlink(this.telemetryPath).catch(() => {});
   }
 }
