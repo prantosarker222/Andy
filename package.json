@@ -1,6 +1,6 @@
 {
   "name": "andy",
-  "version": "0.6.4",
+  "version": "0.6.5",
   "description": "Andy — Windows Autonomous AI Agent & Assistant",
   "main": "dist-electron/main.cjs",
   "scripts": {
@@ -11,7 +11,7 @@
     "start": "npm run build && electron .",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "vitest run",
-    "dist:win": "npm run build && electron-builder --win portable"
+    "dist:win": "npm run build && electron-builder --win nsis"
   },
   "dependencies": {
     "@capacitor/core": "^6.2.0",
@@ -50,11 +50,18 @@
     "win": {
       "signAndEditExecutable": false,
       "target": [
-        "portable"
+        "nsis"
       ]
     },
-    "portable": {
-      "artifactName": "Andy.exe"
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Andy",
+      "uninstallDisplayName": "Andy",
+      "artifactName": "Andy-Setup.exe"
     }
   }
 }

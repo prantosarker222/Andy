@@ -15,6 +15,7 @@ import {
 } from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import type {
   AgentMode,
   AnddySettings,
@@ -41,6 +42,7 @@ migrateLegacyLocalStateSync(app.getPath('userData'));
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
+let isQuitting = false;
 let store: AnddyStore;
 let engine: AssistantEngine;
 let browserController: WebBrowserController;
@@ -53,15 +55,70 @@ function sendToRenderer(channel: string, payload: unknown) {
   }
 }
 
+function crc32(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc ^= buf[i];
+    for (let j = 0; j < 8; j++) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const typeBuf = Buffer.from(type, 'ascii');
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([len, typeBuf, data, crcBuf]);
+}
+
 function createTrayIcon() {
-  // Minimal 16x16 PNG data URL for a crisp teal/violet orb tray icon without external asset files
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-    <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#14b8a6"/><stop offset="100%" stop-color="#8b5cf6"/></linearGradient></defs>
-    <rect x="2" y="2" width="28" height="28" rx="9" fill="url(#g)"/>
-    <circle cx="16" cy="16" r="5" fill="#ffffff"/>
-  </svg>`;
-  const dataUrl = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
-  return nativeImage.createFromDataURL(dataUrl);
+  // Generate a crisp 16x16 RGBA PNG directly (Windows Tray requires PNG/ICO, not SVG)
+  const size = 16;
+  const raw = Buffer.alloc((1 + size * 4) * size);
+  for (let y = 0; y < size; y++) {
+    const rowStart = y * (1 + size * 4);
+    raw[rowStart] = 0; // filter type 0
+    for (let x = 0; x < size; x++) {
+      const idx = rowStart + 1 + x * 4;
+      const dx = x - 7.5;
+      const dy = y - 7.5;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist <= 7.2) {
+        // Teal-to-violet gradient orb with white center dot
+        if (dist <= 2.4) {
+          raw[idx] = 255;
+          raw[idx + 1] = 255;
+          raw[idx + 2] = 255;
+          raw[idx + 3] = 255;
+        } else {
+          const t = (x + y) / (size * 2);
+          raw[idx] = Math.round(20 + (139 - 20) * t);
+          raw[idx + 1] = Math.round(184 + (92 - 184) * t);
+          raw[idx + 2] = Math.round(166 + (246 - 166) * t);
+          raw[idx + 3] = 255;
+        }
+      } else {
+        raw[idx + 3] = 0;
+      }
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  const idat = zlib.deflateSync(raw);
+  const png = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    makePngChunk('IHDR', ihdr),
+    makePngChunk('IDAT', idat),
+    makePngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  return nativeImage.createFromBuffer(png);
 }
 
 function toggleWindowVisibility() {
@@ -99,6 +156,12 @@ async function createWindow() {
 
   mainWindow.on('maximize', () => sendToRenderer('window:maximized', true));
   mainWindow.on('unmaximize', () => sendToRenderer('window:maximized', false));
+  mainWindow.on('close', (event) => {
+    if (!isSmokeTest && !isQuitting) {
+      event.preventDefault();
+      mainWindow?.hide();
+    }
+  });
 
   mainWindow.webContents.on('context-menu', (_event, params) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -132,15 +195,36 @@ async function createWindow() {
   } else {
     try {
       tray = new Tray(createTrayIcon());
-      tray.setToolTip('Andy AI Assistant (Ctrl+Shift+Space)');
+      tray.setToolTip('Andy AI Assistant (Running in Background)');
       tray.setContextMenu(
         Menu.buildFromTemplate([
-          { label: 'Show / Hide Andy', click: () => toggleWindowVisibility() },
+          {
+            label: 'Show Andy',
+            click: () => {
+              if (!mainWindow || mainWindow.isDestroyed()) return;
+              mainWindow.show();
+              if (mainWindow.isMinimized()) mainWindow.restore();
+              mainWindow.focus();
+            },
+          },
+          { label: 'Hide to Tray', click: () => mainWindow?.hide() },
           { type: 'separator' },
-          { label: 'Quit Andy', click: () => app.quit() },
+          {
+            label: 'Exit Andy',
+            click: () => {
+              isQuitting = true;
+              app.quit();
+            },
+          },
         ]),
       );
       tray.on('click', () => toggleWindowVisibility());
+      tray.on('double-click', () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        mainWindow.show();
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+      });
     } catch {
       // Tray optional if desktop environment denies tray creation
     }
@@ -410,6 +494,22 @@ function registerIpc() {
   ipcMain.handle('assistant:compactChat', (_e, chatId: string) => engine.compactChat(chatId));
 }
 
+const isSmokeEnv = process.env.ANDY_SMOKE_TEST === '1' || process.env.ANDDY_SMOKE_TEST === '1';
+if (!isSmokeEnv && !app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (!mainWindow.isVisible()) mainWindow.show();
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
+}
+
+app.on('before-quit', () => {
+  isQuitting = true;
+});
+
 void app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
     callback(permission === 'media' || permission === 'clipboard-read');
@@ -498,7 +598,7 @@ app.on('will-quit', () => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  if (isQuitting || process.env.ANDY_SMOKE_TEST === '1' || process.env.ANDDY_SMOKE_TEST === '1') {
     app.quit();
   }
 });
