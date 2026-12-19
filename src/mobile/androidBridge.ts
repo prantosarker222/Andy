@@ -848,6 +848,49 @@ export function initAndroidBridge() {
         URL.revokeObjectURL(url);
         return true;
       },
+      exportPdf: async () => ({
+        ok: false,
+        error: 'PDF export is available on Windows desktop.',
+      }),
+    },
+    screen: {
+      capture: async () => null,
+      onCaptured: () => () => {},
+    },
+    voice: {
+      getOfflineStatus: async () => ({
+        installed: false,
+        exePath: '',
+        modelPath: '',
+        exeExists: false,
+        modelExists: false,
+      }),
+      installOffline: async () => ({
+        installed: false,
+        exePath: '',
+        modelPath: '',
+        exeExists: false,
+        modelExists: false,
+      }),
+    },
+    mcp: {
+      listTools: async () => ({ ok: false, tools: [], error: 'MCP servers are supported on Windows desktop.' }),
+    },
+    git: {
+      getStatus: async () => ({
+        workingDirectory: '/AndyWorkspace',
+        isGitRepo: false,
+        hasGitCli: false,
+        branch: 'main',
+        repoSlug: 'prantosarker222/Andy',
+        hasPat: false,
+        files: Object.keys(getVirtualFiles()).map((p) => ({ path: p, status: 'workspace' as const })),
+      }),
+      syncRepo: async () => ({
+        ok: false,
+        committedFiles: 0,
+        message: 'GitHub repo sync is available on Windows desktop.',
+      }),
     },
     clipboard: {
       readText: async () => navigator.clipboard?.readText().catch(() => '') ?? '',
@@ -911,6 +954,7 @@ export function initAndroidBridge() {
           return { ok: false, models: [], error: err instanceof Error ? err.message : String(err) };
         }
       },
+      discoverLocal: async () => [],
       transcribeAudio: async () => ({
         ok: false,
         text: '',
@@ -1046,17 +1090,51 @@ export function initAndroidBridge() {
         vfs[filePath.replace(/^\/+/, '')] = content;
         saveVirtualFiles(vfs);
       },
+      searchFiles: async (query) => {
+        const q = query.trim().toLowerCase();
+        if (!q) return [];
+        const vfs = getVirtualFiles();
+        const results = [];
+        for (const [name, txt] of Object.entries(vfs)) {
+          const lines = txt.split(/\r?\n/);
+          for (let i = 0; i < lines.length; i++) {
+            if (lines[i].toLowerCase().includes(q)) {
+              results.push({ filePath: name, relativePath: name, line: i + 1, preview: lines[i].trim().slice(0, 140) });
+            }
+          }
+        }
+        return results;
+      },
       runTerminal: async () => ({ exitCode: 1, output: 'Terminal is available on Windows desktop.', cwd: '/AndyWorkspace' }),
       killTerminal: async () => {},
       getTerminalCwd: async () => '/AndyWorkspace',
       onTerminalOutput: () => () => {},
     },
+    checkpoints: {
+      list: async () => [],
+      create: async () => [],
+      restore: async () => ({ ok: false, restoredFiles: 0, message: 'Checkpoints are available on desktop.' }),
+      delete: async () => [],
+    },
+    companion: {
+      getStatus: async () => ({ running: false, port: 47910, urls: [], token: '', pairingPayload: '' }),
+      start: async () => ({ running: false, port: 47910, urls: [], token: '', pairingPayload: '' }),
+      stop: async () => ({ running: false, port: 47910, urls: [], token: '', pairingPayload: '' }),
+    },
+    hud: {
+      toggle: async () => {},
+      hide: async () => {},
+      openMain: async () => {},
+    },
+    recorder: {
+      recordSession: async () => ({ ok: false, steps: [], summaryMarkdown: '', error: 'Browser recorder runs on Windows desktop.' }),
+    },
     app: {
-      getVersion: async () => '0.8.0',
+      getVersion: async () => '1.0.0',
       checkForUpdate: async () => ({
         hasUpdate: false,
-        currentVersion: '0.8.0',
-        latestVersion: '0.8.0',
+        currentVersion: '1.0.0',
+        latestVersion: '1.0.0',
         releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
       }),
       downloadAndInstallUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),

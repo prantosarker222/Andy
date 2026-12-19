@@ -6,6 +6,7 @@ import {
   ArrowDown,
   BookmarkPlus,
   Brain,
+  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -414,6 +415,7 @@ export const ChatView: React.FC = () => {
     attachments,
     addAttachment,
     pickAttachment,
+    captureScreen,
     removeAttachment,
     toggleAssistantTools,
     toggleAutoApprove,
@@ -434,6 +436,13 @@ export const ChatView: React.FC = () => {
   const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing'>('idle');
   const [voiceSeconds, setVoiceSeconds] = useState(0);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [handsFree, setHandsFree] = useState(false);
+  const [speakingReply, setSpeakingReply] = useState(false);
+  const handsFreeRef = useRef(false);
+  const prevStreamingRef = useRef(false);
+  const lastSpokenMsgIdRef = useRef<string | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const vadTimerRef = useRef<number | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const voiceChunksRef = useRef<BlobPart[]>([]);
@@ -441,10 +450,63 @@ export const ChatView: React.FC = () => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
+  useEffect(() => {
+    handsFreeRef.current = handsFree;
+    if (!handsFree && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      setSpeakingReply(false);
+    }
+  }, [handsFree]);
+
+  // Auto-read assistant reply when Hands-Free mode is active
+  useEffect(() => {
+    const justFinished = prevStreamingRef.current && !isStreaming;
+    prevStreamingRef.current = isStreaming;
+    if (!justFinished || !handsFreeRef.current) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+
+    const lastAssistant = [...(activeChat?.messages ?? [])]
+      .reverse()
+      .find((m) => m.role === 'assistant' && m.content.trim());
+    if (!lastAssistant || lastSpokenMsgIdRef.current === lastAssistant.id) return;
+    lastSpokenMsgIdRef.current = lastAssistant.id;
+
+    const cleanSpeech = lastAssistant.content.replace(/```[\s\S]*?```/g, 'Code block omitted.').replace(/[#*_`>]/g, ' ').slice(0, 1200);
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(cleanSpeech);
+    const hasBangla = /[\u0980-\u09FF]/.test(cleanSpeech);
+    utter.lang = hasBangla ? 'bn-BD' : 'en-US';
+    const voices = window.speechSynthesis.getVoices();
+    const matched = voices.find((v) => v.lang.toLowerCase().startsWith(hasBangla ? 'bn' : 'en'));
+    if (matched) utter.voice = matched;
+    utter.onstart = () => setSpeakingReply(true);
+    utter.onend = () => {
+      setSpeakingReply(false);
+      if (handsFreeRef.current) void toggleVoiceRef.current();
+    };
+    utter.onerror = () => setSpeakingReply(false);
+    window.speechSynthesis.speak(utter);
+  }, [isStreaming, activeChat?.messages]);
+
+  const estimatedContextTokens = useMemo(() => {
+    const msgs = activeChat?.messages ?? [];
+    let chars = 0;
+    for (const m of msgs) {
+      chars += m.content?.length || 0;
+      chars += m.thinking?.length || 0;
+      for (const a of m.attachments ?? []) chars += a.content?.length || 0;
+      for (const t of m.toolActivities ?? []) chars += (t.result?.length || 0) + 80;
+    }
+    return Math.round(chars / 4);
+  }, [activeChat?.messages]);
+  const contextPercent = Math.min(100, Math.round((estimatedContextTokens / 128000) * 100));
+
   const toggleVoiceRef = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
     return () => {
       if (voiceTimerRef.current) window.clearInterval(voiceTimerRef.current);
+      if (vadTimerRef.current) window.clearInterval(vadTimerRef.current);
+      void audioCtxRef.current?.close().catch(() => {});
       mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
     };
   }, []);
@@ -502,6 +564,12 @@ export const ChatView: React.FC = () => {
       };
 
       recorder.onstop = async () => {
+        if (vadTimerRef.current) {
+          window.clearInterval(vadTimerRef.current);
+          vadTimerRef.current = null;
+        }
+        void audioCtxRef.current?.close().catch(() => {});
+        audioCtxRef.current = null;
         stream.getTracks().forEach((t) => t.stop());
         mediaStreamRef.current = null;
         setVoiceState('transcribing');
@@ -514,7 +582,11 @@ export const ChatView: React.FC = () => {
             language: 'auto',
           });
           if (res.ok && res.text) {
-            insertTextAtCursor(res.text);
+            if (handsFreeRef.current) {
+              await sendMessage(res.text);
+            } else {
+              insertTextAtCursor(res.text);
+            }
           } else {
             setVoiceError(res.error || 'Voice transcription failed.');
           }
@@ -532,6 +604,42 @@ export const ChatView: React.FC = () => {
       voiceTimerRef.current = window.setInterval(() => {
         setVoiceSeconds((s) => s + 1);
       }, 1000);
+
+      if (handsFreeRef.current && typeof AudioContext !== 'undefined') {
+        try {
+          const ctx = new AudioContext();
+          audioCtxRef.current = ctx;
+          const src = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 512;
+          src.connect(analyser);
+          const buf = new Float32Array(analyser.fftSize);
+          let heardSpeech = false;
+          let silentSince = 0;
+          vadTimerRef.current = window.setInterval(() => {
+            if (!handsFreeRef.current || recorder.state !== 'recording') return;
+            analyser.getFloatTimeDomainData(buf);
+            let sum = 0;
+            for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+            const rms = Math.sqrt(sum / buf.length);
+            if (rms > 0.018) {
+              heardSpeech = true;
+              silentSince = 0;
+            } else if (heardSpeech) {
+              if (!silentSince) silentSince = Date.now();
+              else if (Date.now() - silentSince > 1600) {
+                if (voiceTimerRef.current) {
+                  window.clearInterval(voiceTimerRef.current);
+                  voiceTimerRef.current = null;
+                }
+                recorder.stop();
+              }
+            }
+          }, 150);
+        } catch {
+          // Ignore if AudioContext VAD fails; user can still click Stop manually
+        }
+      }
     } catch (err) {
       setVoiceError(
         err instanceof Error
@@ -1009,8 +1117,15 @@ export const ChatView: React.FC = () => {
               >
                 <RotateCcw size={12} /> Undo
               </button>
-              <button className="pill-btn" onClick={() => void pickAttachment()} title="Attach an image or text file">
+              <button className="pill-btn" onClick={() => void pickAttachment()} title="Attach an image, PDF, DOCX, or text file">
                 <Paperclip size={13} /> Attach
+              </button>
+              <button
+                className="pill-btn"
+                onClick={() => void captureScreen()}
+                title="Capture primary screen screenshot (Ctrl+Shift+S)"
+              >
+                <Camera size={12} /> Capture
               </button>
               <button
                 type="button"
@@ -1040,6 +1155,34 @@ export const ChatView: React.FC = () => {
                 )}
               </button>
               <button
+                type="button"
+                className={`pill-btn ${handsFree ? 'active' : ''}`}
+                onClick={() => {
+                  const next = !handsFree;
+                  setHandsFree(next);
+                  if (next && voiceState === 'idle' && !isStreaming) {
+                    setTimeout(() => void toggleVoiceTyping(), 80);
+                  }
+                }}
+                title="Hands-Free Voice Mode (auto-sends on silence + reads Andy replies aloud in Bangla/English)"
+              >
+                <Volume2 size={12} color={handsFree ? 'var(--teal)' : undefined} />{' '}
+                {handsFree ? 'Hands-Free ON' : 'Hands-Free'}
+              </button>
+              {speakingReply && (
+                <button
+                  type="button"
+                  className="pill-btn"
+                  style={{ borderColor: '#f59e0b', color: '#fcd34d' }}
+                  onClick={() => {
+                    window.speechSynthesis?.cancel();
+                    setSpeakingReply(false);
+                  }}
+                >
+                  <Square size={10} /> Mute Reply
+                </button>
+              )}
+              <button
                 className={`pill-btn ${settings?.enableAssistantTools ? 'active' : ''}`}
                 onClick={() => void toggleAssistantTools()}
                 title="Enable Agent tools (commands, files, browser, tasks, notes)"
@@ -1066,6 +1209,24 @@ export const ChatView: React.FC = () => {
                   </button>
                 ))}
               </div>
+              <button
+                type="button"
+                className="pill-btn"
+                title={`Estimated Context: ${estimatedContextTokens.toLocaleString()} / 128,000 tokens (${contextPercent}%). Auto-compacts around 80k tokens. Click to compact now.`}
+                style={
+                  contextPercent >= 70
+                    ? { borderColor: '#f59e0b', color: '#fcd34d' }
+                    : undefined
+                }
+                onClick={() => void compactActiveChat()}
+              >
+                <span>
+                  {estimatedContextTokens >= 1000
+                    ? `${Math.round(estimatedContextTokens / 1000)}k`
+                    : estimatedContextTokens}
+                  /128k ({contextPercent}%)
+                </span>
+              </button>
             </div>
 
             {isStreaming ? (

@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
-import { Check, Code2, Copy, Eye, Paperclip, RotateCcw, Save, X } from 'lucide-react';
+import { Check, Code2, Copy, Eye, FileDown, Paperclip, RotateCcw, Save, X } from 'lucide-react';
 import { useAnddyStore } from '../state/useAnddyStore';
 
 function buildSimpleLineDiff(before: string, after: string): Array<{ type: 'same' | 'add' | 'del'; text: string }> {
@@ -58,6 +58,8 @@ export const PreviewModals: React.FC = () => {
   const [rawMode, setRawMode] = useState(false);
   const [copied, setCopied] = useState(false);
   const [savingFile, setSavingFile] = useState(false);
+  const [sideBySide, setSideBySide] = useState(true);
+  const [fileFind, setFileFind] = useState('');
 
   const renderedArtifactHtml = useMemo(() => {
     if (!viewingArtifact || viewingArtifact.kind === 'html') return '';
@@ -81,6 +83,15 @@ export const PreviewModals: React.FC = () => {
             <div style={{ display: 'flex', gap: 6 }}>
               <button className="btn btn-sm" onClick={() => setRawMode((v) => !v)}>
                 {rawMode ? <Eye size={13} /> : <Code2 size={13} />} {rawMode ? 'Preview' : 'Source'}
+              </button>
+              <button
+                className="btn btn-sm"
+                title="Export artifact as PDF"
+                onClick={() => {
+                  void window.anddy.dialog.exportPdf(viewingArtifact.title, viewingArtifact.content);
+                }}
+              >
+                <FileDown size={13} /> PDF
               </button>
               <button
                 className="btn btn-sm"
@@ -133,6 +144,9 @@ export const PreviewModals: React.FC = () => {
               {viewingDiff.reverted && <span className="badge">Reverted</span>}
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
+              <button className="btn btn-sm" onClick={() => setSideBySide((v) => !v)}>
+                {sideBySide ? 'Unified View' : 'Side-by-Side'}
+              </button>
               {!viewingDiff.reverted && (
                 <button
                   className="btn btn-danger btn-sm"
@@ -146,28 +160,83 @@ export const PreviewModals: React.FC = () => {
               </button>
             </div>
           </div>
-          <div style={{ flex: 1, overflowY: 'auto', background: '#070a0f', padding: 12, fontFamily: 'var(--font-mono)', fontSize: 12 }}>
-            {diffLines.map((line, idx) => (
-              <div
-                key={idx}
-                style={{
-                  whiteSpace: 'pre-wrap',
-                  padding: '1px 6px',
-                  background:
-                    line.type === 'add'
-                      ? 'rgba(34, 197, 94, 0.14)'
-                      : line.type === 'del'
-                        ? 'rgba(239, 68, 68, 0.16)'
-                        : 'transparent',
-                  color:
-                    line.type === 'add' ? '#86efac' : line.type === 'del' ? '#fca5a5' : 'var(--text-secondary)',
-                }}
-              >
-                {line.type === 'add' ? '+ ' : line.type === 'del' ? '- ' : '  '}
-                {line.text}
+          {sideBySide ? (
+            <div
+              style={{
+                flex: 1,
+                overflowY: 'auto',
+                background: '#070a0f',
+                padding: 12,
+                fontFamily: 'var(--font-mono)',
+                fontSize: 12,
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr',
+                gap: 8,
+              }}
+            >
+              <div style={{ borderRight: '1px solid var(--border-subtle)', paddingRight: 8 }}>
+                <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginBottom: 6 }}>BEFORE</div>
+                {diffLines
+                  .filter((l) => l.type !== 'add')
+                  .map((line, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        whiteSpace: 'pre-wrap',
+                        padding: '1px 6px',
+                        background: line.type === 'del' ? 'rgba(239, 68, 68, 0.16)' : 'transparent',
+                        color: line.type === 'del' ? '#fca5a5' : 'var(--text-secondary)',
+                      }}
+                    >
+                      <span style={{ opacity: 0.45, marginRight: 8 }}>{idx + 1}</span>
+                      {line.text}
+                    </div>
+                  ))}
               </div>
-            ))}
-          </div>
+              <div>
+                <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginBottom: 6 }}>AFTER</div>
+                {diffLines
+                  .filter((l) => l.type !== 'del')
+                  .map((line, idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        whiteSpace: 'pre-wrap',
+                        padding: '1px 6px',
+                        background: line.type === 'add' ? 'rgba(34, 197, 94, 0.14)' : 'transparent',
+                        color: line.type === 'add' ? '#86efac' : 'var(--text-secondary)',
+                      }}
+                    >
+                      <span style={{ opacity: 0.45, marginRight: 8 }}>{idx + 1}</span>
+                      {line.text}
+                    </div>
+                  ))}
+              </div>
+            </div>
+          ) : (
+            <div style={{ flex: 1, overflowY: 'auto', background: '#070a0f', padding: 12, fontFamily: 'var(--font-mono)', fontSize: 12 }}>
+              {diffLines.map((line, idx) => (
+                <div
+                  key={idx}
+                  style={{
+                    whiteSpace: 'pre-wrap',
+                    padding: '1px 6px',
+                    background:
+                      line.type === 'add'
+                        ? 'rgba(34, 197, 94, 0.14)'
+                        : line.type === 'del'
+                          ? 'rgba(239, 68, 68, 0.16)'
+                          : 'transparent',
+                    color:
+                      line.type === 'add' ? '#86efac' : line.type === 'del' ? '#fca5a5' : 'var(--text-secondary)',
+                  }}
+                >
+                  {line.type === 'add' ? '+ ' : line.type === 'del' ? '- ' : '  '}
+                  {line.text}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -200,21 +269,67 @@ export const PreviewModals: React.FC = () => {
               </button>
             </div>
           </div>
-          <div style={{ flex: 1, padding: 12, display: 'flex' }}>
-            <textarea
-              className="input"
-              style={{
-                flex: 1,
-                height: '64vh',
-                padding: 12,
-                fontFamily: 'var(--font-mono)',
-                fontSize: 12.5,
-                lineHeight: 1.5,
-                resize: 'none',
-              }}
-              value={viewingFile.content}
-              onChange={(e) => setViewingFile({ ...viewingFile, content: e.target.value })}
-            />
+          <div style={{ flex: 1, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <input
+                className="input"
+                style={{ width: 240, height: 28, fontSize: 12 }}
+                placeholder="Find line matching..."
+                value={fileFind}
+                onChange={(e) => setFileFind(e.target.value)}
+              />
+              {fileFind.trim() && (
+                <span style={{ fontSize: 11.5, color: 'var(--teal)' }}>
+                  {
+                    viewingFile.content
+                      .split(/\r?\n/)
+                      .filter((l) => l.toLowerCase().includes(fileFind.trim().toLowerCase())).length
+                  }{' '}
+                  matching line(s)
+                </span>
+              )}
+              <span style={{ fontSize: 11.5, color: 'var(--text-muted)', marginLeft: 'auto' }}>
+                {viewingFile.content.split(/\r?\n/).length} lines
+              </span>
+            </div>
+            <div style={{ flex: 1, display: 'flex', gap: 6, minHeight: 0 }}>
+              <pre
+                style={{
+                  margin: 0,
+                  padding: '12px 8px',
+                  width: 44,
+                  textAlign: 'right',
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                  color: 'var(--text-muted)',
+                  background: 'var(--bg-elevated)',
+                  borderRadius: 8,
+                  overflow: 'hidden',
+                  userSelect: 'none',
+                }}
+              >
+                {viewingFile.content
+                  .split(/\r?\n/)
+                  .map((_l, i) => i + 1)
+                  .slice(0, 500)
+                  .join('\n')}
+              </pre>
+              <textarea
+                className="input"
+                style={{
+                  flex: 1,
+                  height: '60vh',
+                  padding: 12,
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 12.5,
+                  lineHeight: 1.5,
+                  resize: 'none',
+                }}
+                value={viewingFile.content}
+                onChange={(e) => setViewingFile({ ...viewingFile, content: e.target.value })}
+              />
+            </div>
           </div>
         </div>
       </div>

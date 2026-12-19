@@ -7,6 +7,7 @@ import type {
   ChatAttachment,
   ChatSession,
   ChatStreamEvent,
+  McpServerConfig,
   MemoryCategory,
   ModelProfile,
 } from '../shared/types';
@@ -30,6 +31,22 @@ const api: AnddyApi = {
     pickTextFile: () => ipcRenderer.invoke('dialog:pickTextFile'),
     pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
     exportMarkdown: (title, markdown) => ipcRenderer.invoke('dialog:exportMarkdown', title, markdown),
+    exportPdf: (title, htmlOrMarkdown) => ipcRenderer.invoke('dialog:exportPdf', title, htmlOrMarkdown),
+  },
+  screen: {
+    capture: () => ipcRenderer.invoke('screen:capture'),
+    onCaptured: (cb) => subscribe<ChatAttachment>('screen:captured', cb),
+  },
+  voice: {
+    getOfflineStatus: () => ipcRenderer.invoke('voice:getOfflineStatus'),
+    installOffline: () => ipcRenderer.invoke('voice:installOffline'),
+  },
+  mcp: {
+    listTools: (server: McpServerConfig) => ipcRenderer.invoke('mcp:listTools', server),
+  },
+  git: {
+    getStatus: () => ipcRenderer.invoke('git:getStatus'),
+    syncRepo: (params) => ipcRenderer.invoke('git:syncRepo', params),
   },
   clipboard: {
     readText: () => ipcRenderer.invoke('clipboard:readText'),
@@ -42,6 +59,7 @@ const api: AnddyApi = {
   llm: {
     testConnection: (profile: ModelProfile) => ipcRenderer.invoke('llm:testConnection', profile),
     listModels: (profile: ModelProfile) => ipcRenderer.invoke('llm:listModels', profile),
+    discoverLocal: () => ipcRenderer.invoke('llm:discoverLocal'),
     transcribeAudio: (params) => ipcRenderer.invoke('llm:transcribeAudio', params),
   },
   chats: {
@@ -100,10 +118,30 @@ const api: AnddyApi = {
     listDir: (dirPath?: string) => ipcRenderer.invoke('workspace:listDir', dirPath),
     readFile: (filePath: string) => ipcRenderer.invoke('workspace:readFile', filePath),
     writeFile: (filePath: string, content: string) => ipcRenderer.invoke('workspace:writeFile', filePath, content),
+    searchFiles: (query: string) => ipcRenderer.invoke('workspace:searchFiles', query),
     runTerminal: (command: string) => ipcRenderer.invoke('workspace:runTerminal', command),
     killTerminal: () => ipcRenderer.invoke('workspace:killTerminal'),
     getTerminalCwd: () => ipcRenderer.invoke('workspace:getTerminalCwd'),
     onTerminalOutput: (cb) => subscribe<string>('terminal:output', cb),
+  },
+  checkpoints: {
+    list: () => ipcRenderer.invoke('checkpoints:list'),
+    create: (label?: string) => ipcRenderer.invoke('checkpoints:create', label),
+    restore: (id: string) => ipcRenderer.invoke('checkpoints:restore', id),
+    delete: (id: string) => ipcRenderer.invoke('checkpoints:delete', id),
+  },
+  companion: {
+    getStatus: () => ipcRenderer.invoke('companion:getStatus'),
+    start: () => ipcRenderer.invoke('companion:start'),
+    stop: () => ipcRenderer.invoke('companion:stop'),
+  },
+  hud: {
+    toggle: () => ipcRenderer.invoke('hud:toggle'),
+    hide: () => ipcRenderer.invoke('hud:hide'),
+    openMain: () => ipcRenderer.invoke('hud:openMain'),
+  },
+  recorder: {
+    recordSession: (url: string) => ipcRenderer.invoke('recorder:recordSession', url),
   },
   app: {
     getVersion: () => ipcRenderer.invoke('app:getVersion'),

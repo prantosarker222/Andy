@@ -372,6 +372,78 @@ export interface RoleAssignments {
   video?: string;
 }
 
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  transport: 'stdio' | 'http';
+  command?: string;
+  args?: string[];
+  url?: string;
+  enabled: boolean;
+}
+
+export interface OfflineVoiceStatus {
+  installed: boolean;
+  exePath: string;
+  modelPath: string;
+  exeExists: boolean;
+  modelExists: boolean;
+}
+
+export interface GitChangedFile {
+  path: string;
+  status: 'modified' | 'added' | 'deleted' | 'untracked' | 'workspace';
+}
+
+export interface GitWorkspaceStatus {
+  workingDirectory: string;
+  isGitRepo: boolean;
+  hasGitCli: boolean;
+  branch: string;
+  repoSlug: string;
+  hasPat: boolean;
+  files: GitChangedFile[];
+}
+
+export interface ProjectSearchMatch {
+  filePath: string;
+  relativePath: string;
+  line: number;
+  preview: string;
+}
+
+export interface WorkspaceCheckpointSummary {
+  id: string;
+  label: string;
+  fileCount: number;
+  createdAt: number;
+}
+
+export interface CompanionBridgeStatus {
+  running: boolean;
+  port: number;
+  urls: string[];
+  token: string;
+  pairingPayload: string;
+  qrDataUrl?: string;
+}
+
+export interface DiscoveredLocalModelInfo {
+  provider: 'ollama' | 'lmstudio';
+  model: string;
+  baseUrl: string;
+  name: string;
+}
+
+export interface RecordedBrowserStep {
+  action: 'navigate' | 'click' | 'input';
+  url?: string;
+  selector?: string;
+  value?: string;
+  label?: string;
+  timestamp: number;
+}
+
 export interface AnddySettings {
   profiles: ModelProfile[];
   activeProfileId: string;
@@ -387,6 +459,14 @@ export interface AnddySettings {
   theme?: 'dark' | 'light';
   launchOnStartup?: boolean;
   roleAssignments?: RoleAssignments;
+  mcpServers?: McpServerConfig[];
+  githubRepo?: string;
+  githubPat?: string;
+  autoFailover?: boolean;
+  handsFreeVoice?: boolean;
+  companionEnabled?: boolean;
+  companionUrl?: string;
+  companionToken?: string;
 }
 
 export type ChatStreamEvent =
@@ -509,6 +589,31 @@ export interface AnddyApi {
     pickTextFile: () => Promise<ChatAttachment | null>;
     pickFolder: () => Promise<string | null>;
     exportMarkdown: (title: string, markdown: string) => Promise<boolean>;
+    exportPdf: (title: string, htmlOrMarkdown: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+  };
+  screen: {
+    capture: () => Promise<ChatAttachment | null>;
+    onCaptured: (cb: (att: ChatAttachment) => void) => () => void;
+  };
+  voice: {
+    getOfflineStatus: () => Promise<OfflineVoiceStatus>;
+    installOffline: () => Promise<OfflineVoiceStatus>;
+  };
+  mcp: {
+    listTools: (server: McpServerConfig) => Promise<{
+      ok: boolean;
+      tools: Array<{ serverId: string; serverName: string; name: string; qualifiedName: string; description: string }>;
+      error?: string;
+    }>;
+  };
+  git: {
+    getStatus: () => Promise<GitWorkspaceStatus>;
+    syncRepo: (params: { repoSlug: string; pat?: string; commitMessage: string }) => Promise<{
+      ok: boolean;
+      committedFiles: number;
+      sha?: string;
+      message: string;
+    }>;
   };
   clipboard: {
     readText: () => Promise<string>;
@@ -521,6 +626,7 @@ export interface AnddyApi {
   llm: {
     testConnection: (profile: ModelProfile) => Promise<{ ok: boolean; latencyMs: number; message: string }>;
     listModels: (profile: ModelProfile) => Promise<{ ok: boolean; models: string[]; error?: string }>;
+    discoverLocal: () => Promise<DiscoveredLocalModelInfo[]>;
     transcribeAudio: (params: {
       audioBase64: string;
       mimeType: string;
@@ -589,10 +695,35 @@ export interface AnddyApi {
     listDir: (dirPath?: string) => Promise<WorkspaceEntry[]>;
     readFile: (filePath: string) => Promise<{ content: string; isBinary: boolean }>;
     writeFile: (filePath: string, content: string) => Promise<void>;
+    searchFiles: (query: string) => Promise<ProjectSearchMatch[]>;
     runTerminal: (command: string) => Promise<{ exitCode: number; output: string; cwd: string }>;
     killTerminal: () => Promise<void>;
     getTerminalCwd: () => Promise<string>;
     onTerminalOutput: (cb: (chunk: string) => void) => () => void;
+  };
+  checkpoints: {
+    list: () => Promise<WorkspaceCheckpointSummary[]>;
+    create: (label?: string) => Promise<WorkspaceCheckpointSummary[]>;
+    restore: (id: string) => Promise<{ ok: boolean; restoredFiles: number; message: string }>;
+    delete: (id: string) => Promise<WorkspaceCheckpointSummary[]>;
+  };
+  companion: {
+    getStatus: () => Promise<CompanionBridgeStatus>;
+    start: () => Promise<CompanionBridgeStatus>;
+    stop: () => Promise<CompanionBridgeStatus>;
+  };
+  hud: {
+    toggle: () => Promise<void>;
+    hide: () => Promise<void>;
+    openMain: () => Promise<void>;
+  };
+  recorder: {
+    recordSession: (url: string) => Promise<{
+      ok: boolean;
+      steps: RecordedBrowserStep[];
+      summaryMarkdown: string;
+      error?: string;
+    }>;
   };
   app: {
     getVersion: () => Promise<string>;

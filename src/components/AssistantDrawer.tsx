@@ -10,6 +10,7 @@ import {
   File,
   FileText,
   Folder,
+  GitBranch,
   GitCompare,
   Globe,
   Loader2,
@@ -25,7 +26,13 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
-import type { MemoryCategory, WorkspaceEntry } from '../../shared/types';
+import type {
+  GitWorkspaceStatus,
+  MemoryCategory,
+  ProjectSearchMatch,
+  WorkspaceCheckpointSummary,
+  WorkspaceEntry,
+} from '../../shared/types';
 import { DrawerTab, useAnddyStore } from '../state/useAnddyStore';
 
 export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) => {
@@ -124,14 +131,48 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
   const [autoPrompt, setAutoPrompt] = useState('');
   const [autoInterval, setAutoInterval] = useState('60');
 
+  // Git, Checkpoints, File Search & Recorder state
+  const [gitStatus, setGitStatus] = useState<GitWorkspaceStatus | null>(null);
+  const [gitLoading, setGitLoading] = useState(false);
+  const [gitRepoSlug, setGitRepoSlug] = useState('prantosarker222/Andy');
+  const [gitPat, setGitPat] = useState('');
+  const [gitCommitMsg, setGitCommitMsg] = useState('Sync workspace via Andy');
+  const [gitSyncing, setGitSyncing] = useState(false);
+  const [gitMsg, setGitMsg] = useState<string>('');
+  const [checkpoints, setCheckpoints] = useState<WorkspaceCheckpointSummary[]>([]);
+  const [ckptLabel, setCkptLabel] = useState('');
+  const [fileSearchQ, setFileSearchQ] = useState('');
+  const [fileMatches, setFileMatches] = useState<ProjectSearchMatch[]>([]);
+  const [searchingFiles, setSearchingFiles] = useState(false);
+  const [recordingBrowser, setRecordingBrowser] = useState(false);
+  const [recordedMsg, setRecordedMsg] = useState('');
+
   const refreshFiles = async (dir = currentDir) => {
     const entries = await window.anddy.workspace.listDir(dir || undefined);
     setDirEntries(entries);
   };
 
+  const refreshGit = async () => {
+    setGitLoading(true);
+    try {
+      const [st, cks] = await Promise.all([
+        window.anddy.git.getStatus(),
+        window.anddy.checkpoints.list(),
+      ]);
+      setGitStatus(st);
+      setCheckpoints(cks);
+      if (st.repoSlug) setGitRepoSlug(st.repoSlug);
+    } finally {
+      setGitLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (showDrawer && drawerTab === 'files') {
       void refreshFiles(currentDir);
+    }
+    if (showDrawer && drawerTab === 'git') {
+      void refreshGit();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showDrawer, drawerTab, currentDir, settings?.workingDirectory]);
@@ -223,6 +264,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     { id: 'notes', label: 'Notes', icon: <StickyNote size={12} />, count: notes.length },
     { id: 'files', label: 'Files', icon: <Folder size={12} /> },
     { id: 'terminal', label: 'Term', icon: <Terminal size={12} /> },
+    { id: 'git', label: 'Git', icon: <GitBranch size={12} /> },
     { id: 'preview', label: 'Preview', icon: <Globe size={12} /> },
     { id: 'skills', label: 'Skills', icon: <Zap size={12} />, count: skills.length },
     { id: 'brain', label: 'Brain', icon: <Brain size={12} />, count: memories.length },
@@ -495,7 +537,57 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
             </button>
           </div>
 
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!fileSearchQ.trim()) { setFileMatches([]); return; }
+              setSearchingFiles(true);
+              try {
+                setFileMatches(await window.anddy.workspace.searchFiles(fileSearchQ.trim()));
+              } finally {
+                setSearchingFiles(false);
+              }
+            }}
+            style={{ padding: '6px 10px', borderBottom: '1px solid var(--border-subtle)', display: 'flex', gap: 5 }}
+          >
+            <input
+              className="input"
+              style={{ flex: 1, height: 26, fontSize: 11.5 }}
+              placeholder="Search text across project files..."
+              value={fileSearchQ}
+              onChange={(e) => {
+                setFileSearchQ(e.target.value);
+                if (!e.target.value.trim()) setFileMatches([]);
+              }}
+            />
+            <button type="submit" className="btn btn-sm" style={{ height: 26 }} disabled={searchingFiles}>
+              {searchingFiles ? <Loader2 size={11} className="spin" /> : <Search size={11} />}
+            </button>
+          </form>
+
           <div style={{ flex: 1, overflowY: 'auto', padding: 8, display: 'flex', flexDirection: 'column', gap: 3 }}>
+            {fileMatches.length > 0 && (
+              <div style={{ marginBottom: 8, paddingBottom: 8, borderBottom: '1px solid var(--border-subtle)' }}>
+                <div style={{ fontSize: 10.5, color: 'var(--teal)', marginBottom: 4 }}>
+                  SEARCH MATCHES ({fileMatches.length})
+                </div>
+                {fileMatches.map((m, idx) => (
+                  <div
+                    key={`${m.filePath}-${m.line}-${idx}`}
+                    className="chat-row"
+                    style={{ padding: '4px 6px', flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}
+                    onClick={() => void openFileViewer(m.filePath)}
+                  >
+                    <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--teal)' }}>
+                      {m.relativePath}:{m.line}
+                    </span>
+                    <span style={{ fontSize: 10.5, color: 'var(--text-secondary)', wordBreak: 'break-all' }}>
+                      {m.preview}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
             {dirEntries.map((ent) => (
               <div
                 key={ent.fullPath}
@@ -930,7 +1022,39 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
             >
               <RefreshCw size={12} />
             </button>
+            <button
+              className="btn btn-primary btn-sm"
+              disabled={recordingBrowser}
+              title="Open site in Interactive Recorder to capture clicks & form fills into a reusable Skill"
+              onClick={async () => {
+                const targetUrl = previewUrl.trim() || 'https://example.com';
+                setRecordingBrowser(true);
+                setRecordedMsg('Recorder open — interact with the site, then close the recorder window to save steps.');
+                try {
+                  const res = await window.anddy.recorder.recordSession(targetUrl);
+                  if (res.ok && res.steps.length > 0) {
+                    await saveSkill({
+                      name: `Workflow: ${targetUrl.replace(/^https?:\/\//i, '').slice(0, 26)}`,
+                      description: `Recorded ${res.steps.length} browser steps`,
+                      content: res.summaryMarkdown,
+                    });
+                    setRecordedMsg(`Saved ${res.steps.length} recorded step(s) as a Skill!`);
+                  } else {
+                    setRecordedMsg(res.error || 'No steps recorded.');
+                  }
+                } finally {
+                  setRecordingBrowser(false);
+                }
+              }}
+            >
+              {recordingBrowser ? <Loader2 size={12} className="spin" /> : <Play size={12} />} Record
+            </button>
           </div>
+          {recordedMsg && (
+            <div style={{ padding: '4px 8px', fontSize: 11, color: 'var(--teal)', borderBottom: '1px solid var(--border-subtle)' }}>
+              {recordedMsg}
+            </div>
+          )}
           {artifacts.filter((a) => a.kind === 'html').length > 0 && (
             <div style={{ padding: '4px 8px', display: 'flex', gap: 4, flexWrap: 'wrap', borderBottom: '1px solid var(--border-subtle)' }}>
               {artifacts
@@ -1149,6 +1273,177 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
                 {job.lastSummary && (
                   <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 3 }}>{job.lastSummary}</div>
                 )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {drawerTab === 'git' && (
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflowY: 'auto', padding: 10, gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <div style={{ fontSize: 12, fontWeight: 600 }}>
+              GitHub Sync ({gitStatus?.branch || 'main'})
+            </div>
+            <button className="btn btn-sm" onClick={() => void refreshGit()} disabled={gitLoading}>
+              <RefreshCw size={12} className={gitLoading ? 'spin' : undefined} /> Refresh
+            </button>
+          </div>
+
+          <div style={{ fontSize: 11, color: 'var(--text-muted)', wordBreak: 'break-all' }}>
+            Folder: {gitStatus?.workingDirectory || settings?.workingDirectory}
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <input
+              className="input"
+              style={{ height: 30, fontSize: 12 }}
+              placeholder="owner/repo (e.g. prantosarker222/Andy)"
+              value={gitRepoSlug}
+              onChange={(e) => setGitRepoSlug(e.target.value)}
+            />
+            <input
+              className="input"
+              type="password"
+              style={{ height: 30, fontSize: 12 }}
+              placeholder={gitStatus?.hasPat ? 'GitHub PAT saved (leave blank to reuse)' : 'GitHub Personal Access Token (PAT)'}
+              value={gitPat}
+              onChange={(e) => setGitPat(e.target.value)}
+            />
+            <input
+              className="input"
+              style={{ height: 30, fontSize: 12 }}
+              placeholder="Commit message..."
+              value={gitCommitMsg}
+              onChange={(e) => setGitCommitMsg(e.target.value)}
+            />
+            <button
+              className="btn btn-primary btn-sm"
+              disabled={gitSyncing}
+              onClick={async () => {
+                setGitSyncing(true);
+                setGitMsg('');
+                try {
+                  const res = await window.anddy.git.syncRepo({
+                    repoSlug: gitRepoSlug.trim(),
+                    pat: gitPat.trim() || undefined,
+                    commitMessage: gitCommitMsg.trim() || 'Sync workspace via Andy',
+                  });
+                  setGitMsg(res.message);
+                  if (res.ok) setGitPat('');
+                  await refreshGit();
+                } catch (err) {
+                  setGitMsg(err instanceof Error ? err.message : String(err));
+                } finally {
+                  setGitSyncing(false);
+                }
+              }}
+            >
+              {gitSyncing && <Loader2 size={12} className="spin" />} Sync & Push to GitHub
+            </button>
+          </div>
+
+          {gitMsg && (
+            <div style={{ fontSize: 11.5, padding: 8, borderRadius: 8, background: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)' }}>
+              {gitMsg}
+            </div>
+          )}
+
+          <div
+            style={{
+              padding: 8,
+              borderRadius: 8,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-elevated)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ fontSize: 11.5, fontWeight: 600 }}>Multi-Turn Workspace Checkpoints ({checkpoints.length})</div>
+            <div style={{ display: 'flex', gap: 5 }}>
+              <input
+                className="input"
+                style={{ flex: 1, height: 26, fontSize: 11.5 }}
+                placeholder="Snapshot label (optional)..."
+                value={ckptLabel}
+                onChange={(e) => setCkptLabel(e.target.value)}
+              />
+              <button
+                className="btn btn-sm btn-primary"
+                style={{ height: 26 }}
+                onClick={async () => {
+                  const list = await window.anddy.checkpoints.create(ckptLabel.trim() || 'Manual Snapshot');
+                  setCheckpoints(list);
+                  setCkptLabel('');
+                }}
+              >
+                Save Snapshot
+              </button>
+            </div>
+            {checkpoints.slice(0, 6).map((ck) => (
+              <div
+                key={ck.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  fontSize: 11,
+                  padding: '3px 0',
+                  borderTop: '1px solid var(--border-subtle)',
+                }}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}>
+                    {ck.label}
+                  </div>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                    {ck.fileCount} files · {new Date(ck.createdAt).toLocaleTimeString()}
+                  </div>
+                </div>
+                <button
+                  className="btn btn-sm"
+                  style={{ height: 22, fontSize: 10.5 }}
+                  onClick={async () => {
+                    const r = await window.anddy.checkpoints.restore(ck.id);
+                    setGitMsg(r.message);
+                    await refreshFiles();
+                  }}
+                >
+                  Restore
+                </button>
+                <button
+                  className="icon-btn"
+                  title="Delete checkpoint"
+                  onClick={async () => setCheckpoints(await window.anddy.checkpoints.delete(ck.id))}
+                >
+                  <Trash2 size={11} />
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
+            {gitStatus?.isGitRepo && gitStatus.hasGitCli ? 'Changed Files' : 'Workspace Files'} ({gitStatus?.files.length ?? 0})
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {(gitStatus?.files ?? []).slice(0, 80).map((f) => (
+              <div
+                key={f.path}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '4px 8px',
+                  borderRadius: 6,
+                  background: 'var(--bg-elevated)',
+                  fontSize: 11.5,
+                }}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.path}</span>
+                <span className="badge">{f.status}</span>
               </div>
             ))}
           </div>

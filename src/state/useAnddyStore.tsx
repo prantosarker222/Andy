@@ -21,7 +21,16 @@ import type {
   UndoTurnResult,
 } from '../../shared/types';
 
-export type DrawerTab = 'tasks' | 'notes' | 'files' | 'terminal' | 'preview' | 'skills' | 'brain' | 'monitor';
+export type DrawerTab =
+  | 'tasks'
+  | 'notes'
+  | 'files'
+  | 'terminal'
+  | 'git'
+  | 'preview'
+  | 'skills'
+  | 'brain'
+  | 'monitor';
 
 export type ConnectionState = 'checking' | 'connected' | 'error' | 'unconfigured';
 
@@ -79,6 +88,7 @@ interface AnddyContextValue {
   attachments: ChatAttachment[];
   addAttachment: (att: ChatAttachment) => void;
   pickAttachment: () => Promise<void>;
+  captureScreen: () => Promise<void>;
   removeAttachment: (idx: number) => void;
   connectionStatus: ModelConnectionStatus;
   recheckConnection: () => Promise<void>;
@@ -88,6 +98,7 @@ interface AnddyContextValue {
   togglePinChat: (id: string) => Promise<void>;
   deleteChat: (id: string) => Promise<void>;
   exportActiveChat: () => Promise<void>;
+  exportActiveChatPdf: () => Promise<void>;
 
   sendMessage: (prompt: string) => Promise<void>;
   queuedMessages: QueuedPromptItem[];
@@ -266,6 +277,42 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setActiveChat(created);
       setChats(await window.anddy.chats.list());
     })();
+  }, []);
+
+  useEffect(() => {
+    const unsubScreen = window.anddy.screen.onCaptured((att) => {
+      setAttachments((prev) => [...prev, att]);
+    });
+    const onShared = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ text?: string; imageDataUrl?: string; name?: string }>).detail;
+      if (!detail) return;
+      if (detail.imageDataUrl) {
+        setAttachments((prev) => [
+          ...prev,
+          {
+            name: detail.name || 'shared-image.png',
+            content: '[Image shared to Andy]',
+            kind: 'image',
+            mimeType: 'image/png',
+            dataUrl: detail.imageDataUrl,
+          },
+        ]);
+      } else if (detail.text) {
+        setAttachments((prev) => [
+          ...prev,
+          {
+            name: detail.name || 'shared-text.txt',
+            content: detail.text || '',
+            kind: 'text',
+          },
+        ]);
+      }
+    };
+    window.addEventListener('andy-shared-content', onShared);
+    return () => {
+      unsubScreen();
+      window.removeEventListener('andy-shared-content', onShared);
+    };
   }, []);
 
   useEffect(() => {
@@ -481,8 +528,21 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     await window.anddy.dialog.exportMarkdown(activeChat.title, `# ${activeChat.title}\n\n${md}`);
   }, [activeChat]);
 
+  const exportActiveChatPdf = useCallback(async () => {
+    if (!activeChat) return;
+    const md = activeChat.messages
+      .map((m) => `### ${m.role === 'user' ? 'You' : 'Andy'}\n\n${m.content}`)
+      .join('\n\n---\n\n');
+    await window.anddy.dialog.exportPdf(activeChat.title, `# ${activeChat.title}\n\n${md}`);
+  }, [activeChat]);
+
   const pickAttachment = useCallback(async () => {
     const att = await window.anddy.dialog.pickTextFile();
+    if (att) setAttachments((prev) => [...prev, att]);
+  }, []);
+
+  const captureScreen = useCallback(async () => {
+    const att = await window.anddy.screen.capture();
     if (att) setAttachments((prev) => [...prev, att]);
   }, []);
 
@@ -917,6 +977,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         attachments,
         addAttachment,
         pickAttachment,
+        captureScreen,
         removeAttachment,
         connectionStatus,
         recheckConnection,
@@ -925,6 +986,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         togglePinChat,
         deleteChat,
         exportActiveChat,
+        exportActiveChatPdf,
         sendMessage,
         queuedMessages,
         enqueueMessage,

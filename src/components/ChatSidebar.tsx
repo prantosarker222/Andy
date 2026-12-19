@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, MessageSquare, Pin, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
+import { Download, FileDown, MessageSquare, Pin, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
 import { useAnddyStore } from '../state/useAnddyStore';
 
 export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
@@ -12,6 +12,7 @@ export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
     togglePinChat,
     deleteChat,
     exportActiveChat,
+    exportActiveChatPdf,
     setActivePersona,
   } = useAnddyStore();
 
@@ -56,6 +57,14 @@ export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
           onClick={() => void exportActiveChat()}
         >
           <Download size={13} />
+        </button>
+        <button
+          className="btn"
+          title="Export active chat as PDF"
+          disabled={!activeChat || activeChat.messages.length === 0}
+          onClick={() => void exportActiveChatPdf()}
+        >
+          <FileDown size={13} />
         </button>
       </div>
 

@@ -15,6 +15,7 @@ import type {
   SiteMonitor,
   SkillItem,
   TaskItem,
+  WorkspaceCheckpointSummary,
 } from '../../shared/types';
 
 export interface SafeStorageLike {
@@ -188,6 +189,14 @@ const DEFAULT_SETTINGS: AnddySettings = {
     vision: 'profile-nvidia-vision',
     image: 'profile-nvidia-image',
   },
+  mcpServers: [],
+  githubRepo: 'prantosarker222/Andy',
+  githubPat: '',
+  autoFailover: true,
+  handsFreeVoice: false,
+  companionEnabled: false,
+  companionUrl: '',
+  companionToken: '',
 };
 
 export class AnddyStore {
@@ -204,6 +213,7 @@ export class AnddyStore {
   private memoryMdPath: string;
   private monitorsPath: string;
   private automationsPath: string;
+  private checkpointsDir: string;
   private safeStorage?: SafeStorageLike;
   private migrated = false;
   private activeWorkingDir = os.homedir();
@@ -222,6 +232,7 @@ export class AnddyStore {
     this.memoryMdPath = path.join(this.baseDir, 'MEMORY.md');
     this.monitorsPath = path.join(this.baseDir, 'monitors.json');
     this.automationsPath = path.join(this.baseDir, 'automations.json');
+    this.checkpointsDir = path.join(this.baseDir, 'checkpoints');
     this.safeStorage = safeStorage;
   }
 
@@ -239,6 +250,7 @@ export class AnddyStore {
     this.memoryMdPath = path.join(this.baseDir, 'MEMORY.md');
     this.monitorsPath = path.join(this.baseDir, 'monitors.json');
     this.automationsPath = path.join(this.baseDir, 'automations.json');
+    this.checkpointsDir = path.join(this.baseDir, 'checkpoints');
   }
 
   getActiveDataDir(): string {
@@ -387,6 +399,14 @@ export class AnddyStore {
         theme: parsed.theme === 'light' ? 'light' : 'dark',
         launchOnStartup: Boolean(parsed.launchOnStartup),
         roleAssignments: parsed.roleAssignments ?? DEFAULT_SETTINGS.roleAssignments,
+        mcpServers: Array.isArray(parsed.mcpServers) ? parsed.mcpServers : [],
+        githubRepo: typeof parsed.githubRepo === 'string' && parsed.githubRepo.trim() ? parsed.githubRepo : 'prantosarker222/Andy',
+        githubPat: parsed.githubPat ? this.decryptSecret(parsed.githubPat) : '',
+        autoFailover: parsed.autoFailover ?? true,
+        handsFreeVoice: Boolean(parsed.handsFreeVoice),
+        companionEnabled: Boolean(parsed.companionEnabled),
+        companionUrl: typeof parsed.companionUrl === 'string' ? parsed.companionUrl : '',
+        companionToken: parsed.companionToken ? this.decryptSecret(parsed.companionToken) : '',
       };
     } catch {
       const initial = structuredClone(DEFAULT_SETTINGS);
@@ -400,6 +420,8 @@ export class AnddyStore {
     await this.ensureDirs();
     const cleanedSettings: AnddySettings = {
       ...settings,
+      githubPat: sanitizeApiKey(settings.githubPat || ''),
+      companionToken: sanitizeApiKey(settings.companionToken || ''),
       profiles: settings.profiles.map((p) => ({
         ...p,
         apiKey: sanitizeApiKey(p.apiKey || ''),
@@ -407,6 +429,8 @@ export class AnddyStore {
     };
     const payload: AnddySettings = {
       ...cleanedSettings,
+      githubPat: cleanedSettings.githubPat ? this.encryptSecret(cleanedSettings.githubPat) : '',
+      companionToken: cleanedSettings.companionToken ? this.encryptSecret(cleanedSettings.companionToken) : '',
       profiles: cleanedSettings.profiles.map((p) => ({
         ...p,
         apiKey: this.encryptSecret(p.apiKey),
@@ -856,5 +880,120 @@ export class AnddyStore {
   async deleteAutomation(id: string): Promise<ScheduledJob[]> {
     const jobs = await this.listAutomations();
     return this.saveAutomations(jobs.filter((j) => j.id !== id));
+  }
+
+  // --- Multi-Turn Workspace Checkpoints ---
+  async listCheckpoints(): Promise<WorkspaceCheckpointSummary[]> {
+    await fs.mkdir(this.checkpointsDir, { recursive: true });
+    let files: string[];
+    try {
+      files = await fs.readdir(this.checkpointsDir);
+    } catch {
+      return [];
+    }
+    const items: WorkspaceCheckpointSummary[] = [];
+    for (const f of files) {
+      if (!f.endsWith('.json')) continue;
+      try {
+        const raw = await fs.readFile(path.join(this.checkpointsDir, f), 'utf8');
+        const parsed = JSON.parse(raw) as WorkspaceCheckpointSummary & { files?: Record<string, string> };
+        items.push({
+          id: parsed.id,
+          label: parsed.label,
+          fileCount: parsed.fileCount ?? Object.keys(parsed.files ?? {}).length,
+          createdAt: parsed.createdAt,
+        });
+      } catch {
+        // Ignore corrupt checkpoint
+      }
+    }
+    return items.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  async createCheckpoint(label = 'Manual Snapshot'): Promise<WorkspaceCheckpointSummary[]> {
+    await fs.mkdir(this.checkpointsDir, { recursive: true });
+    const rootDir = path.resolve(this.activeWorkingDir);
+    const skipDirs = new Set(['node_modules', '.git', '.andy', 'dist', 'dist-electron', 'release', '__pycache__', '.venv', 'build']);
+    const capturedFiles: Record<string, string> = {};
+    let count = 0;
+
+    const walk = async (dir: string) => {
+      if (count >= 150) return;
+      let entries;
+      try {
+        entries = await fs.readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        if (count >= 150) return;
+        if (skipDirs.has(e.name)) continue;
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          await walk(full);
+        } else if (e.isFile()) {
+          try {
+            const st = await fs.stat(full);
+            if (st.size > 256 * 1024) continue;
+            const buf = await fs.readFile(full);
+            let isBin = false;
+            for (let i = 0; i < Math.min(buf.length, 512); i++) {
+              if (buf[i] === 0) { isBin = true; break; }
+            }
+            if (isBin) continue;
+            const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+            capturedFiles[rel] = buf.toString('utf8');
+            count += 1;
+          } catch {
+            // Skip unreadable
+          }
+        }
+      }
+    };
+
+    await walk(rootDir);
+    const id = `chk_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`;
+    const record = {
+      id,
+      label: label.trim() || 'Snapshot',
+      fileCount: count,
+      createdAt: Date.now(),
+      files: capturedFiles,
+    };
+    await fs.writeFile(path.join(this.checkpointsDir, `${id}.json`), JSON.stringify(record), 'utf8');
+
+    // Keep last 20 checkpoints
+    const all = await this.listCheckpoints();
+    for (const stale of all.slice(20)) {
+      await fs.unlink(path.join(this.checkpointsDir, `${stale.id}.json`)).catch(() => {});
+    }
+    return this.listCheckpoints();
+  }
+
+  async restoreCheckpoint(id: string): Promise<{ ok: boolean; restoredFiles: number; message: string }> {
+    const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '');
+    const filePath = path.join(this.checkpointsDir, `${safeId}.json`);
+    const raw = await fs.readFile(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as { label: string; files: Record<string, string> };
+    const rootDir = path.resolve(this.activeWorkingDir);
+    let restoredFiles = 0;
+    for (const [rel, content] of Object.entries(parsed.files ?? {})) {
+      const target = path.resolve(rootDir, rel);
+      if (!target.startsWith(rootDir)) continue;
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, content, 'utf8');
+      restoredFiles += 1;
+    }
+    return {
+      ok: true,
+      restoredFiles,
+      message: `Restored ${restoredFiles} file(s) from "${parsed.label}".`,
+    };
+  }
+
+  async deleteCheckpoint(id: string): Promise<WorkspaceCheckpointSummary[]> {
+    const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '');
+    await fs.unlink(path.join(this.checkpointsDir, `${safeId}.json`)).catch(() => {});
+    return this.listCheckpoints();
   }
 }

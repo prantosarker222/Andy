@@ -1,5 +1,6 @@
 import type { ModelProfile } from '../../shared/types';
 import { sanitizeApiKey } from '../storage/store';
+import { transcribeWithOfflineWhisper } from './offlineWhisper';
 
 export type VoiceLanguage = 'bn' | 'en' | 'auto';
 
@@ -138,8 +139,9 @@ export async function transcribeAudioWithApi(params: {
   language: VoiceLanguage;
   activeProfile: ModelProfile;
   allProfiles: ModelProfile[];
+  userDataDir?: string;
 }): Promise<TranscribeAudioResult> {
-  const { audioBase64, mimeType, language, activeProfile, allProfiles } = params;
+  const { audioBase64, mimeType, language, activeProfile, allProfiles, userDataDir } = params;
   if (!audioBase64) {
     return { ok: false, text: '', error: 'Empty audio recording.' };
   }
@@ -154,11 +156,26 @@ export async function transcribeAudioWithApi(params: {
   const candidates = [activeProfile, ...allProfiles.filter((p) => p.id !== activeProfile.id)].filter(isSttCapable);
 
   if (candidates.length === 0) {
+    if (userDataDir) {
+      const offlineRes = await transcribeWithOfflineWhisper({
+        userDataDir,
+        audioBase64,
+        language,
+      });
+      if (offlineRes.ok) return offlineRes;
+      return {
+        ok: false,
+        text: '',
+        error:
+          offlineRes.error ||
+          'No cloud STT key (Gemini/Groq/OpenAI) configured and Offline Voice Engine is not installed. Go to Settings → General to download Offline Whisper, or add a Gemini/Groq/OpenAI key.',
+      };
+    }
     return {
       ok: false,
       text: '',
       error:
-        'NVIDIA NIM does not host a REST Speech-to-Text endpoint. Add a Google Gemini, Groq, or OpenAI API key in Settings → API Models to enable Bangla/English Voice Typing.',
+        'NVIDIA NIM does not host a REST Speech-to-Text endpoint. Add a Google Gemini, Groq, or OpenAI API key in Settings → API Models (or install Offline Whisper in Settings → General) to enable Bangla/English Voice Typing.',
     };
   }
 
@@ -170,6 +187,15 @@ export async function transcribeAudioWithApi(params: {
         : await transcribeWithOpenAiWhisper(prof, audioBase64, mimeType, language);
     if (res.ok) return res;
     if (res.error) lastError = res.error;
+  }
+
+  if (userDataDir) {
+    const offlineRes = await transcribeWithOfflineWhisper({
+      userDataDir,
+      audioBase64,
+      language,
+    });
+    if (offlineRes.ok) return offlineRes;
   }
 
   return { ok: false, text: '', error: lastError };

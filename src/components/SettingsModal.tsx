@@ -3,18 +3,30 @@ import { CheckCircle2, ClipboardPaste, Eye, EyeOff, Loader2, Plus, RefreshCw, Tr
 import {
   AnddySettings,
   ApiProtocol,
+  CompanionBridgeStatus,
+  DiscoveredLocalModelInfo,
+  McpServerConfig,
   MODEL_PRESETS,
   ModelCapability,
   ModelPreset,
   ModelProfile,
+  OfflineVoiceStatus,
   Persona,
 } from '../../shared/types';
 import { useAnddyStore } from '../state/useAnddyStore';
 
+const MCP_PRESETS: Array<{ name: string; command: string; args: string[] }> = [
+  { name: 'Filesystem', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '.'] },
+  { name: 'Fetch Web', command: 'npx', args: ['-y', '@modelcontextprotocol/server-fetch'] },
+  { name: 'Memory', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'] },
+  { name: 'GitHub', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'] },
+  { name: 'Playwright', command: 'npx', args: ['-y', '@playwright/mcp@latest'] },
+];
+
 export const SettingsModal: React.FC = () => {
   const { settings, showSettings, setShowSettings, saveSettings, setShowCommandPalette, toggleTheme, toggleAlwaysOnTop } =
     useAnddyStore();
-  const [tab, setTab] = useState<'models' | 'personas' | 'general'>('models');
+  const [tab, setTab] = useState<'models' | 'personas' | 'mcp' | 'general'>('models');
   const [draft, setDraft] = useState<AnddySettings | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState('');
   const [selectedPersonaId, setSelectedPersonaId] = useState('');
@@ -28,9 +40,22 @@ export const SettingsModal: React.FC = () => {
   const [appVersion, setAppVersion] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateMsg, setUpdateMsg] = useState<{ text: string; url?: string } | null>(null);
+  const [offlineVoice, setOfflineVoice] = useState<OfflineVoiceStatus | null>(null);
+  const [installingVoice, setInstallingVoice] = useState(false);
+  const [mcpName, setMcpName] = useState('');
+  const [mcpTransport, setMcpTransport] = useState<'stdio' | 'http'>('stdio');
+  const [mcpCommand, setMcpCommand] = useState('npx');
+  const [mcpArgs, setMcpArgs] = useState('-y @modelcontextprotocol/server-filesystem .');
+  const [mcpUrl, setMcpUrl] = useState('');
+  const [mcpInspectResult, setMcpInspectResult] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [localModels, setLocalModels] = useState<DiscoveredLocalModelInfo[]>([]);
+  const [scanningLocal, setScanningLocal] = useState(false);
+  const [companionStatus, setCompanionStatus] = useState<CompanionBridgeStatus | null>(null);
 
   useEffect(() => {
     void window.anddy.app.getVersion().then(setAppVersion).catch(() => {});
+    void window.anddy.voice.getOfflineStatus().then(setOfflineVoice).catch(() => {});
+    void window.anddy.companion.getStatus().then(setCompanionStatus).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -211,6 +236,12 @@ export const SettingsModal: React.FC = () => {
               Personas
             </button>
             <button
+              className={`pill-btn ${tab === 'mcp' ? 'active' : ''}`}
+              onClick={() => setTab('mcp')}
+            >
+              MCP Servers
+            </button>
+            <button
               className={`pill-btn ${tab === 'general' ? 'active' : ''}`}
               onClick={() => setTab('general')}
             >
@@ -276,7 +307,7 @@ export const SettingsModal: React.FC = () => {
             <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Updates</div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '0.7.0'}</strong>
+                Installed Version: <strong>v{appVersion || '0.9.0'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -319,6 +350,60 @@ export const SettingsModal: React.FC = () => {
               )}
             </div>
 
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>
+              Offline Voice Typing (Bangla & English Whisper)
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '10px 12px',
+                borderRadius: 8,
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-elevated)',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                {offlineVoice?.installed ? (
+                  <span style={{ color: 'var(--teal)', fontWeight: 600 }}>
+                    Offline Whisper Engine Installed (Works without any Voice API key)
+                  </span>
+                ) : (
+                  <span>
+                    Optional ~150 MB local Whisper fallback (whisper.cpp + ggml-base) for Bangla & English voice input without Gemini/OpenAI keys.
+                  </span>
+                )}
+              </div>
+              <button
+                className="btn btn-sm btn-primary"
+                disabled={installingVoice}
+                onClick={async () => {
+                  setInstallingVoice(true);
+                  try {
+                    const nextStatus = await window.anddy.voice.installOffline();
+                    setOfflineVoice(nextStatus);
+                  } catch (err) {
+                    setStatus({
+                      ok: false,
+                      text: `Offline voice install failed: ${err instanceof Error ? err.message : String(err)}`,
+                    });
+                  } finally {
+                    setInstallingVoice(false);
+                  }
+                }}
+              >
+                {installingVoice && <Loader2 size={12} className="spin" />}
+                {offlineVoice?.installed
+                  ? 'Reinstall Offline Voice'
+                  : installingVoice
+                    ? 'Downloading (~150MB)...'
+                    : 'Download Offline Voice'}
+              </button>
+            </div>
+
             <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Agent Behavior</div>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
               <input
@@ -344,6 +429,72 @@ export const SettingsModal: React.FC = () => {
               />
               Hermes Brain Auto-Learn (Save preferences & skills automatically)
             </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={draft.autoFailover ?? true}
+                onChange={(e) => setDraft({ ...draft, autoFailover: e.target.checked })}
+              />
+              Smart Auto-Failover (Automatically switch to backup/local model if primary API fails)
+            </label>
+
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>
+              Phone ↔ PC Companion Bridge (QR Pairing)
+            </div>
+            <div
+              style={{
+                padding: 12,
+                borderRadius: 10,
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-elevated)',
+                display: 'flex',
+                gap: 14,
+                alignItems: 'center',
+                flexWrap: 'wrap',
+              }}
+            >
+              {companionStatus?.qrDataUrl && (
+                <img
+                  src={companionStatus.qrDataUrl}
+                  alt="Andy Companion QR Code"
+                  style={{ width: 96, height: 96, borderRadius: 8, background: '#fff', padding: 4 }}
+                />
+              )}
+              <div style={{ flex: 1, minWidth: 200, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                  {companionStatus?.running ? (
+                    <>
+                      <div>
+                        <strong style={{ color: 'var(--teal)' }}>Bridge Active</strong> at{' '}
+                        <code>{companionStatus.urls[0]}</code>
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                        Token: <code>{companionStatus.token}</code>
+                      </div>
+                    </>
+                  ) : (
+                    'Start the local Wi-Fi bridge to control Andy PC, view live chats, and approve commands from Andy Mobile.'
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  {companionStatus?.running ? (
+                    <button
+                      className="btn btn-sm btn-danger"
+                      onClick={async () => setCompanionStatus(await window.anddy.companion.stop())}
+                    >
+                      Stop Companion Bridge
+                    </button>
+                  ) : (
+                    <button
+                      className="btn btn-sm btn-primary"
+                      onClick={async () => setCompanionStatus(await window.anddy.companion.start())}
+                    >
+                      Start Companion Bridge & Generate QR
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
 
             <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Per-Role Model Pinning</div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
@@ -378,6 +529,189 @@ export const SettingsModal: React.FC = () => {
                 </label>
               ))}
             </div>
+          </div>
+        ) : tab === 'mcp' ? (
+          <div style={{ flex: 1, padding: 20, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>Model Context Protocol (MCP) Servers</div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+              Connect external Stdio commands or HTTP JSON-RPC MCP servers so Andy can automatically discover and invoke their tools.
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>1-Click Presets:</span>
+              {MCP_PRESETS.map((preset) => (
+                <button
+                  key={preset.name}
+                  className="pill-btn"
+                  style={{ height: 24, fontSize: 11 }}
+                  onClick={() => {
+                    const entry: McpServerConfig = {
+                      id: `mcp_${preset.name.toLowerCase().replace(/[^a-z0-9]/g, '')}_${Date.now().toString(36).slice(-4)}`,
+                      name: preset.name,
+                      transport: 'stdio',
+                      command: preset.command,
+                      args: preset.args,
+                      enabled: true,
+                    };
+                    setDraft({ ...draft, mcpServers: [...(draft.mcpServers ?? []), entry] });
+                  }}
+                >
+                  <Plus size={11} /> {preset.name}
+                </button>
+              ))}
+            </div>
+            <div
+              style={{
+                padding: 12,
+                borderRadius: 10,
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-elevated)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, minWidth: 160 }}
+                  placeholder="Server name (e.g. filesystem)"
+                  value={mcpName}
+                  onChange={(e) => setMcpName(e.target.value)}
+                />
+                <select
+                  className="select"
+                  value={mcpTransport}
+                  onChange={(e) => setMcpTransport(e.target.value === 'http' ? 'http' : 'stdio')}
+                >
+                  <option value="stdio">Stdio Command</option>
+                  <option value="http">HTTP Endpoint</option>
+                </select>
+              </div>
+              {mcpTransport === 'stdio' ? (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <input
+                    className="input"
+                    style={{ width: 140 }}
+                    placeholder="Command (e.g. npx)"
+                    value={mcpCommand}
+                    onChange={(e) => setMcpCommand(e.target.value)}
+                  />
+                  <input
+                    className="input"
+                    style={{ flex: 1, minWidth: 220 }}
+                    placeholder="Args separated by space"
+                    value={mcpArgs}
+                    onChange={(e) => setMcpArgs(e.target.value)}
+                  />
+                </div>
+              ) : (
+                <input
+                  className="input"
+                  placeholder="https://example.com/mcp"
+                  value={mcpUrl}
+                  onChange={(e) => setMcpUrl(e.target.value)}
+                />
+              )}
+              <div>
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() => {
+                    const name = mcpName.trim();
+                    if (!name) return;
+                    const entry: McpServerConfig = {
+                      id: `mcp_${Date.now().toString(36)}`,
+                      name,
+                      transport: mcpTransport,
+                      command: mcpTransport === 'stdio' ? mcpCommand.trim() : undefined,
+                      args: mcpTransport === 'stdio' ? mcpArgs.trim().split(/\s+/).filter(Boolean) : undefined,
+                      url: mcpTransport === 'http' ? mcpUrl.trim() : undefined,
+                      enabled: true,
+                    };
+                    setDraft({ ...draft, mcpServers: [...(draft.mcpServers ?? []), entry] });
+                    setMcpName('');
+                  }}
+                >
+                  <Plus size={13} /> Add MCP Server
+                </button>
+              </div>
+            </div>
+
+            {(draft.mcpServers ?? []).length === 0 ? (
+              <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>No MCP servers configured yet.</div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {(draft.mcpServers ?? []).map((srv) => {
+                  const res = mcpInspectResult[srv.id];
+                  return (
+                    <div
+                      key={srv.id}
+                      style={{
+                        padding: 10,
+                        borderRadius: 8,
+                        border: '1px solid var(--border-subtle)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <input
+                          type="checkbox"
+                          checked={srv.enabled}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              mcpServers: (draft.mcpServers ?? []).map((item) =>
+                                item.id === srv.id ? { ...item, enabled: e.target.checked } : item,
+                              ),
+                            })
+                          }
+                        />
+                        <strong style={{ fontSize: 13 }}>{srv.name}</strong>
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)', flex: 1 }}>
+                          {srv.transport === 'stdio' ? `${srv.command} ${(srv.args ?? []).join(' ')}` : srv.url}
+                        </span>
+                        <button
+                          className="btn btn-sm"
+                          onClick={async () => {
+                            const r = await window.anddy.mcp.listTools(srv);
+                            setMcpInspectResult((prev) => ({
+                              ...prev,
+                              [srv.id]: r.ok
+                                ? {
+                                    ok: true,
+                                    text:
+                                      r.tools.length > 0
+                                        ? `${r.tools.length} tool(s): ${r.tools.map((t) => t.name).join(', ')}`
+                                        : 'Connected (0 tools advertised)',
+                                  }
+                                : { ok: false, text: r.error || 'Connection failed' },
+                            }));
+                          }}
+                        >
+                          Test & Discover
+                        </button>
+                        <button
+                          className="icon-btn"
+                          title="Delete server"
+                          onClick={() =>
+                            setDraft({
+                              ...draft,
+                              mcpServers: (draft.mcpServers ?? []).filter((item) => item.id !== srv.id),
+                            })
+                          }
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                      {res && (
+                        <div style={{ fontSize: 11.5, color: res.ok ? 'var(--teal)' : '#fca5a5' }}>{res.text}</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         ) : tab === 'models' ? (
           <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
@@ -420,6 +754,56 @@ export const SettingsModal: React.FC = () => {
                       </button>
                     )}
                   </div>
+                ))}
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                  <span style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                    Local Models
+                  </span>
+                  <button
+                    className="btn btn-sm"
+                    style={{ height: 22, fontSize: 10.5 }}
+                    disabled={scanningLocal}
+                    onClick={async () => {
+                      setScanningLocal(true);
+                      try {
+                        setLocalModels(await window.anddy.llm.discoverLocal());
+                      } finally {
+                        setScanningLocal(false);
+                      }
+                    }}
+                  >
+                    {scanningLocal ? <Loader2 size={10} className="spin" /> : <RefreshCw size={10} />} Scan
+                  </button>
+                </div>
+                {localModels.map((lm) => (
+                  <button
+                    key={`${lm.provider}-${lm.model}`}
+                    className="btn btn-sm"
+                    style={{ width: '100%', justifyContent: 'flex-start', marginBottom: 4 }}
+                    onClick={() => {
+                      const created: ModelProfile = {
+                        id: `profile_${Date.now().toString(36)}`,
+                        name: lm.name,
+                        protocol: 'openai-compatible',
+                        capability: 'text',
+                        baseUrl: lm.baseUrl,
+                        apiKey: '',
+                        model: lm.model,
+                        temperature: 0.4,
+                      };
+                      setDraft({
+                        ...draft,
+                        profiles: [...draft.profiles, created],
+                        activeProfileId: created.id,
+                      });
+                      selectProfile(created.id);
+                    }}
+                  >
+                    <Plus size={12} /> {lm.name}
+                  </button>
                 ))}
               </div>
 
@@ -714,170 +1098,13 @@ export const SettingsModal: React.FC = () => {
             justifyContent: 'space-between',
           }}
         >
-          {tab === 'general' ? (
-          <div style={{ flex: 1, padding: 20, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ fontWeight: 600, fontSize: 14 }}>Appearance & Window</div>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button
-                className={`btn ${draft.theme !== 'light' ? 'btn-primary' : ''}`}
-                onClick={() => {
-                  setDraft({ ...draft, theme: 'dark' });
-                  if (settings?.theme === 'light') void toggleTheme();
-                }}
-              >
-                Dark Theme (Black)
-              </button>
-              <button
-                className={`btn ${draft.theme === 'light' ? 'btn-primary' : ''}`}
-                onClick={() => {
-                  setDraft({ ...draft, theme: 'light' });
-                  if (settings?.theme !== 'light') void toggleTheme();
-                }}
-              >
-                White (Light) Theme
-              </button>
-              <button
-                className={`btn ${draft.alwaysOnTop ? 'btn-primary' : ''}`}
-                onClick={() => {
-                  setDraft({ ...draft, alwaysOnTop: !draft.alwaysOnTop });
-                  void toggleAlwaysOnTop();
-                }}
-              >
-                {draft.alwaysOnTop ? 'Pinned Always on Top' : 'Pin Always on Top'}
-              </button>
-              <button
-                className="btn"
-                onClick={() => {
-                  setShowSettings(false);
-                  setShowCommandPalette(true);
-                }}
-              >
-                Command Palette (Ctrl+K)
-              </button>
-            </div>
-
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-              <input
-                type="checkbox"
-                checked={Boolean(draft.launchOnStartup)}
-                onChange={(e) => setDraft({ ...draft, launchOnStartup: e.target.checked })}
-              />
-              Start Andy on Windows Boot (Minimized in System Tray)
-            </label>
-
-            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Updates</div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '0.7.0'}</strong>
-              </span>
-              <button
-                className="btn btn-sm"
-                disabled={checkingUpdate}
-                onClick={async () => {
-                  setCheckingUpdate(true);
-                  setUpdateMsg(null);
-                  try {
-                    const res = await window.anddy.app.checkForUpdate();
-                    if (res.error) {
-                      setUpdateMsg({ text: `Update check failed: ${res.error}` });
-                    } else if (res.hasUpdate) {
-                      setUpdateMsg({
-                        text: `New version v${res.latestVersion} available!`,
-                        url: res.downloadUrl || res.releaseUrl,
-                      });
-                    } else {
-                      setUpdateMsg({ text: `You are on the latest version (v${res.currentVersion}).` });
-                    }
-                  } finally {
-                    setCheckingUpdate(false);
-                  }
-                }}
-              >
-                {checkingUpdate && <Loader2 size={12} className="spin" />} Check for Updates
-              </button>
-              {updateMsg && (
-                <span style={{ fontSize: 12, color: updateMsg.url ? 'var(--teal)' : 'var(--text-secondary)' }}>
-                  {updateMsg.text}{' '}
-                  {updateMsg.url && (
-                    <button
-                      className="btn btn-primary btn-sm"
-                      style={{ marginLeft: 6 }}
-                      onClick={() => void window.anddy.app.openExternal(updateMsg.url!)}
-                    >
-                      Download Update
-                    </button>
-                  )}
-                </span>
-              )}
-            </div>
-
-            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Agent Behavior</div>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-              <input
-                type="checkbox"
-                checked={draft.enableAssistantTools}
-                onChange={(e) => setDraft({ ...draft, enableAssistantTools: e.target.checked })}
-              />
-              Enable Autonomous Agent Tools (Files, Terminal, Browser, Vision, Media Gen)
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-              <input
-                type="checkbox"
-                checked={draft.autoApproveActions}
-                onChange={(e) => setDraft({ ...draft, autoApproveActions: e.target.checked })}
-              />
-              Auto-Run Commands Without Asking Approval
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-              <input
-                type="checkbox"
-                checked={draft.autoLearnBrain}
-                onChange={(e) => setDraft({ ...draft, autoLearnBrain: e.target.checked })}
-              />
-              Hermes Brain Auto-Learn (Save preferences & skills automatically)
-            </label>
-
-            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Per-Role Model Pinning</div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-              {(
-                [
-                  ['research', 'Research Specialist'],
-                  ['coder', 'Fast Coder'],
-                  ['vision', 'Vision Analyzer'],
-                  ['image', 'Image Generator'],
-                  ['video', 'Video Generator'],
-                ] as const
-              ).map(([roleKey, label]) => (
-                <label key={roleKey} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{label}</span>
-                  <select
-                    className="select"
-                    value={draft.roleAssignments?.[roleKey] || ''}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        roleAssignments: { ...(draft.roleAssignments ?? {}), [roleKey]: e.target.value || undefined },
-                      })
-                    }
-                  >
-                    <option value="">Auto (Best Available)</option>
-                    {draft.profiles.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({p.model})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ))}
-            </div>
-          </div>
-        ) : tab === 'models' ? (
+          {tab === 'models' ? (
             <button className="btn" onClick={() => void handleTest()} disabled={testing}>
               {testing && <Loader2 size={14} className="spin" />} Test Connection
             </button>
           ) : (
             <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              Global hotkey: Ctrl+Shift+Space
+              Shortcuts: Ctrl+Shift+Space (Window) • Ctrl+Shift+S (Capture) • Ctrl+Shift+M (Voice)
             </span>
           )}
           <div style={{ display: 'flex', gap: 8 }}>

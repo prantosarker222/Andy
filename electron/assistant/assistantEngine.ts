@@ -32,7 +32,9 @@ import {
 import { streamCompletion } from '../llm/client';
 import { generateImageWithProfile, generateVideoWithProfile } from '../llm/mediaGenerator';
 import type { LlmMessage, LlmToolDefinition } from '../llm/types';
+import { McpManager } from '../mcp/mcpManager';
 import type { SiteMonitorService } from '../monitor/siteMonitor';
+import { extractDocumentText } from '../parsers/docReader';
 import { AnddyStore } from '../storage/store';
 import { analyzeImageWithNemotronPipeline, isNativelyMultimodalProfile } from '../vision/visionAnalyzer';
 import { computeLineDiff } from './diffUtil';
@@ -628,6 +630,7 @@ export interface AssistantEngineDeps {
   browserController?: WebBrowserController;
   monitorService?: SiteMonitorService;
   schedulerService?: AutomationSchedulerService;
+  mcpManager?: McpManager;
 }
 
 interface PendingApproval {
@@ -994,10 +997,16 @@ export class AssistantEngine {
   private pendingApprovals = new Map<string, PendingApproval>();
   private sessionAutoApprove = new Set<string>();
   private schedulerService?: AutomationSchedulerService;
+  private mcpManager: McpManager;
 
   constructor(deps: AssistantEngineDeps) {
     this.deps = deps;
     this.schedulerService = deps.schedulerService;
+    this.mcpManager = deps.mcpManager ?? new McpManager();
+  }
+
+  getMcpManager(): McpManager {
+    return this.mcpManager;
   }
 
   setSchedulerService(svc: AutomationSchedulerService) {
@@ -1022,6 +1031,7 @@ export class AssistantEngine {
     for (const id of Array.from(this.activeControllers.keys())) {
       this.stop(id);
     }
+    this.mcpManager.disposeAll();
   }
 
   resolveApproval(approvalId: string, decision: ApprovalDecision) {
@@ -1363,7 +1373,11 @@ ${transcript}`;
       .join('\n');
 
     const streamFn = this.deps.llmStreamFn ?? streamCompletion;
-    const tools = settings.enableAssistantTools ? ASSISTANT_TOOLS : undefined;
+    const mcpTools =
+      settings.enableAssistantTools && (settings.mcpServers?.length ?? 0) > 0
+        ? await this.mcpManager.collectEnabledTools(settings.mcpServers ?? []).catch(() => [])
+        : [];
+    const tools = settings.enableAssistantTools ? [...ASSISTANT_TOOLS, ...mcpTools] : undefined;
     const systemPrompt = buildSystemPrompt({
       basePrompt: persona.systemPrompt,
       workingDirectory: settings.workingDirectory,
@@ -1401,6 +1415,7 @@ ${transcript}`;
     const maxSteps = mode === 'goal' ? 80 : 45;
     let consecutiveNudges = 0;
     let planArtifactCreatedInTurn: string | undefined;
+    let checkpointSavedInTurn = false;
     const continuationTurns: LlmMessage[] = [];
 
     try {
@@ -1408,6 +1423,25 @@ ${transcript}`;
         if (controller.signal.aborted) break;
 
         const latestBeforeTurn = await this.deps.store.getSettings();
+
+        // Auto-compact very long conversations before hitting model context window limits
+        const preCheckMsgs = buildLlmMessages(chat, systemPrompt, continuationTurns, passNativeImages);
+        const estimatedChars = preCheckMsgs.reduce((acc, m) => acc + (m.content?.length || 0), 0);
+        if (estimatedChars > 320_000 && chat.messages.length > 6) {
+          this.deps.emit({
+            type: 'focus_update',
+            chatId: chat.id,
+            focusText: 'Auto-compacting long conversation context...',
+          });
+          try {
+            await this.deps.store.saveChat(chat);
+            const compacted = await this.compactChat(chat.id);
+            chat.messages = compacted.messages;
+          } catch {
+            // Non-fatal: continue with uncompacted history if summary call fails
+          }
+        }
+
         const assistantMsg: ChatMessage = {
           id: `msg_${crypto.randomUUID().slice(0, 8)}`,
           role: 'assistant',
@@ -1422,21 +1456,74 @@ ${transcript}`;
         // Remove the empty trailing assistant message just pushed; keep any prior continuationTurns
         llmMsgs.splice(llmMsgs.length - continuationTurns.length - 1, 1);
 
-        const res = await streamFn(
-          profile,
-          { messages: llmMsgs, tools, thinkingEffort: latestBeforeTurn.thinkingEffort },
-          {
-            onTextDelta: (delta) => {
-              assistantMsg.content += delta;
-              this.deps.emit({ type: 'text_delta', chatId: chat.id, messageId: assistantMsg.id, delta });
+        let activeCallProfile = profile;
+        let res;
+        try {
+          res = await streamFn(
+            activeCallProfile,
+            { messages: llmMsgs, tools, thinkingEffort: latestBeforeTurn.thinkingEffort },
+            {
+              onTextDelta: (delta) => {
+                assistantMsg.content += delta;
+                this.deps.emit({ type: 'text_delta', chatId: chat.id, messageId: assistantMsg.id, delta });
+              },
+              onThinkingDelta: (delta) => {
+                assistantMsg.thinking = (assistantMsg.thinking || '') + delta;
+                this.deps.emit({ type: 'thinking_delta', chatId: chat.id, messageId: assistantMsg.id, delta });
+              },
             },
-            onThinkingDelta: (delta) => {
-              assistantMsg.thinking = (assistantMsg.thinking || '') + delta;
-              this.deps.emit({ type: 'thinking_delta', chatId: chat.id, messageId: assistantMsg.id, delta });
-            },
-          },
-          controller.signal,
-        );
+            controller.signal,
+          );
+        } catch (primaryErr) {
+          if (
+            controller.signal.aborted ||
+            (primaryErr instanceof DOMException && primaryErr.name === 'AbortError') ||
+            latestBeforeTurn.autoFailover === false
+          ) {
+            throw primaryErr;
+          }
+          const backupProfiles = latestBeforeTurn.profiles.filter(
+            (p) =>
+              p.id !== activeCallProfile.id &&
+              (p.capability ?? 'text') === 'text' &&
+              (Boolean(p.apiKey?.trim()) ||
+                p.baseUrl.includes('127.0.0.1') ||
+                p.baseUrl.includes('localhost')),
+          );
+          if (backupProfiles.length === 0) throw primaryErr;
+
+          let recovered = false;
+          for (const backup of backupProfiles.slice(0, 2)) {
+            this.deps.emit({
+              type: 'focus_update',
+              chatId: chat.id,
+              focusText: `Failover: retrying with ${backup.name}...`,
+            });
+            try {
+              res = await streamFn(
+                backup,
+                { messages: llmMsgs, tools, thinkingEffort: latestBeforeTurn.thinkingEffort },
+                {
+                  onTextDelta: (delta) => {
+                    assistantMsg.content += delta;
+                    this.deps.emit({ type: 'text_delta', chatId: chat.id, messageId: assistantMsg.id, delta });
+                  },
+                  onThinkingDelta: (delta) => {
+                    assistantMsg.thinking = (assistantMsg.thinking || '') + delta;
+                    this.deps.emit({ type: 'thinking_delta', chatId: chat.id, messageId: assistantMsg.id, delta });
+                  },
+                },
+                controller.signal,
+              );
+              activeCallProfile = backup;
+              recovered = true;
+              break;
+            } catch {
+              // Try next backup profile
+            }
+          }
+          if (!recovered || !res) throw primaryErr;
+        }
 
         if (!res.toolCalls || res.toolCalls.length === 0) {
           if (mode === 'plan') {
@@ -1495,6 +1582,11 @@ ${transcript}`;
               activity.status = 'error';
               activity.result = `Blocked in Planning Mode: "${tc.name}" requires plan approval first. Create a plan with create_artifact(kind="plan") and update_steps, then let the user approve.`;
             } else {
+              if (!checkpointSavedInTurn && (tc.name === 'write_file' || tc.name === 'edit_file')) {
+                checkpointSavedInTurn = true;
+                const labelHint = (lastUserMsg?.content || 'Agent edit').replace(/\s+/g, ' ').slice(0, 36);
+                await this.deps.store.createCheckpoint(`Auto: ${labelHint}`).catch(() => {});
+              }
               await this.executeTool({
                 chat,
                 messageId: assistantMsg.id,
@@ -2165,6 +2257,20 @@ ${transcript}`;
 
       case 'read_file': {
         const filePath = resolveTargetPath(workingDir, String(args.path ?? ''));
+        const ext = path.extname(filePath).toLowerCase();
+        if (ext === '.pdf' || ext === '.docx') {
+          const extracted = await extractDocumentText(filePath);
+          const lines = extracted.text.split(/\r?\n/);
+          const start = typeof args.startLine === 'number' ? Math.max(1, args.startLine) : 1;
+          const end = typeof args.endLine === 'number' ? Math.min(lines.length, args.endLine) : lines.length;
+          const header =
+            extracted.kind === 'pdf' && extracted.pages
+              ? `[PDF (${extracted.pages} pages) — ${path.basename(filePath)}]\n\n`
+              : `[${extracted.kind.toUpperCase()} — ${path.basename(filePath)}]\n\n`;
+          activity.status = 'completed';
+          activity.result = header + lines.slice(start - 1, end).join('\n').slice(0, 60_000);
+          return;
+        }
         const buf = await fs.readFile(filePath);
         if (looksBinary(buf)) {
           activity.status = 'completed';
@@ -2550,8 +2656,20 @@ ${transcript}`;
         return;
       }
 
-      default:
+      default: {
+        if (this.mcpManager.hasTool(activity.name)) {
+          const latestSettings = await this.deps.store.getSettings();
+          const resultText = await this.mcpManager.callTool(
+            activity.name,
+            args,
+            latestSettings.mcpServers ?? [],
+          );
+          activity.status = 'completed';
+          activity.result = resultText.slice(0, 60_000);
+          return;
+        }
         throw new Error(`Unknown tool: ${activity.name}`);
+      }
     }
   }
 }

@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  desktopCapturer,
   dialog,
   globalShortcut,
   ipcMain,
@@ -9,10 +10,12 @@ import {
   nativeImage,
   Notification,
   safeStorage,
+  screen,
   session,
   shell,
   Tray,
 } from 'electron';
+import QRCode from 'qrcode';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -24,25 +27,34 @@ import type {
   ApprovalDecision,
   ChatAttachment,
   ChatSession,
+  McpServerConfig,
   MemoryCategory,
   ModelProfile,
   WorkspaceEntry,
 } from '../shared/types';
 import { AssistantEngine, runPowerShellCommand } from './assistant/assistantEngine';
 import { AutomationSchedulerService } from './automation/schedulerService';
+import { recordInteractiveBrowserSession } from './browser/recorder';
 import { WebBrowserController } from './browser/webAgent';
+import { CompanionBridgeServer } from './companion/companionServer';
+import { getGitWorkspaceStatus, syncWorkspaceToGitHub } from './github/gitSync';
 import { importSkillsFromGitHub } from './github/githubInspector';
 import { listModels, testConnection } from './llm/client';
+import { discoverLocalModels } from './llm/localDiscovery';
+import { getOfflineWhisperStatus, installOfflineWhisper } from './llm/offlineWhisper';
 import { transcribeAudioWithApi, type VoiceLanguage } from './llm/speechToText';
 import { SiteMonitorService } from './monitor/siteMonitor';
+import { extractDocumentText } from './parsers/docReader';
 import { migrateLegacyLocalStateSync } from './storage/legacyMigration';
 import { AnddyStore } from './storage/store';
+import { searchProjectText } from './workspace/projectSearch';
 
 // Migrate legacy `%APPDATA%/anddy/Local State` BEFORE `app.whenReady()` so Chromium
 // OSCrypt initializes with the key that encrypted pre-rename API keys.
 migrateLegacyLocalStateSync(app.getPath('userData'));
 
 let mainWindow: BrowserWindow | null = null;
+let hudWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
 let terminalCwd = '';
@@ -52,10 +64,102 @@ let engine: AssistantEngine;
 let browserController: WebBrowserController;
 let monitorService: SiteMonitorService;
 let schedulerService: AutomationSchedulerService;
+let companionServer: CompanionBridgeServer;
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function markdownToPrintableHtml(title: string, content: string): string {
+  const isHtml = /^\s*<(?:!doctype|html|div|h1|body)/i.test(content);
+  if (isHtml) return content;
+
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  const htmlLines: string[] = [];
+  let inCode = false;
+  for (const line of lines) {
+    if (line.trim().startsWith('```')) {
+      if (!inCode) {
+        inCode = true;
+        htmlLines.push('<pre><code>');
+      } else {
+        inCode = false;
+        htmlLines.push('</code></pre>');
+      }
+      continue;
+    }
+    if (inCode) {
+      htmlLines.push(escapeHtml(line) + '\n');
+      continue;
+    }
+    if (line.startsWith('### ')) {
+      htmlLines.push(`<h3>${escapeHtml(line.slice(4))}</h3>`);
+    } else if (line.startsWith('## ')) {
+      htmlLines.push(`<h2>${escapeHtml(line.slice(3))}</h2>`);
+    } else if (line.startsWith('# ')) {
+      htmlLines.push(`<h1>${escapeHtml(line.slice(2))}</h1>`);
+    } else if (/^\s*[-*]\s+/.test(line)) {
+      htmlLines.push(`<p style="margin:3px 0 3px 16px;">• ${escapeHtml(line.replace(/^\s*[-*]\s+/, ''))}</p>`);
+    } else if (!line.trim()) {
+      htmlLines.push('<div style="height:8px;"></div>');
+    } else {
+      htmlLines.push(`<p>${escapeHtml(line)}</p>`);
+    }
+  }
+  if (inCode) htmlLines.push('</code></pre>');
+
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>${escapeHtml(title)}</title>
+<style>
+  body { font-family: 'Segoe UI', Arial, sans-serif; color: #18181b; background: #ffffff; margin: 32px; line-height: 1.55; font-size: 13px; }
+  h1 { font-size: 20px; border-bottom: 1px solid #e4e4e7; padding-bottom: 8px; margin-bottom: 16px; }
+  h2 { font-size: 16px; margin-top: 20px; color: #09090b; }
+  h3 { font-size: 14px; margin-top: 14px; color: #27272a; }
+  p { margin: 6px 0; white-space: pre-wrap; }
+  pre { background: #f4f4f5; border: 1px solid #e4e4e7; border-radius: 8px; padding: 12px; overflow-x: auto; font-family: Consolas, monospace; font-size: 11.5px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+${htmlLines.join('\n')}
+</body>
+</html>`;
+}
+
+async function capturePrimaryScreen(): Promise<ChatAttachment | null> {
+  const sources = await desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: { width: 1600, height: 900 },
+  });
+  if (!sources || sources.length === 0) return null;
+  const img = sources[0].thumbnail;
+  if (img.isEmpty()) return null;
+  const dataUrl = img.toDataURL();
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  return {
+    name: `screenshot-${stamp}.png`,
+    content: '[Screen Capture attached]',
+    kind: 'image',
+    mimeType: 'image/png',
+    dataUrl,
+  };
+}
 
 function sendToRenderer(channel: string, payload: unknown) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, payload);
+  }
+  if (hudWindow && !hudWindow.isDestroyed()) {
+    hudWindow.webContents.send(channel, payload);
+  }
+  if (channel === 'assistant:event' && companionServer) {
+    companionServer.broadcastEvent(payload as never);
   }
 }
 
@@ -136,6 +240,61 @@ function toggleWindowVisibility() {
   }
 }
 
+async function createHudWindow(): Promise<BrowserWindow> {
+  if (hudWindow && !hudWindow.isDestroyed()) return hudWindow;
+  const workArea = screen.getPrimaryDisplay().workArea;
+  const width = 680;
+  const height = 430;
+  const x = Math.round(workArea.x + (workArea.width - width) / 2);
+  const y = Math.round(workArea.y + 72);
+
+  hudWindow = new BrowserWindow({
+    width,
+    height,
+    x,
+    y,
+    show: false,
+    frame: false,
+    transparent: false,
+    resizable: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    backgroundColor: '#09090b',
+    icon: createTrayIcon(),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  hudWindow.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault();
+      hudWindow?.hide();
+    }
+  });
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    await hudWindow.loadURL(`${devUrl}?hud=1`);
+  } else {
+    await hudWindow.loadFile(path.join(__dirname, '../dist/index.html'), { search: 'hud=1' });
+  }
+  return hudWindow;
+}
+
+async function toggleHudWindow() {
+  const win = await createHudWindow();
+  if (win.isVisible()) {
+    win.hide();
+  } else {
+    win.show();
+    win.focus();
+  }
+}
+
 async function createWindow() {
   const isSmokeTest = process.env.ANDY_SMOKE_TEST === '1' || process.env.ANDDY_SMOKE_TEST === '1';
   const startInTray = process.argv.includes('--tray');
@@ -192,7 +351,7 @@ async function createWindow() {
       console.log(
         `ANDY_SMOKE_TEST_OK activeProfile=${activeProf?.id ?? 'none'} keyLen=${activeProf?.apiKey.trim().length ?? 0}`,
       );
-      app.quit();
+      setTimeout(() => app.exit(0), 150);
     });
     mainWindow.webContents.once('did-fail-load', (_e, code, desc) => {
       console.error(`ANDY_SMOKE_TEST_FAILED: ${code} ${desc}`);
@@ -212,6 +371,10 @@ async function createWindow() {
               if (mainWindow.isMinimized()) mainWindow.restore();
               mainWindow.focus();
             },
+          },
+          {
+            label: 'Quick Spotlight HUD (Alt+Space)',
+            click: () => void toggleHudWindow(),
           },
           { label: 'Hide to Tray', click: () => mainWindow?.hide() },
           { type: 'separator' },
@@ -237,12 +400,26 @@ async function createWindow() {
 
     try {
       globalShortcut.register('CommandOrControl+Shift+Space', () => toggleWindowVisibility());
+      globalShortcut.register('Alt+Space', () => void toggleHudWindow());
       globalShortcut.register('CommandOrControl+Shift+M', () => {
         if (!mainWindow || mainWindow.isDestroyed()) return;
         mainWindow.show();
         if (mainWindow.isMinimized()) mainWindow.restore();
         mainWindow.focus();
         sendToRenderer('voice:toggle', true);
+      });
+      globalShortcut.register('CommandOrControl+Shift+S', async () => {
+        try {
+          const att = await capturePrimaryScreen();
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.show();
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.focus();
+            if (att) sendToRenderer('screen:captured', att);
+          }
+        } catch {
+          // Ignore capture failure
+        }
       });
     } catch {
       // Ignore if shortcut already claimed by another app
@@ -277,9 +454,13 @@ function registerIpc() {
     if (!mainWindow) return null;
     const res = await dialog.showOpenDialog(mainWindow, {
       properties: ['openFile'],
-      title: 'Attach Image or File to Andy',
+      title: 'Attach Image, Document, or File to Andy',
       filters: [
-        { name: 'Images & Text', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'txt', 'md', 'json', 'csv', 'log', 'ts', 'tsx', 'js', 'py'] },
+        {
+          name: 'Supported Files',
+          extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'pdf', 'docx', 'txt', 'md', 'json', 'csv', 'log', 'ts', 'tsx', 'js', 'py'],
+        },
+        { name: 'Documents (PDF, DOCX)', extensions: ['pdf', 'docx'] },
         { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] },
         { name: 'Text & Code', extensions: ['txt', 'md', 'json', 'csv', 'log', 'ts', 'tsx', 'js', 'py'] },
         { name: 'All Files', extensions: ['*'] },
@@ -305,6 +486,14 @@ function registerIpc() {
         kind: 'image' as const,
         mimeType,
         dataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
+      };
+    }
+    if (ext === '.pdf' || ext === '.docx') {
+      const extracted = await extractDocumentText(filePath);
+      return {
+        name: path.basename(filePath),
+        content: extracted.text.slice(0, 32000) || '[Empty document]',
+        kind: 'text' as const,
       };
     }
     const content = await fs.readFile(filePath, 'utf8');
@@ -338,6 +527,103 @@ function registerIpc() {
     return true;
   });
 
+  ipcMain.handle('dialog:exportPdf', async (_e, title: string, htmlOrMarkdown: string) => {
+    if (!mainWindow) return { ok: false, error: 'Window unavailable.' };
+    const safeName = title.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 40) || 'andy-export';
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Export as PDF',
+      defaultPath: `${safeName}.pdf`,
+      filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false };
+
+    let hiddenWin: BrowserWindow | null = null;
+    try {
+      hiddenWin = new BrowserWindow({
+        show: false,
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      });
+      const html = markdownToPrintableHtml(title, htmlOrMarkdown);
+      await hiddenWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+      const pdfBuf = await hiddenWin.webContents.printToPDF({
+        printBackground: true,
+        margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 },
+      });
+      await fs.writeFile(res.filePath, pdfBuf);
+      return { ok: true, filePath: res.filePath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      if (hiddenWin && !hiddenWin.isDestroyed()) hiddenWin.close();
+    }
+  });
+
+  ipcMain.handle('screen:capture', async () => capturePrimaryScreen());
+
+  ipcMain.handle('voice:getOfflineStatus', () => getOfflineWhisperStatus(app.getPath('userData')));
+  ipcMain.handle('voice:installOffline', () =>
+    installOfflineWhisper(app.getPath('userData'), (status) =>
+      sendToRenderer('app:updateProgress', { percent: 50, status }),
+    ),
+  );
+
+  ipcMain.handle('mcp:listTools', async (_e, server: McpServerConfig) => {
+    try {
+      const tools = await engine.getMcpManager().listServerTools(server);
+      return {
+        ok: true,
+        tools: tools.map((t) => ({
+          serverId: t.serverId,
+          serverName: t.serverName,
+          name: t.originalName,
+          qualifiedName: t.qualifiedName,
+          description: t.description,
+        })),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        tools: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  });
+
+  ipcMain.handle('git:getStatus', async () => {
+    const s = await store.getSettings();
+    return getGitWorkspaceStatus({
+      workingDirectory: s.workingDirectory,
+      repoSlug: s.githubRepo,
+      hasPat: Boolean(s.githubPat?.trim()),
+    });
+  });
+
+  ipcMain.handle(
+    'git:syncRepo',
+    async (_e, params: { repoSlug: string; pat?: string; commitMessage: string }) => {
+      const s = await store.getSettings();
+      const patToUse = (params.pat ?? '').trim() || (s.githubPat ?? '').trim();
+      const slugToUse = (params.repoSlug ?? '').trim() || (s.githubRepo ?? '').trim();
+      if (patToUse !== (s.githubPat ?? '') || slugToUse !== (s.githubRepo ?? '')) {
+        await store.saveSettings({
+          ...s,
+          githubRepo: slugToUse,
+          githubPat: patToUse,
+        });
+      }
+      return syncWorkspaceToGitHub({
+        workingDirectory: s.workingDirectory,
+        repoSlug: slugToUse,
+        pat: patToUse,
+        commitMessage: params.commitMessage,
+      });
+    },
+  );
+
   ipcMain.handle('clipboard:readText', () => clipboard.readText());
   ipcMain.handle('clipboard:writeText', (_e, text: string) => {
     clipboard.writeText(text ?? '');
@@ -357,6 +643,7 @@ function registerIpc() {
   });
   ipcMain.handle('llm:testConnection', (_e, profile: ModelProfile) => testConnection(profile));
   ipcMain.handle('llm:listModels', (_e, profile: ModelProfile) => listModels(profile));
+  ipcMain.handle('llm:discoverLocal', () => discoverLocalModels());
   ipcMain.handle(
     'llm:transcribeAudio',
     async (_e, params: { audioBase64: string; mimeType: string; language: VoiceLanguage }) => {
@@ -368,6 +655,7 @@ function registerIpc() {
         language: params.language,
         activeProfile,
         allProfiles: s.profiles,
+        userDataDir: app.getPath('userData'),
       });
     },
   );
@@ -479,6 +767,48 @@ function registerIpc() {
     await fs.mkdir(path.dirname(full), { recursive: true });
     await fs.writeFile(full, content, 'utf8');
   });
+
+  ipcMain.handle('workspace:searchFiles', async (_e, query: string) => {
+    const s = await store.getSettings();
+    return searchProjectText(s.workingDirectory, query);
+  });
+
+  ipcMain.handle('checkpoints:list', () => store.listCheckpoints());
+  ipcMain.handle('checkpoints:create', (_e, label?: string) => store.createCheckpoint(label));
+  ipcMain.handle('checkpoints:restore', (_e, id: string) => store.restoreCheckpoint(id));
+  ipcMain.handle('checkpoints:delete', (_e, id: string) => store.deleteCheckpoint(id));
+
+  const formatCompanionStatus = async () => {
+    const info = companionServer.getInfo();
+    const qrDataUrl = info.running ? await QRCode.toDataURL(info.pairingPayload).catch(() => undefined) : undefined;
+    return { ...info, qrDataUrl };
+  };
+  ipcMain.handle('companion:getStatus', () => formatCompanionStatus());
+  ipcMain.handle('companion:start', async () => {
+    await companionServer.start(47910);
+    const s = await store.getSettings();
+    await store.saveSettings({ ...s, companionEnabled: true });
+    return formatCompanionStatus();
+  });
+  ipcMain.handle('companion:stop', async () => {
+    companionServer.stop();
+    const s = await store.getSettings();
+    await store.saveSettings({ ...s, companionEnabled: false });
+    return formatCompanionStatus();
+  });
+
+  ipcMain.handle('hud:toggle', () => toggleHudWindow());
+  ipcMain.handle('hud:hide', () => hudWindow?.hide());
+  ipcMain.handle('hud:openMain', () => {
+    hudWindow?.hide();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  ipcMain.handle('recorder:recordSession', (_e, url: string) => recordInteractiveBrowserSession(url));
 
   ipcMain.handle('workspace:getTerminalCwd', async () => {
     const s = await store.getSettings();
@@ -737,11 +1067,32 @@ void app.whenReady().then(async () => {
     },
   );
   engine.setSchedulerService(schedulerService);
+  companionServer = new CompanionBridgeServer({
+    store,
+    engine,
+    onRunCommand: async (command) => {
+      const s = await store.getSettings();
+      if (!terminalCwd) terminalCwd = s.workingDirectory;
+      const ctrl = new AbortController();
+      const res = await runPowerShellCommand(
+        command,
+        terminalCwd,
+        ctrl.signal,
+        (chunk) => sendToRenderer('terminal:output', chunk),
+        120000,
+        10000,
+      );
+      return { ...res, cwd: terminalCwd };
+    },
+  });
   registerIpc();
   await createWindow();
   if (process.env.ANDY_SMOKE_TEST !== '1' && process.env.ANDDY_SMOKE_TEST !== '1') {
     void monitorService.startAll();
     void schedulerService.startAll();
+    void store.getSettings().then((s) => {
+      if (s.companionEnabled) void companionServer.start(47910).catch(() => {});
+    });
   }
 
   app.on('activate', () => {
@@ -756,7 +1107,9 @@ app.on('will-quit', () => {
   engine?.stopAll();
   monitorService?.stopAll();
   schedulerService?.stopAll();
+  companionServer?.stop();
   browserController?.dispose();
+  if (hudWindow && !hudWindow.isDestroyed()) hudWindow.destroy();
   tray?.destroy();
 });
 

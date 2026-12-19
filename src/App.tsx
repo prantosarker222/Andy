@@ -5,6 +5,7 @@ import { ChatView } from './components/ChatView';
 import { CommandPalette } from './components/CommandPalette';
 import { PreviewModals } from './components/PreviewModals';
 import { SettingsModal } from './components/SettingsModal';
+import { SpotlightHud } from './components/SpotlightHud';
 import { TitleBar } from './components/TitleBar';
 import { AnddyProvider, useAnddyStore } from './state/useAnddyStore';
 
@@ -74,10 +75,9 @@ const AppShell: React.FC = () => {
   );
 };
 
-export const App: React.FC = () => (
-  <AnddyProvider>
-    <AppShell />
-  </AnddyProvider>
-);
+export const App: React.FC = () => {
+  const isHud = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('hud') === '1';
+  return <AnddyProvider>{isHud ? <SpotlightHud /> : <AppShell />}</AnddyProvider>;
+};
 
 export default App;
