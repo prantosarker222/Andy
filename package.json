@@ -1,6 +1,6 @@
 {
   "name": "andy",
-  "version": "0.6.5",
+  "version": "0.7.0",
   "description": "Andy — Windows Autonomous AI Agent & Assistant",
   "main": "dist-electron/main.cjs",
   "scripts": {
@@ -48,6 +48,7 @@
       "package.json"
     ],
     "win": {
+      "icon": "build/icon.ico",
       "signAndEditExecutable": false,
       "target": [
         "nsis"
@@ -59,6 +60,8 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
       "shortcutName": "Andy",
       "uninstallDisplayName": "Andy",
       "artifactName": "Andy-Setup.exe"

@@ -191,6 +191,29 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
     },
   },
   {
+    name: 'invoke_parallel_subagents',
+    description:
+      'Run 2 to 4 independent worker subagents in parallel (e.g., Researcher + Auditor + Test Writer) and return their combined reports.',
+    parameters: {
+      type: 'object',
+      properties: {
+        tasks: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              role: { type: 'string' },
+              prompt: { type: 'string' },
+              allowWrites: { type: 'boolean' },
+            },
+            required: ['role', 'prompt'],
+          },
+        },
+      },
+      required: ['tasks'],
+    },
+  },
+  {
     name: 'schedule_automation',
     description: 'Schedule a recurring autonomous background prompt on an interval (in minutes).',
     parameters: {
@@ -1751,6 +1774,50 @@ ${transcript}`;
           });
           throw err;
         }
+        return;
+      }
+
+      case 'invoke_parallel_subagents': {
+        const rawTasks = Array.isArray(args.tasks) ? args.tasks.slice(0, 4) : [];
+        if (rawTasks.length === 0) throw new Error('tasks array is required.');
+        const reports = await Promise.all(
+          rawTasks.map(async (item, idx) => {
+            const t = item as { role?: unknown; prompt?: unknown; allowWrites?: unknown };
+            const role = String(t.role || `Worker-${idx + 1}`);
+            const prompt = String(t.prompt || '');
+            const allowWrites = Boolean(t.allowWrites);
+            const subId = `sub_${crypto.randomUUID().slice(0, 6)}`;
+            const startedAt = Date.now();
+            this.deps.emit({
+              type: 'subagent_update',
+              subagent: { id: subId, role, status: 'running', startedAt },
+            });
+            try {
+              const report = await this.runSubagentLoop({
+                role,
+                prompt,
+                allowWrites,
+                workingDir,
+                profile,
+                signal,
+              });
+              this.deps.emit({
+                type: 'subagent_update',
+                subagent: { id: subId, role, status: 'completed', summary: report.slice(0, 180), startedAt },
+              });
+              return `### Subagent: ${role}\n${report}`;
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              this.deps.emit({
+                type: 'subagent_update',
+                subagent: { id: subId, role, status: 'error', summary: msg.slice(0, 180), startedAt },
+              });
+              return `### Subagent: ${role} (Error)\n${msg}`;
+            }
+          }),
+        );
+        activity.status = 'completed';
+        activity.result = reports.join('\n\n');
         return;
       }
 

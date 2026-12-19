@@ -26,7 +26,7 @@ import type {
   ModelProfile,
   WorkspaceEntry,
 } from '../shared/types';
-import { AssistantEngine } from './assistant/assistantEngine';
+import { AssistantEngine, runPowerShellCommand } from './assistant/assistantEngine';
 import { AutomationSchedulerService } from './automation/schedulerService';
 import { WebBrowserController } from './browser/webAgent';
 import { importSkillsFromGitHub } from './github/githubInspector';
@@ -134,6 +134,7 @@ function toggleWindowVisibility() {
 
 async function createWindow() {
   const isSmokeTest = process.env.ANDY_SMOKE_TEST === '1' || process.env.ANDDY_SMOKE_TEST === '1';
+  const startInTray = process.argv.includes('--tray');
   const settings = await store.getSettings();
 
   mainWindow = new BrowserWindow({
@@ -141,7 +142,8 @@ async function createWindow() {
     height: 780,
     minWidth: 860,
     minHeight: 580,
-    show: !isSmokeTest,
+    show: !isSmokeTest && !startInTray,
+    icon: createTrayIcon(),
     alwaysOnTop: isSmokeTest ? false : settings.alwaysOnTop,
     frame: false,
     titleBarStyle: 'hidden',
@@ -331,7 +333,17 @@ function registerIpc() {
   });
 
   ipcMain.handle('settings:get', () => store.getSettings());
-  ipcMain.handle('settings:save', (_e, s: AnddySettings) => store.saveSettings(s));
+  ipcMain.handle('settings:save', (_e, s: AnddySettings) => {
+    try {
+      app.setLoginItemSettings({
+        openAtLogin: Boolean(s.launchOnStartup),
+        args: ['--tray'],
+      });
+    } catch {
+      // Ignore if OS policy blocks login item updates
+    }
+    return store.saveSettings(s);
+  });
   ipcMain.handle('llm:testConnection', (_e, profile: ModelProfile) => testConnection(profile));
   ipcMain.handle('llm:listModels', (_e, profile: ModelProfile) => listModels(profile));
   ipcMain.handle(
@@ -455,6 +467,63 @@ function registerIpc() {
     const full = path.isAbsolute(filePath) ? filePath : path.resolve(s.workingDirectory, filePath);
     await fs.mkdir(path.dirname(full), { recursive: true });
     await fs.writeFile(full, content, 'utf8');
+  });
+
+  ipcMain.handle('workspace:runTerminal', async (_e, command: string) => {
+    const s = await store.getSettings();
+    const controller = new AbortController();
+    return runPowerShellCommand(command, s.workingDirectory, controller.signal, undefined, 60000, 10000);
+  });
+
+  ipcMain.handle('app:getVersion', () => app.getVersion());
+  ipcMain.handle('app:openExternal', (_e, url: string) => shell.openExternal(url));
+  ipcMain.handle('app:checkForUpdate', async () => {
+    const currentVersion = app.getVersion();
+    try {
+      const res = await fetch('https://api.github.com/repos/prantosarker222/Andy/releases/latest', {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Andy-Desktop' },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) {
+        return {
+          hasUpdate: false,
+          currentVersion,
+          latestVersion: currentVersion,
+          releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
+          error: `GitHub API HTTP ${res.status}`,
+        };
+      }
+      const json = (await res.json()) as {
+        tag_name?: string;
+        html_url?: string;
+        assets?: Array<{ name?: string; browser_download_url?: string }>;
+      };
+      const latestVersion = (json.tag_name || currentVersion).replace(/^v/i, '');
+      const toNums = (v: string) => v.split('.').map((n) => parseInt(n, 10) || 0);
+      const curParts = toNums(currentVersion);
+      const latParts = toNums(latestVersion);
+      let hasUpdate = false;
+      for (let i = 0; i < 3; i++) {
+        if ((latParts[i] || 0) > (curParts[i] || 0)) { hasUpdate = true; break; }
+        if ((latParts[i] || 0) < (curParts[i] || 0)) break;
+      }
+      const setupAsset = (json.assets ?? []).find((a) => a.name === 'Andy-Setup.exe' || a.name === 'Andy.exe');
+      return {
+        hasUpdate,
+        currentVersion,
+        latestVersion,
+        releaseUrl: json.html_url || 'https://github.com/prantosarker222/Andy/releases',
+        downloadUrl: setupAsset?.browser_download_url,
+      };
+    } catch (err) {
+      return {
+        hasUpdate: false,
+        currentVersion,
+        latestVersion: currentVersion,
+        releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   });
 
   ipcMain.handle(

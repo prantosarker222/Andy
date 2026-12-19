@@ -20,6 +20,7 @@ import {
   Sparkles,
   Square,
   StickyNote,
+  Terminal,
   Trash2,
   Zap,
 } from 'lucide-react';
@@ -75,6 +76,11 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
   // Files state
   const [currentDir, setCurrentDir] = useState('');
   const [dirEntries, setDirEntries] = useState<WorkspaceEntry[]>([]);
+
+  // Terminal state
+  const [termCmd, setTermCmd] = useState('');
+  const [termRunning, setTermRunning] = useState(false);
+  const [termLogs, setTermLogs] = useState<Array<{ cmd: string; exitCode: number; output: string }>>([]);
 
   // Skills state
   const [ghUrl, setGhUrl] = useState('');
@@ -201,6 +207,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     { id: 'tasks', label: 'Tasks', icon: <CheckSquare size={12} />, count: tasks.filter((t) => !t.completed).length },
     { id: 'notes', label: 'Notes', icon: <StickyNote size={12} />, count: notes.length },
     { id: 'files', label: 'Files', icon: <Folder size={12} /> },
+    { id: 'terminal', label: 'Term', icon: <Terminal size={12} /> },
     { id: 'skills', label: 'Skills', icon: <Zap size={12} />, count: skills.length },
     { id: 'brain', label: 'Brain', icon: <Brain size={12} />, count: memories.length },
     { id: 'monitor', label: 'Watch', icon: <Activity size={12} />, count: monitors.length + automations.length },
@@ -776,6 +783,69 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
                   </button>
                 </div>
                 <div style={{ fontSize: 12.2 }}>{m.content}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {drawerTab === 'terminal' && (
+        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const cmd = termCmd.trim();
+              if (!cmd || termRunning) return;
+              setTermRunning(true);
+              setTermCmd('');
+              try {
+                const res = await window.anddy.workspace.runTerminal(cmd);
+                setTermLogs((prev) => [{ cmd, exitCode: res.exitCode, output: res.output }, ...prev].slice(0, 25));
+              } finally {
+                setTermRunning(false);
+              }
+            }}
+            style={{ padding: 10, display: 'flex', gap: 6, borderBottom: '1px solid var(--border-subtle)' }}
+          >
+            <input
+              className="input"
+              style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: 12 }}
+              placeholder="Run PowerShell in Project Folder..."
+              value={termCmd}
+              onChange={(e) => setTermCmd(e.target.value)}
+            />
+            <button type="submit" className="btn btn-primary btn-sm" disabled={termRunning || !termCmd.trim()}>
+              {termRunning ? <Loader2 size={12} className="spin" /> : <Play size={12} />}
+            </button>
+          </form>
+          <div className="drawer-list">
+            {termLogs.length === 0 && (
+              <div style={{ padding: 12, fontSize: 12, color: 'var(--text-muted)' }}>
+                Run any PowerShell command directly inside <code>{settings?.workingDirectory}</code>.
+              </div>
+            )}
+            {termLogs.map((item, idx) => (
+              <div key={idx} className="drawer-card" style={{ cursor: 'default' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, marginBottom: 4 }}>
+                  <code style={{ color: 'var(--teal)' }}>$ {item.cmd}</code>
+                  <span style={{ color: item.exitCode === 0 ? 'var(--success)' : 'var(--danger)' }}>
+                    exit {item.exitCode}
+                  </span>
+                </div>
+                <pre
+                  style={{
+                    margin: 0,
+                    fontSize: 11,
+                    fontFamily: 'var(--font-mono)',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                    color: 'var(--text-secondary)',
+                    maxHeight: 200,
+                    overflowY: 'auto',
+                  }}
+                >
+                  {item.output}
+                </pre>
               </div>
             ))}
           </div>

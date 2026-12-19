@@ -374,6 +374,7 @@ export interface AnddySettings {
   autoLearnBrain: boolean;
   agentMode: AgentMode;
   theme?: 'dark' | 'light';
+  launchOnStartup?: boolean;
 }
 
 export type ChatStreamEvent =
@@ -576,6 +577,19 @@ export interface AnddyApi {
     listDir: (dirPath?: string) => Promise<WorkspaceEntry[]>;
     readFile: (filePath: string) => Promise<{ content: string; isBinary: boolean }>;
     writeFile: (filePath: string, content: string) => Promise<void>;
+    runTerminal: (command: string) => Promise<{ exitCode: number; output: string }>;
+  };
+  app: {
+    getVersion: () => Promise<string>;
+    checkForUpdate: () => Promise<{
+      hasUpdate: boolean;
+      currentVersion: string;
+      latestVersion: string;
+      releaseUrl: string;
+      downloadUrl?: string;
+      error?: string;
+    }>;
+    openExternal: (url: string) => Promise<void>;
   };
   assistant: {
     send: (params: {

@@ -987,6 +987,19 @@ export function initAndroidBridge() {
         vfs[filePath.replace(/^\/+/, '')] = content;
         saveVirtualFiles(vfs);
       },
+      runTerminal: async () => ({ exitCode: 1, output: 'Terminal is available on Windows desktop.' }),
+    },
+    app: {
+      getVersion: async () => '0.7.0',
+      checkForUpdate: async () => ({
+        hasUpdate: false,
+        currentVersion: '0.7.0',
+        latestVersion: '0.7.0',
+        releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
+      }),
+      openExternal: async (url) => {
+        window.open(url, '_blank');
+      },
     },
     assistant: {
       send: async (params) => {

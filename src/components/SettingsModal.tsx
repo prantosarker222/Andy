@@ -25,6 +25,13 @@ export const SettingsModal: React.FC = () => {
   const [fetching, setFetching] = useState(false);
   const [testing, setTesting] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [appVersion, setAppVersion] = useState('');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateMsg, setUpdateMsg] = useState<{ text: string; url?: string } | null>(null);
+
+  useEffect(() => {
+    void window.anddy.app.getVersion().then(setAppVersion).catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (showSettings && settings) {
@@ -255,6 +262,61 @@ export const SettingsModal: React.FC = () => {
               >
                 Command Palette (Ctrl+K)
               </button>
+            </div>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(draft.launchOnStartup)}
+                onChange={(e) => setDraft({ ...draft, launchOnStartup: e.target.checked })}
+              />
+              Start Andy on Windows Boot (Minimized in System Tray)
+            </label>
+
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Updates</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                Installed Version: <strong>v{appVersion || '0.7.0'}</strong>
+              </span>
+              <button
+                className="btn btn-sm"
+                disabled={checkingUpdate}
+                onClick={async () => {
+                  setCheckingUpdate(true);
+                  setUpdateMsg(null);
+                  try {
+                    const res = await window.anddy.app.checkForUpdate();
+                    if (res.error) {
+                      setUpdateMsg({ text: `Update check failed: ${res.error}` });
+                    } else if (res.hasUpdate) {
+                      setUpdateMsg({
+                        text: `New version v${res.latestVersion} available!`,
+                        url: res.downloadUrl || res.releaseUrl,
+                      });
+                    } else {
+                      setUpdateMsg({ text: `You are on the latest version (v${res.currentVersion}).` });
+                    }
+                  } finally {
+                    setCheckingUpdate(false);
+                  }
+                }}
+              >
+                {checkingUpdate && <Loader2 size={12} className="spin" />} Check for Updates
+              </button>
+              {updateMsg && (
+                <span style={{ fontSize: 12, color: updateMsg.url ? 'var(--teal)' : 'var(--text-secondary)' }}>
+                  {updateMsg.text}{' '}
+                  {updateMsg.url && (
+                    <button
+                      className="btn btn-primary btn-sm"
+                      style={{ marginLeft: 6 }}
+                      onClick={() => void window.anddy.app.openExternal(updateMsg.url!)}
+                    >
+                      Download Update
+                    </button>
+                  )}
+                </span>
+              )}
             </div>
 
             <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Agent Behavior</div>
@@ -658,6 +720,61 @@ export const SettingsModal: React.FC = () => {
               >
                 Command Palette (Ctrl+K)
               </button>
+            </div>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(draft.launchOnStartup)}
+                onChange={(e) => setDraft({ ...draft, launchOnStartup: e.target.checked })}
+              />
+              Start Andy on Windows Boot (Minimized in System Tray)
+            </label>
+
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Updates</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                Installed Version: <strong>v{appVersion || '0.7.0'}</strong>
+              </span>
+              <button
+                className="btn btn-sm"
+                disabled={checkingUpdate}
+                onClick={async () => {
+                  setCheckingUpdate(true);
+                  setUpdateMsg(null);
+                  try {
+                    const res = await window.anddy.app.checkForUpdate();
+                    if (res.error) {
+                      setUpdateMsg({ text: `Update check failed: ${res.error}` });
+                    } else if (res.hasUpdate) {
+                      setUpdateMsg({
+                        text: `New version v${res.latestVersion} available!`,
+                        url: res.downloadUrl || res.releaseUrl,
+                      });
+                    } else {
+                      setUpdateMsg({ text: `You are on the latest version (v${res.currentVersion}).` });
+                    }
+                  } finally {
+                    setCheckingUpdate(false);
+                  }
+                }}
+              >
+                {checkingUpdate && <Loader2 size={12} className="spin" />} Check for Updates
+              </button>
+              {updateMsg && (
+                <span style={{ fontSize: 12, color: updateMsg.url ? 'var(--teal)' : 'var(--text-secondary)' }}>
+                  {updateMsg.text}{' '}
+                  {updateMsg.url && (
+                    <button
+                      className="btn btn-primary btn-sm"
+                      style={{ marginLeft: 6 }}
+                      onClick={() => void window.anddy.app.openExternal(updateMsg.url!)}
+                    >
+                      Download Update
+                    </button>
+                  )}
+                </span>
+              )}
             </div>
 
             <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Agent Behavior</div>

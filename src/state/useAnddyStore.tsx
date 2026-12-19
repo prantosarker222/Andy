@@ -21,7 +21,7 @@ import type {
   UndoTurnResult,
 } from '../../shared/types';
 
-export type DrawerTab = 'tasks' | 'notes' | 'files' | 'skills' | 'brain' | 'monitor';
+export type DrawerTab = 'tasks' | 'notes' | 'files' | 'terminal' | 'skills' | 'brain' | 'monitor';
 
 export type ConnectionState = 'checking' | 'connected' | 'error' | 'unconfigured';
 

@@ -100,6 +100,12 @@ const api: AnddyApi = {
     listDir: (dirPath?: string) => ipcRenderer.invoke('workspace:listDir', dirPath),
     readFile: (filePath: string) => ipcRenderer.invoke('workspace:readFile', filePath),
     writeFile: (filePath: string, content: string) => ipcRenderer.invoke('workspace:writeFile', filePath, content),
+    runTerminal: (command: string) => ipcRenderer.invoke('workspace:runTerminal', command),
+  },
+  app: {
+    getVersion: () => ipcRenderer.invoke('app:getVersion'),
+    checkForUpdate: () => ipcRenderer.invoke('app:checkForUpdate'),
+    openExternal: (url: string) => ipcRenderer.invoke('app:openExternal', url),
   },
   assistant: {
     send: (params: {

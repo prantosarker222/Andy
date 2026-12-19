@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { FolderOpen, ListTodo, Minus, PanelLeft, PanelLeftClose, Settings, Sparkles, Square, X } from 'lucide-react';
+import { ArrowUpCircle, FolderOpen, ListTodo, Minus, PanelLeft, PanelLeftClose, Settings, Sparkles, Square, X } from 'lucide-react';
 import { isMobileRuntime } from '../mobile/androidBridge';
 import { useAnddyStore } from '../state/useAnddyStore';
 
@@ -19,10 +19,22 @@ export const TitleBar: React.FC = () => {
   } = useAnddyStore();
 
   const [isMaximized, setIsMaximized] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<{ latestVersion: string; url: string } | null>(null);
 
   useEffect(() => {
     void window.anddy.window.isMaximized().then(setIsMaximized);
     return window.anddy.window.onMaximizedChange(setIsMaximized);
+  }, []);
+
+  useEffect(() => {
+    void window.anddy.app
+      .checkForUpdate()
+      .then((res) => {
+        if (res.hasUpdate) {
+          setUpdateInfo({ latestVersion: res.latestVersion, url: res.downloadUrl || res.releaseUrl });
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const pendingTasks = tasks.filter((t) => !t.completed).length;
@@ -107,6 +119,16 @@ export const TitleBar: React.FC = () => {
               ))}
             </select>
           </div>
+        )}
+
+        {updateInfo && (
+          <button
+            className="pill-btn active"
+            onClick={() => void window.anddy.app.openExternal(updateInfo.url)}
+            title={`Download Andy v${updateInfo.latestVersion}`}
+          >
+            <ArrowUpCircle size={13} /> Update v{updateInfo.latestVersion}
+          </button>
         )}
 
         <button
