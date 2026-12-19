@@ -101,10 +101,16 @@ const api: AnddyApi = {
     readFile: (filePath: string) => ipcRenderer.invoke('workspace:readFile', filePath),
     writeFile: (filePath: string, content: string) => ipcRenderer.invoke('workspace:writeFile', filePath, content),
     runTerminal: (command: string) => ipcRenderer.invoke('workspace:runTerminal', command),
+    killTerminal: () => ipcRenderer.invoke('workspace:killTerminal'),
+    getTerminalCwd: () => ipcRenderer.invoke('workspace:getTerminalCwd'),
+    onTerminalOutput: (cb) => subscribe<string>('terminal:output', cb),
   },
   app: {
     getVersion: () => ipcRenderer.invoke('app:getVersion'),
     checkForUpdate: () => ipcRenderer.invoke('app:checkForUpdate'),
+    downloadAndInstallUpdate: (downloadUrl: string) => ipcRenderer.invoke('app:downloadAndInstallUpdate', downloadUrl),
+    onUpdateProgress: (cb) => subscribe<{ percent: number; status: string }>('app:updateProgress', cb),
+    onVoiceToggle: (cb) => subscribe<void>('voice:toggle', cb),
     openExternal: (url: string) => ipcRenderer.invoke('app:openExternal', url),
   },
   assistant: {

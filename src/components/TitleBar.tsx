@@ -19,7 +19,8 @@ export const TitleBar: React.FC = () => {
   } = useAnddyStore();
 
   const [isMaximized, setIsMaximized] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<{ latestVersion: string; url: string } | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<{ latestVersion: string; url: string; isExe: boolean } | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<{ percent: number; status: string } | null>(null);
 
   useEffect(() => {
     void window.anddy.window.isMaximized().then(setIsMaximized);
@@ -27,14 +28,17 @@ export const TitleBar: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const unsub = window.anddy.app.onUpdateProgress((p) => setUpdateProgress(p));
     void window.anddy.app
       .checkForUpdate()
       .then((res) => {
         if (res.hasUpdate) {
-          setUpdateInfo({ latestVersion: res.latestVersion, url: res.downloadUrl || res.releaseUrl });
+          const url = res.downloadUrl || res.releaseUrl;
+          setUpdateInfo({ latestVersion: res.latestVersion, url, isExe: Boolean(res.downloadUrl?.endsWith('.exe')) });
         }
       })
       .catch(() => {});
+    return unsub;
   }, []);
 
   const pendingTasks = tasks.filter((t) => !t.completed).length;
@@ -124,10 +128,22 @@ export const TitleBar: React.FC = () => {
         {updateInfo && (
           <button
             className="pill-btn active"
-            onClick={() => void window.anddy.app.openExternal(updateInfo.url)}
-            title={`Download Andy v${updateInfo.latestVersion}`}
+            disabled={Boolean(updateProgress)}
+            onClick={async () => {
+              if (updateInfo.isExe) {
+                const res = await window.anddy.app.downloadAndInstallUpdate(updateInfo.url);
+                if (!res.ok) {
+                  setUpdateProgress(null);
+                  void window.anddy.app.openExternal(updateInfo.url);
+                }
+              } else {
+                void window.anddy.app.openExternal(updateInfo.url);
+              }
+            }}
+            title={updateProgress ? updateProgress.status : `Install Andy v${updateInfo.latestVersion} automatically`}
           >
-            <ArrowUpCircle size={13} /> Update v{updateInfo.latestVersion}
+            <ArrowUpCircle size={13} />{' '}
+            {updateProgress ? `${updateProgress.percent}%` : `Update v${updateInfo.latestVersion}`}
           </button>
         )}
 

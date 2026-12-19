@@ -262,6 +262,9 @@ export interface ToolActivity {
   approvalId?: string;
   diffId?: string;
   artifactId?: string;
+  mediaKind?: 'image' | 'video';
+  mediaPath?: string;
+  mediaDataUrl?: string;
 }
 
 export interface AgentStep {
@@ -361,6 +364,14 @@ export interface ChatSessionSummary {
   updatedAt: number;
 }
 
+export interface RoleAssignments {
+  research?: string;
+  coder?: string;
+  vision?: string;
+  image?: string;
+  video?: string;
+}
+
 export interface AnddySettings {
   profiles: ModelProfile[];
   activeProfileId: string;
@@ -375,6 +386,7 @@ export interface AnddySettings {
   agentMode: AgentMode;
   theme?: 'dark' | 'light';
   launchOnStartup?: boolean;
+  roleAssignments?: RoleAssignments;
 }
 
 export type ChatStreamEvent =
@@ -577,7 +589,10 @@ export interface AnddyApi {
     listDir: (dirPath?: string) => Promise<WorkspaceEntry[]>;
     readFile: (filePath: string) => Promise<{ content: string; isBinary: boolean }>;
     writeFile: (filePath: string, content: string) => Promise<void>;
-    runTerminal: (command: string) => Promise<{ exitCode: number; output: string }>;
+    runTerminal: (command: string) => Promise<{ exitCode: number; output: string; cwd: string }>;
+    killTerminal: () => Promise<void>;
+    getTerminalCwd: () => Promise<string>;
+    onTerminalOutput: (cb: (chunk: string) => void) => () => void;
   };
   app: {
     getVersion: () => Promise<string>;
@@ -589,6 +604,9 @@ export interface AnddyApi {
       downloadUrl?: string;
       error?: string;
     }>;
+    downloadAndInstallUpdate: (downloadUrl: string) => Promise<{ ok: boolean; error?: string }>;
+    onUpdateProgress: (cb: (progress: { percent: number; status: string }) => void) => () => void;
+    onVoiceToggle: (cb: () => void) => () => void;
     openExternal: (url: string) => Promise<void>;
   };
   assistant: {

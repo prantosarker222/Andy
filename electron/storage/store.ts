@@ -182,6 +182,12 @@ const DEFAULT_SETTINGS: AnddySettings = {
   agentMode: 'agent',
   theme: 'dark',
   launchOnStartup: false,
+  roleAssignments: {
+    research: 'profile-nvidia-research',
+    coder: 'profile-nvidia-coder',
+    vision: 'profile-nvidia-vision',
+    image: 'profile-nvidia-image',
+  },
 };
 
 export class AnddyStore {
@@ -380,6 +386,7 @@ export class AnddyStore {
             : 'agent',
         theme: parsed.theme === 'light' ? 'light' : 'dark',
         launchOnStartup: Boolean(parsed.launchOnStartup),
+        roleAssignments: parsed.roleAssignments ?? DEFAULT_SETTINGS.roleAssignments,
       };
     } catch {
       const initial = structuredClone(DEFAULT_SETTINGS);

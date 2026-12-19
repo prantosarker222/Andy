@@ -13,7 +13,9 @@ import {
   shell,
   Tray,
 } from 'electron';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import type {
@@ -43,6 +45,8 @@ migrateLegacyLocalStateSync(app.getPath('userData'));
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
+let terminalCwd = '';
+let terminalController: AbortController | null = null;
 let store: AnddyStore;
 let engine: AssistantEngine;
 let browserController: WebBrowserController;
@@ -233,6 +237,13 @@ async function createWindow() {
 
     try {
       globalShortcut.register('CommandOrControl+Shift+Space', () => toggleWindowVisibility());
+      globalShortcut.register('CommandOrControl+Shift+M', () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        mainWindow.show();
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+        sendToRenderer('voice:toggle', true);
+      });
     } catch {
       // Ignore if shortcut already claimed by another app
     }
@@ -469,14 +480,97 @@ function registerIpc() {
     await fs.writeFile(full, content, 'utf8');
   });
 
+  ipcMain.handle('workspace:getTerminalCwd', async () => {
+    const s = await store.getSettings();
+    if (!terminalCwd) terminalCwd = s.workingDirectory;
+    return terminalCwd;
+  });
+
+  ipcMain.handle('workspace:killTerminal', () => {
+    terminalController?.abort();
+    terminalController = null;
+  });
+
   ipcMain.handle('workspace:runTerminal', async (_e, command: string) => {
     const s = await store.getSettings();
-    const controller = new AbortController();
-    return runPowerShellCommand(command, s.workingDirectory, controller.signal, undefined, 60000, 10000);
+    if (!terminalCwd) terminalCwd = s.workingDirectory;
+    const trimmed = command.trim();
+    const cdMatch = trimmed.match(/^cd\s+(.+)$/i);
+    if (cdMatch && !trimmed.includes(';') && !trimmed.includes('&')) {
+      const targetRaw = cdMatch[1].trim().replace(/^["']|["']$/g, '');
+      const resolved = path.isAbsolute(targetRaw) ? path.resolve(targetRaw) : path.resolve(terminalCwd, targetRaw);
+      const exists = await fs
+        .stat(resolved)
+        .then((st) => st.isDirectory())
+        .catch(() => false);
+      if (exists) {
+        terminalCwd = resolved;
+        return { exitCode: 0, output: `Changed directory to ${terminalCwd}`, cwd: terminalCwd };
+      }
+      return { exitCode: 1, output: `Directory not found: ${resolved}`, cwd: terminalCwd };
+    }
+
+    terminalController?.abort();
+    terminalController = new AbortController();
+    const activeCtrl = terminalController;
+    try {
+      const res = await runPowerShellCommand(
+        command,
+        terminalCwd,
+        activeCtrl.signal,
+        (chunk) => sendToRenderer('terminal:output', chunk),
+        120000,
+        10000,
+      );
+      return { ...res, cwd: terminalCwd };
+    } finally {
+      if (terminalController === activeCtrl) terminalController = null;
+    }
   });
 
   ipcMain.handle('app:getVersion', () => app.getVersion());
   ipcMain.handle('app:openExternal', (_e, url: string) => shell.openExternal(url));
+  ipcMain.handle('app:downloadAndInstallUpdate', async (_e, downloadUrl: string) => {
+    try {
+      if (!/^https:\/\/github\.com\//i.test(downloadUrl)) {
+        return { ok: false, error: 'Invalid update URL.' };
+      }
+      sendToRenderer('app:updateProgress', { percent: 5, status: 'Connecting to GitHub...' });
+      const res = await fetch(downloadUrl, { signal: AbortSignal.timeout(120000) });
+      if (!res.ok || !res.body) {
+        return { ok: false, error: `Download failed (HTTP ${res.status})` };
+      }
+      const total = Number(res.headers.get('content-length') || 0);
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let received = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          received += value.byteLength;
+          const pct = total > 0 ? Math.min(95, Math.round((received / total) * 95)) : 50;
+          sendToRenderer('app:updateProgress', { percent: pct, status: `Downloading (${Math.round(received / (1024 * 1024))} MB)...` });
+        }
+      }
+      const buf = Buffer.concat(chunks.map((c) => Buffer.from(c)));
+      if (buf.byteLength < 5 * 1024 * 1024) {
+        return { ok: false, error: 'Downloaded installer looks incomplete.' };
+      }
+      const destPath = path.join(os.tmpdir(), `Andy-Setup-Update-${Date.now()}.exe`);
+      await fs.writeFile(destPath, buf);
+      sendToRenderer('app:updateProgress', { percent: 100, status: 'Installing & restarting...' });
+      spawn(destPath, ['/S'], { detached: true, stdio: 'ignore' }).unref();
+      setTimeout(() => {
+        isQuitting = true;
+        app.quit();
+      }, 600);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
   ipcMain.handle('app:checkForUpdate', async () => {
     const currentVersion = app.getVersion();
     try {

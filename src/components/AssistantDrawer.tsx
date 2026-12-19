@@ -11,6 +11,7 @@ import {
   FileText,
   Folder,
   GitCompare,
+  Globe,
   Loader2,
   Play,
   Plus,
@@ -79,8 +80,22 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
 
   // Terminal state
   const [termCmd, setTermCmd] = useState('');
+  const [termCwd, setTermCwd] = useState('');
   const [termRunning, setTermRunning] = useState(false);
+  const [termLive, setTermLive] = useState('');
   const [termLogs, setTermLogs] = useState<Array<{ cmd: string; exitCode: number; output: string }>>([]);
+
+  // Preview state
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [previewHtml, setPreviewHtml] = useState<string>('');
+  const [previewKey, setPreviewKey] = useState(0);
+
+  useEffect(() => {
+    void window.anddy.workspace.getTerminalCwd().then(setTermCwd).catch(() => {});
+    return window.anddy.workspace.onTerminalOutput((chunk) => {
+      setTermLive((prev) => (prev + chunk).slice(-16000));
+    });
+  }, []);
 
   // Skills state
   const [ghUrl, setGhUrl] = useState('');
@@ -208,6 +223,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     { id: 'notes', label: 'Notes', icon: <StickyNote size={12} />, count: notes.length },
     { id: 'files', label: 'Files', icon: <Folder size={12} /> },
     { id: 'terminal', label: 'Term', icon: <Terminal size={12} /> },
+    { id: 'preview', label: 'Preview', icon: <Globe size={12} /> },
     { id: 'skills', label: 'Skills', icon: <Zap size={12} />, count: skills.length },
     { id: 'brain', label: 'Brain', icon: <Brain size={12} />, count: memories.length },
     { id: 'monitor', label: 'Watch', icon: <Activity size={12} />, count: monitors.length + automations.length },
@@ -791,18 +807,24 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
 
       {drawerTab === 'terminal' && (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+          <div style={{ padding: '6px 10px', fontSize: 11, color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            CWD: <code>{termCwd || settings?.workingDirectory}</code>
+          </div>
           <form
             onSubmit={async (e) => {
               e.preventDefault();
               const cmd = termCmd.trim();
               if (!cmd || termRunning) return;
               setTermRunning(true);
+              setTermLive('');
               setTermCmd('');
               try {
                 const res = await window.anddy.workspace.runTerminal(cmd);
+                if (res.cwd) setTermCwd(res.cwd);
                 setTermLogs((prev) => [{ cmd, exitCode: res.exitCode, output: res.output }, ...prev].slice(0, 25));
               } finally {
                 setTermRunning(false);
+                setTermLive('');
               }
             }}
             style={{ padding: 10, display: 'flex', gap: 6, borderBottom: '1px solid var(--border-subtle)' }}
@@ -810,18 +832,37 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
             <input
               className="input"
               style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: 12 }}
-              placeholder="Run PowerShell in Project Folder..."
+              placeholder="PowerShell command or cd folder..."
               value={termCmd}
               onChange={(e) => setTermCmd(e.target.value)}
             />
-            <button type="submit" className="btn btn-primary btn-sm" disabled={termRunning || !termCmd.trim()}>
-              {termRunning ? <Loader2 size={12} className="spin" /> : <Play size={12} />}
-            </button>
+            {termRunning ? (
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                onClick={() => void window.anddy.workspace.killTerminal()}
+                title="Stop running command"
+              >
+                <Square size={12} />
+              </button>
+            ) : (
+              <button type="submit" className="btn btn-primary btn-sm" disabled={!termCmd.trim()}>
+                <Play size={12} />
+              </button>
+            )}
           </form>
           <div className="drawer-list">
-            {termLogs.length === 0 && (
+            {termRunning && (
+              <div className="drawer-card" style={{ cursor: 'default', borderColor: 'var(--teal)' }}>
+                <div style={{ fontSize: 11, color: 'var(--teal)', marginBottom: 4 }}>Running...</div>
+                <pre style={{ margin: 0, fontSize: 11, fontFamily: 'var(--font-mono)', whiteSpace: 'pre-wrap' }}>
+                  {termLive || '(waiting for output...)'}
+                </pre>
+              </div>
+            )}
+            {!termRunning && termLogs.length === 0 && (
               <div style={{ padding: 12, fontSize: 12, color: 'var(--text-muted)' }}>
-                Run any PowerShell command directly inside <code>{settings?.workingDirectory}</code>.
+                Run any PowerShell command (<code>cd</code> persists across commands) inside your Project Folder.
               </div>
             )}
             {termLogs.map((item, idx) => (
@@ -848,6 +889,89 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
                 </pre>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {drawerTab === 'preview' && (
+        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+          <div style={{ padding: 8, display: 'flex', gap: 5, borderBottom: '1px solid var(--border-subtle)' }}>
+            <input
+              className="input"
+              style={{ flex: 1, fontSize: 12 }}
+              placeholder="http://localhost:3000 or load index.html..."
+              value={previewUrl}
+              onChange={(e) => {
+                setPreviewHtml('');
+                setPreviewUrl(e.target.value);
+              }}
+            />
+            <button
+              className="btn btn-sm"
+              title="Load index.html from Project Folder"
+              onClick={async () => {
+                try {
+                  const f = await window.anddy.workspace.readFile('index.html');
+                  if (!f.isBinary && f.content) {
+                    setPreviewHtml(f.content);
+                    setPreviewKey((k) => k + 1);
+                  }
+                } catch {
+                  // Ignore missing index.html
+                }
+              }}
+            >
+              index.html
+            </button>
+            <button
+              className="btn btn-sm"
+              title="Reload Preview"
+              onClick={() => setPreviewKey((k) => k + 1)}
+            >
+              <RefreshCw size={12} />
+            </button>
+          </div>
+          {artifacts.filter((a) => a.kind === 'html').length > 0 && (
+            <div style={{ padding: '4px 8px', display: 'flex', gap: 4, flexWrap: 'wrap', borderBottom: '1px solid var(--border-subtle)' }}>
+              {artifacts
+                .filter((a) => a.kind === 'html')
+                .map((art) => (
+                  <button
+                    key={art.id}
+                    className="pill-btn"
+                    style={{ height: 22, fontSize: 11 }}
+                    onClick={() => {
+                      setPreviewUrl('');
+                      setPreviewHtml(art.content);
+                      setPreviewKey((k) => k + 1);
+                    }}
+                  >
+                    {art.title}
+                  </button>
+                ))}
+            </div>
+          )}
+          <div style={{ flex: 1, minHeight: 0, background: '#fff' }}>
+            {previewHtml ? (
+              <iframe
+                key={previewKey}
+                title="Andy Live Preview"
+                sandbox="allow-scripts allow-forms allow-modals"
+                srcDoc={previewHtml}
+                style={{ width: '100%', height: '100%', border: 'none' }}
+              />
+            ) : previewUrl.trim() ? (
+              <iframe
+                key={previewKey}
+                title="Andy Live Preview"
+                src={previewUrl.trim()}
+                style={{ width: '100%', height: '100%', border: 'none' }}
+              />
+            ) : (
+              <div style={{ padding: 16, color: '#334155', fontSize: 12.5, background: 'var(--bg-app)', height: '100%' }}>
+                Enter a local dev URL (e.g. <code>http://localhost:5173</code>), click <strong>index.html</strong>, or select an HTML artifact above to preview it live.
+              </div>
+            )}
           </div>
         </div>
       )}

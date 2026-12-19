@@ -208,6 +208,30 @@ const ToolCard: React.FC<{ tool: ToolActivity }> = ({ tool }) => {
         </div>
       )}
 
+      {tool.mediaKind === 'image' && tool.mediaDataUrl && (
+        <div style={{ padding: '8px 11px', borderTop: '1px solid var(--border-subtle)' }}>
+          <img
+            src={tool.mediaDataUrl}
+            alt={tool.mediaPath || 'Generated image'}
+            style={{ maxWidth: '100%', maxHeight: 320, borderRadius: 8, display: 'block' }}
+          />
+          {tool.mediaPath && (
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>{tool.mediaPath}</div>
+          )}
+        </div>
+      )}
+
+      {tool.mediaKind === 'video' && tool.mediaPath && (
+        <div style={{ padding: '8px 11px', borderTop: '1px solid var(--border-subtle)' }}>
+          <video
+            src={`file://${tool.mediaPath.replace(/\\/g, '/')}`}
+            controls
+            style={{ maxWidth: '100%', maxHeight: 300, borderRadius: 8, display: 'block' }}
+          />
+          <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>{tool.mediaPath}</div>
+        </div>
+      )}
+
       {expanded && (
         <div className="tool-card-body">
           <div style={{ color: 'var(--text-muted)', marginBottom: 4 }}>Args: {JSON.stringify(tool.args)}</div>
@@ -417,11 +441,18 @@ export const ChatView: React.FC = () => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
+  const toggleVoiceRef = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
     return () => {
       if (voiceTimerRef.current) window.clearInterval(voiceTimerRef.current);
       mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
     };
+  }, []);
+
+  useEffect(() => {
+    return window.anddy.app.onVoiceToggle(() => {
+      void toggleVoiceRef.current();
+    });
   }, []);
 
   const insertTextAtCursor = (text: string) => {
@@ -510,6 +541,7 @@ export const ChatView: React.FC = () => {
       setVoiceState('idle');
     }
   };
+  toggleVoiceRef.current = toggleVoiceTyping;
 
   useEffect(() => {
     const el = inputRef.current;

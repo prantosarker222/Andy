@@ -29,8 +29,9 @@ const STORAGE_PREFIX = 'andy_mobile_v1_';
 const DEFAULT_PROFILES: ModelProfile[] = [
   {
     id: 'profile-nvidia-nim',
-    name: 'NVIDIA NIM (Nemotron)',
+    name: 'NVIDIA NIM (Nemotron Ultra)',
     protocol: 'openai-compatible',
+    capability: 'text',
     baseUrl: 'https://integrate.api.nvidia.com/v1',
     apiKey: '',
     model: 'nvidia/nemotron-3-ultra-550b-a55b',
@@ -38,6 +39,46 @@ const DEFAULT_PROFILES: ModelProfile[] = [
     topP: 0.95,
     maxTokens: 16384,
     extraBody: { chat_template_kwargs: { enable_thinking: true } },
+  },
+  {
+    id: 'profile-nvidia-research',
+    name: 'NVIDIA Research (DeepSeek R1)',
+    protocol: 'openai-compatible',
+    capability: 'text',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    apiKey: '',
+    model: 'deepseek-ai/deepseek-r1',
+    temperature: 0.6,
+    maxTokens: 8192,
+  },
+  {
+    id: 'profile-nvidia-coder',
+    name: 'NVIDIA Fast Coder (Qwen 2.5)',
+    protocol: 'openai-compatible',
+    capability: 'text',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    apiKey: '',
+    model: 'qwen/qwen2.5-coder-32b-instruct',
+    temperature: 0.2,
+    maxTokens: 8192,
+  },
+  {
+    id: 'profile-nvidia-vision',
+    name: 'NVIDIA Vision (Nemotron VL)',
+    protocol: 'openai-compatible',
+    capability: 'vision',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    apiKey: '',
+    model: 'nvidia/nemotron-nano-12b-v2-vl',
+  },
+  {
+    id: 'profile-nvidia-image',
+    name: 'NVIDIA Image Gen (FLUX.1-dev)',
+    protocol: 'openai-compatible',
+    capability: 'image',
+    baseUrl: 'https://ai.api.nvidia.com/v1/genai',
+    apiKey: '',
+    model: 'black-forest-labs/flux.1-dev',
   },
   {
     id: 'profile-gemini-default',
@@ -815,7 +856,25 @@ export function initAndroidBridge() {
       },
     },
     settings: {
-      get: async () => readJson<AnddySettings>('settings', DEFAULT_SETTINGS),
+      get: async () => {
+        const s = readJson<AnddySettings>('settings', DEFAULT_SETTINGS);
+        const profiles = [...(s.profiles ?? DEFAULT_PROFILES)];
+        for (const def of DEFAULT_PROFILES) {
+          if (def.id.startsWith('profile-nvidia-') && !profiles.some((p) => p.id === def.id)) {
+            profiles.push({ ...def });
+          }
+        }
+        const nimKey =
+          profiles.find((p) => p.id === 'profile-nvidia-nim' && p.apiKey.trim())?.apiKey.trim() ||
+          profiles.find((p) => p.baseUrl.includes('nvidia.com') && p.apiKey.trim())?.apiKey.trim() ||
+          '';
+        return {
+          ...s,
+          profiles: profiles.map((p) =>
+            p.baseUrl.includes('nvidia.com') && !p.apiKey.trim() && nimKey ? { ...p, apiKey: nimKey } : p,
+          ),
+        };
+      },
       save: async (next) => writeJson('settings', next),
     },
     llm: {
@@ -987,16 +1046,22 @@ export function initAndroidBridge() {
         vfs[filePath.replace(/^\/+/, '')] = content;
         saveVirtualFiles(vfs);
       },
-      runTerminal: async () => ({ exitCode: 1, output: 'Terminal is available on Windows desktop.' }),
+      runTerminal: async () => ({ exitCode: 1, output: 'Terminal is available on Windows desktop.', cwd: '/AndyWorkspace' }),
+      killTerminal: async () => {},
+      getTerminalCwd: async () => '/AndyWorkspace',
+      onTerminalOutput: () => () => {},
     },
     app: {
-      getVersion: async () => '0.7.0',
+      getVersion: async () => '0.8.0',
       checkForUpdate: async () => ({
         hasUpdate: false,
-        currentVersion: '0.7.0',
-        latestVersion: '0.7.0',
+        currentVersion: '0.8.0',
+        latestVersion: '0.8.0',
         releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
       }),
+      downloadAndInstallUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
+      onUpdateProgress: () => () => {},
+      onVoiceToggle: () => () => {},
       openExternal: async (url) => {
         window.open(url, '_blank');
       },

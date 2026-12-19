@@ -36,6 +36,7 @@ import type { SiteMonitorService } from '../monitor/siteMonitor';
 import { AnddyStore } from '../storage/store';
 import { analyzeImageWithNemotronPipeline, isNativelyMultimodalProfile } from '../vision/visionAnalyzer';
 import { computeLineDiff } from './diffUtil';
+import { semanticSearchProject } from './semanticIndex';
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', '.andy', 'dist', 'dist-electron', 'release', '__pycache__', '.venv']);
 
@@ -52,6 +53,19 @@ const MID_TASK_NARRATION_REGEX =
   /\b(next[,]?\s+i\s+will|now\s+i\s+will|let\s+me\s+now|proceeding\s+to|i'll\s+now|now\s+let's|going\s+to\s+run|next\s+step\s+is|i\s+will\s+now)\b/i;
 
 export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
+  {
+    name: 'semantic_search',
+    description:
+      'Search the Project Folder semantically by meaning (using NVIDIA NIM Embeddings with lexical fallback) to find relevant code, docs, or configs.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Natural-language concept or question to search for.' },
+        topK: { type: 'integer', description: 'Number of matches to return (default 6).' },
+      },
+      required: ['query'],
+    },
+  },
   {
     name: 'generate_image',
     description:
@@ -2204,6 +2218,26 @@ ${transcript}`;
         return;
       }
 
+      case 'semantic_search': {
+        const query = String(args.query ?? '').trim();
+        if (!query) throw new Error('query is required.');
+        const latestSettings = await this.deps.store.getSettings();
+        const topK = typeof args.topK === 'number' ? Math.min(12, Math.max(1, args.topK)) : 6;
+        const res = await semanticSearchProject({
+          query,
+          workingDir,
+          activeDataDir: this.deps.store.getActiveDataDir(),
+          profiles: latestSettings.profiles,
+          topK,
+        });
+        activity.status = 'completed';
+        activity.result =
+          res.hits.length === 0
+            ? 'No matching project content found.'
+            : `[Search Mode: ${res.mode}]\n${JSON.stringify(res.hits, null, 2)}`;
+        return;
+      }
+
       case 'search_files': {
         const query = String(args.query ?? '').trim().toLowerCase();
         if (!query) throw new Error('query is required.');
@@ -2320,12 +2354,14 @@ ${transcript}`;
         if (!prompt) throw new Error('prompt is required.');
         const latestSettings = await this.deps.store.getSettings();
         const hint = typeof args.profileName === 'string' ? args.profileName.trim().toLowerCase() : '';
+        const pinnedImgId = latestSettings.roleAssignments?.image;
         const imgProfile =
           (hint
             ? latestSettings.profiles.find(
                 (p) => p.name.toLowerCase().includes(hint) || p.model.toLowerCase().includes(hint),
               )
             : undefined) ??
+          (pinnedImgId ? latestSettings.profiles.find((p) => p.id === pinnedImgId) : undefined) ??
           latestSettings.profiles.find(
             (p) => p.capability === 'image' && (Boolean(p.apiKey?.trim()) || p.baseUrl.includes('localhost')),
           ) ??
@@ -2347,6 +2383,18 @@ ${transcript}`;
         if (!res.ok) throw new Error(res.message);
         activity.status = 'completed';
         activity.result = res.message;
+        activity.mediaKind = 'image';
+        activity.mediaPath = res.filePath;
+        if (res.filePath) {
+          try {
+            const buf = await fs.readFile(res.filePath);
+            if (buf.byteLength <= 4 * 1024 * 1024) {
+              activity.mediaDataUrl = `data:${res.mimeType || 'image/png'};base64,${buf.toString('base64')}`;
+            }
+          } catch {
+            // Ignore preview read failure
+          }
+        }
         return;
       }
 
@@ -2355,12 +2403,14 @@ ${transcript}`;
         if (!prompt) throw new Error('prompt is required.');
         const latestSettings = await this.deps.store.getSettings();
         const hint = typeof args.profileName === 'string' ? args.profileName.trim().toLowerCase() : '';
+        const pinnedVidId = latestSettings.roleAssignments?.video;
         const vidProfile =
           (hint
             ? latestSettings.profiles.find(
                 (p) => p.name.toLowerCase().includes(hint) || p.model.toLowerCase().includes(hint),
               )
             : undefined) ??
+          (pinnedVidId ? latestSettings.profiles.find((p) => p.id === pinnedVidId) : undefined) ??
           latestSettings.profiles.find(
             (p) => p.capability === 'video' && (Boolean(p.apiKey?.trim()) || p.baseUrl.includes('localhost')),
           ) ??
@@ -2381,6 +2431,8 @@ ${transcript}`;
         if (!res.ok) throw new Error(res.message);
         activity.status = 'completed';
         activity.result = res.message;
+        activity.mediaKind = 'video';
+        activity.mediaPath = res.filePath;
         return;
       }
 

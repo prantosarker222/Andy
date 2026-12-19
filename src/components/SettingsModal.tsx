@@ -344,6 +344,40 @@ export const SettingsModal: React.FC = () => {
               />
               Hermes Brain Auto-Learn (Save preferences & skills automatically)
             </label>
+
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Per-Role Model Pinning</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              {(
+                [
+                  ['research', 'Research Specialist'],
+                  ['coder', 'Fast Coder'],
+                  ['vision', 'Vision Analyzer'],
+                  ['image', 'Image Generator'],
+                  ['video', 'Video Generator'],
+                ] as const
+              ).map(([roleKey, label]) => (
+                <label key={roleKey} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{label}</span>
+                  <select
+                    className="select"
+                    value={draft.roleAssignments?.[roleKey] || ''}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        roleAssignments: { ...(draft.roleAssignments ?? {}), [roleKey]: e.target.value || undefined },
+                      })
+                    }
+                  >
+                    <option value="">Auto (Best Available)</option>
+                    {draft.profiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.model})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </div>
           </div>
         ) : tab === 'models' ? (
           <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
@@ -802,6 +836,40 @@ export const SettingsModal: React.FC = () => {
               />
               Hermes Brain Auto-Learn (Save preferences & skills automatically)
             </label>
+
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Per-Role Model Pinning</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              {(
+                [
+                  ['research', 'Research Specialist'],
+                  ['coder', 'Fast Coder'],
+                  ['vision', 'Vision Analyzer'],
+                  ['image', 'Image Generator'],
+                  ['video', 'Video Generator'],
+                ] as const
+              ).map(([roleKey, label]) => (
+                <label key={roleKey} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{label}</span>
+                  <select
+                    className="select"
+                    value={draft.roleAssignments?.[roleKey] || ''}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        roleAssignments: { ...(draft.roleAssignments ?? {}), [roleKey]: e.target.value || undefined },
+                      })
+                    }
+                  >
+                    <option value="">Auto (Best Available)</option>
+                    {draft.profiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.model})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </div>
           </div>
         ) : tab === 'models' ? (
             <button className="btn" onClick={() => void handleTest()} disabled={testing}>
