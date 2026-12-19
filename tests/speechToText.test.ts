@@ -25,44 +25,33 @@ describe('API Speech-to-Text (Bangla & English Voice Typing)', () => {
     model: 'gemini-2.5-flash',
   };
 
-  it('transcribes Bangla speech via NVIDIA NIM Whisper endpoint', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(JSON.stringify({ text: 'হ্যালো অ্যান্ডি, কেমন আছো?' }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }),
+  it('returns clear guidance when only NVIDIA NIM is configured (since NVIDIA REST lacks /audio/transcriptions)', async () => {
+    const res = await transcribeAudioWithApi({
+      audioBase64: Buffer.from('fake-wav').toString('base64'),
+      mimeType: 'audio/wav',
+      language: 'auto',
+      activeProfile: nimProfile,
+      allProfiles: [nimProfile],
+    });
+
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain('Gemini, Groq, or OpenAI');
+  });
+
+  it('auto-routes to Gemini audio transcription when NVIDIA NIM is active and Gemini is configured', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: 'বাংলা ভয়েস টাইপিং কাজ করছে।' }] } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
     );
 
     const res = await transcribeAudioWithApi({
       audioBase64: Buffer.from('fake-wav').toString('base64'),
       mimeType: 'audio/wav',
-      language: 'bn',
-      activeProfile: nimProfile,
-      allProfiles: [nimProfile],
-    });
-
-    expect(res.ok).toBe(true);
-    expect(res.text).toBe('হ্যালো অ্যান্ডি, কেমন আছো?');
-    expect(res.provider).toContain('openai/whisper-large-v3');
-    expect(String(fetchSpy.mock.calls[0][0])).toContain('/audio/transcriptions');
-  });
-
-  it('falls back to Gemini audio transcription when primary Whisper endpoint fails', async () => {
-    vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response('Not found', { status: 404 }))
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            candidates: [{ content: { parts: [{ text: 'বাংলা ভয়েস টাইপিং কাজ করছে।' }] } }],
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        ),
-      );
-
-    const res = await transcribeAudioWithApi({
-      audioBase64: Buffer.from('fake-wav').toString('base64'),
-      mimeType: 'audio/wav',
-      language: 'bn',
+      language: 'auto',
       activeProfile: nimProfile,
       allProfiles: [nimProfile, geminiProfile],
     });

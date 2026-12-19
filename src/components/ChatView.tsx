@@ -407,7 +407,6 @@ export const ChatView: React.FC = () => {
   const [copiedUserMsgId, setCopiedUserMsgId] = useState<string | null>(null);
   const [userScrolledUp, setUserScrolledUp] = useState(false);
   const userScrolledUpRef = useRef(false);
-  const [voiceLang, setVoiceLang] = useState<'bn' | 'en' | 'auto'>('bn');
   const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing'>('idle');
   const [voiceSeconds, setVoiceSeconds] = useState(0);
   const [voiceError, setVoiceError] = useState<string | null>(null);
@@ -481,7 +480,7 @@ export const ChatView: React.FC = () => {
           const res = await window.anddy.llm.transcribeAudio({
             audioBase64: base64,
             mimeType,
-            language: voiceLang,
+            language: 'auto',
           });
           if (res.ok && res.text) {
             insertTextAtCursor(res.text);
@@ -981,19 +980,6 @@ export const ChatView: React.FC = () => {
               <button className="pill-btn" onClick={() => void pickAttachment()} title="Attach an image or text file">
                 <Paperclip size={13} /> Attach
               </button>
-              <div className="thinking-group" title="Voice Typing Language (Bangla / English / Auto)">
-                {(['bn', 'en', 'auto'] as const).map((lang) => (
-                  <button
-                    key={lang}
-                    type="button"
-                    disabled={voiceState !== 'idle'}
-                    className={`thinking-chip ${voiceLang === lang ? 'active-teal' : ''}`}
-                    onClick={() => setVoiceLang(lang)}
-                  >
-                    {lang === 'bn' ? 'বাংলা' : lang === 'en' ? 'EN' : 'Auto'}
-                  </button>
-                ))}
-              </div>
               <button
                 type="button"
                 className={`pill-btn ${voiceState === 'recording' ? 'active' : ''}`}
@@ -1004,7 +990,7 @@ export const ChatView: React.FC = () => {
                 }
                 disabled={voiceState === 'transcribing' || isStreaming}
                 onClick={() => void toggleVoiceTyping()}
-                title="Voice Type with API (Click to start speaking, click again to transcribe)"
+                title="Voice Type (Auto-detects Bangla & English — click to start, click again to transcribe)"
               >
                 {voiceState === 'transcribing' ? (
                   <>

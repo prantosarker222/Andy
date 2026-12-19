@@ -144,19 +144,26 @@ export async function transcribeAudioWithApi(params: {
     return { ok: false, text: '', error: 'Empty audio recording.' };
   }
 
-  const candidates: ModelProfile[] = [
-    activeProfile,
-    ...allProfiles.filter(
-      (p) =>
-        p.id !== activeProfile.id &&
-        p.protocol !== 'anthropic' &&
-        (Boolean(sanitizeApiKey(p.apiKey)) || p.baseUrl.includes('localhost')),
-    ),
-  ];
+  // Note: integrate.api.nvidia.com does not expose /v1/audio/transcriptions over REST,
+  // so skip nvidia.com endpoints and route to Gemini Audio, OpenAI Whisper, Groq Whisper, or local Whisper.
+  const isSttCapable = (p: ModelProfile) =>
+    p.protocol !== 'anthropic' &&
+    !p.baseUrl.toLowerCase().includes('nvidia.com') &&
+    (Boolean(sanitizeApiKey(p.apiKey)) || p.baseUrl.includes('localhost') || p.baseUrl.includes('127.0.0.1'));
 
-  let lastError = 'No speech-to-text API profile configured.';
+  const candidates = [activeProfile, ...allProfiles.filter((p) => p.id !== activeProfile.id)].filter(isSttCapable);
+
+  if (candidates.length === 0) {
+    return {
+      ok: false,
+      text: '',
+      error:
+        'NVIDIA NIM does not host a REST Speech-to-Text endpoint. Add a Google Gemini, Groq, or OpenAI API key in Settings → API Models to enable Bangla/English Voice Typing.',
+    };
+  }
+
+  let lastError = 'Voice transcription failed.';
   for (const prof of candidates) {
-    if (prof.protocol === 'anthropic') continue;
     const res =
       prof.protocol === 'gemini'
         ? await transcribeWithGemini(prof, audioBase64, mimeType, language)
