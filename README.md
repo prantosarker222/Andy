@@ -1,28 +1,30 @@
-# Andy — Windows Autonomous AI Agent & Assistant (v0.5.1)
+# Andy — Windows Autonomous AI Agent & Assistant (v1.2.0)
 
-**Andy** combines Antigravity-grade continuous autonomous execution with Hermes-style self-improving memory & skill learning, built with **Electron + React + TypeScript + Vite**.
+**Andy** (renameable in Settings) combines intent-aware Q&A/clarification (`Ask | Plan | Agent | Goal` modes), continuous autonomous execution with auto-retry & resume, and Hermes-style self-improving memory & skill learning — built with **Electron + React + TypeScript + Vite**.
 
-## Capabilities
+## Key Capabilities (v1.2.0)
 
-- **Continuous Autonomous Execution (`Agent | Plan | Goal` modes)**:
-  - **Agent & Goal Modes**: Never stops prematurely mid-task while checklist steps remain unfinished; automatically continues up to 45–80 steps until completed and verified.
-  - **Plan Mode**: Inspects read-only, generates a Plan Artifact (`create_artifact`) + checklist, and waits for **Approve & Execute Plan** before making edits or running commands.
-  - **Subagents (`invoke_subagent`)**, **Diffs & 1-Click File Revert**, **Live Focus Pill**, **Command Palette (`Ctrl+K`)**, **Slash Commands (`/goal`, `/plan`, `/learn`, `/compact`, `/schedule`, `/skills`)**, and **Scheduled Automations**.
-- **Universal API Model Support & Adjustable Thinking (`Off | Low | Med | High`)**:
-  - Preconfigured for **NVIDIA NIM** (`nvidia/nemotron-3-ultra-550b-a55b` with `High` thinking by default), plus Google Gemini, OpenAI, Anthropic Claude, OpenRouter, Ollama, LM Studio, DeepSeek, Groq, and custom OpenAI-compatible endpoints.
-- **Live Chromium Web Browser & Site Monitoring**:
-  - DuckDuckGo search (`web_search`), live JS-rendered browsing (`browse_url`, `browser_interact`), and background site uptime/change monitoring with Windows notifications (**Watch** tab).
-- **GitHub Inspector, Installer & Hermes Brain**:
-  - Analyze any GitHub repo, download/install without `git`, import `SKILL.md` skills into **Skills**, and grow persistent `MEMORY.md` + auto-distilled skills in **Brain** (**Auto-Learn** + **Learn from Chat**).
-- **Windows Software Installation**:
-  - Install apps/tools via `winget`, `choco`, `npm.cmd`, `npx.cmd`, `pip`, or `.exe`/`.msi` with approval prompts or **Auto-Run**.
+- **Intent-Aware Modes (`Ask | Plan | Agent | Goal`)**:
+  - **Ask Mode (Read-Only)**: Answers questions and explores files without making edits or running commands.
+  - **Plan Mode**: Inspects read-only, creates a Plan Artifact + checklist, and waits for **Approve & Execute Plan**.
+  - **Smart Agent Mode**: Distinguishes questions from action requests, calls `ask_user` with clickable options when ambiguous, and fixes existing work in-place rather than restarting from scratch.
+  - **Goal Mode**: Runs continuously up to 80 steps until completed and verified, with transient API retry/backoff, same-key model failover, and a **Continue** button on interrupted runs.
+- **Customizable Identity & Clean Responsive UI**:
+  - Rename the assistant (`assistantName`), project display label, and inline-rename any chat in the sidebar.
+  - Scalable main workspace (`Compact | Wide | Full`), collapsed-by-default tool & command cards, grouped multi-tool strips, and icon-only composer toolbar with hover tooltips.
+- **Overhauled 7-Tab Settings**:
+  - `General | Agent | API Models | Personas & Rules | MCP | Voice & Remote | GitHub & Usage` (including Folder Picker, Clarification Policy, Retry/Timeout limits, Reply Language, Global Instructions, Offline Whisper, Companion QR Bridge, Settings Export/Import, and Telemetry).
+- **Tools, RAG, Companion & More**:
+  - Live Chromium browsing, site monitors, scheduled automations, event-driven triggers, RAG knowledge base, MCP servers, parallel role-pinned subagents, Snip & Annotate, line-buffered interactive PowerShell, and safe `.gitignore`-aware GitHub sync.
 
-## Launch, Test & Package
+## Local Development, Test & Package
+
+Because Google Drive (`DriveFS`) does not support NTFS junctions/symlinks for `node_modules`, use the helper script [run-local.ps1](scripts/run-local.ps1):
 
 ```powershell
-cd "C:\Users\skpra\.gemini\antigravity\scratch\anddy"
-npm.cmd start
-npm.cmd run typecheck
-npm.cmd test
-npm.cmd run dist:win
+powershell -ExecutionPolicy Bypass -File ".\scripts\run-local.ps1" -Task start
+powershell -ExecutionPolicy Bypass -File ".\scripts\run-local.ps1" -Task typecheck
+powershell -ExecutionPolicy Bypass -File ".\scripts\run-local.ps1" -Task test
+powershell -ExecutionPolicy Bypass -File ".\scripts\run-local.ps1" -Task build
+powershell -ExecutionPolicy Bypass -File ".\scripts\run-local.ps1" -Task dist:win
 ```

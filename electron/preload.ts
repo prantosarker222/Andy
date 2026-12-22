@@ -32,6 +32,7 @@ const api: AnddyApi = {
     pickTextFile: () => ipcRenderer.invoke('dialog:pickTextFile'),
     pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
     exportMarkdown: (title, markdown) => ipcRenderer.invoke('dialog:exportMarkdown', title, markdown),
+    exportJson: (title, jsonText) => ipcRenderer.invoke('dialog:exportJson', title, jsonText),
     exportPdf: (title, htmlOrMarkdown) => ipcRenderer.invoke('dialog:exportPdf', title, htmlOrMarkdown),
   },
   screen: {
@@ -50,6 +51,10 @@ const api: AnddyApi = {
   git: {
     getStatus: () => ipcRenderer.invoke('git:getStatus'),
     syncRepo: (params) => ipcRenderer.invoke('git:syncRepo', params),
+    sandboxStatus: () => ipcRenderer.invoke('git:sandboxStatus'),
+    sandboxStart: (label?: string) => ipcRenderer.invoke('git:sandboxStart', label),
+    sandboxMerge: () => ipcRenderer.invoke('git:sandboxMerge'),
+    sandboxDiscard: () => ipcRenderer.invoke('git:sandboxDiscard'),
   },
   clipboard: {
     readText: () => ipcRenderer.invoke('clipboard:readText'),
@@ -62,6 +67,8 @@ const api: AnddyApi = {
   llm: {
     testConnection: (profile: ModelProfile) => ipcRenderer.invoke('llm:testConnection', profile),
     listModels: (profile: ModelProfile) => ipcRenderer.invoke('llm:listModels', profile),
+    syncModelPool: (profile: ModelProfile) => ipcRenderer.invoke('llm:syncModelPool', profile),
+    testModelPool: (limit?: number) => ipcRenderer.invoke('llm:testModelPool', limit),
     discoverLocal: () => ipcRenderer.invoke('llm:discoverLocal'),
     transcribeAudio: (params) => ipcRenderer.invoke('llm:transcribeAudio', params),
   },
@@ -71,6 +78,7 @@ const api: AnddyApi = {
     create: (personaId?: string, modelProfileId?: string) =>
       ipcRenderer.invoke('chats:create', personaId, modelProfileId),
     save: (chat: ChatSession) => ipcRenderer.invoke('chats:save', chat),
+    rename: (id: string, title: string) => ipcRenderer.invoke('chats:rename', id, title),
     togglePin: (id: string) => ipcRenderer.invoke('chats:togglePin', id),
     delete: (id: string) => ipcRenderer.invoke('chats:delete', id),
   },
@@ -122,6 +130,8 @@ const api: AnddyApi = {
     readFile: (filePath: string) => ipcRenderer.invoke('workspace:readFile', filePath),
     writeFile: (filePath: string, content: string) => ipcRenderer.invoke('workspace:writeFile', filePath, content),
     searchFiles: (query: string) => ipcRenderer.invoke('workspace:searchFiles', query),
+    readProjectRules: () => ipcRenderer.invoke('workspace:readProjectRules'),
+    saveProjectRules: (content: string) => ipcRenderer.invoke('workspace:saveProjectRules', content),
     runTerminal: (command: string) => ipcRenderer.invoke('workspace:runTerminal', command),
     killTerminal: () => ipcRenderer.invoke('workspace:killTerminal'),
     getTerminalCwd: () => ipcRenderer.invoke('workspace:getTerminalCwd'),
@@ -158,6 +168,31 @@ const api: AnddyApi = {
     start: () => ipcRenderer.invoke('companion:start'),
     stop: () => ipcRenderer.invoke('companion:stop'),
   },
+  telegram: {
+    getStatus: () => ipcRenderer.invoke('telegram:getStatus'),
+    start: (token?: string, chatId?: string) => ipcRenderer.invoke('telegram:start', token, chatId),
+    stop: () => ipcRenderer.invoke('telegram:stop'),
+    testSend: (message?: string) => ipcRenderer.invoke('telegram:testSend', message),
+  },
+  doctor: {
+    check: () => ipcRenderer.invoke('doctor:check'),
+    install: (id) => ipcRenderer.invoke('doctor:install', id),
+  },
+  workflows: {
+    list: () => ipcRenderer.invoke('workflows:list'),
+    save: (chain) => ipcRenderer.invoke('workflows:save', chain),
+    toggle: (id: string) => ipcRenderer.invoke('workflows:toggle', id),
+    runNow: (id: string) => ipcRenderer.invoke('workflows:runNow', id),
+    delete: (id: string) => ipcRenderer.invoke('workflows:delete', id),
+  },
+  clipper: {
+    clipUrl: (url: string, summarize?: boolean) => ipcRenderer.invoke('clipper:clipUrl', url, summarize),
+  },
+  templates: {
+    list: () => ipcRenderer.invoke('templates:list'),
+    save: (template) => ipcRenderer.invoke('templates:save', template),
+    delete: (id: string) => ipcRenderer.invoke('templates:delete', id),
+  },
   hud: {
     toggle: () => ipcRenderer.invoke('hud:toggle'),
     hide: () => ipcRenderer.invoke('hud:hide'),
@@ -193,6 +228,7 @@ const api: AnddyApi = {
     approveAction: (approvalId: string, decision: ApprovalDecision) =>
       ipcRenderer.invoke('assistant:approveAction', approvalId, decision),
     approvePlan: (chatId: string) => ipcRenderer.invoke('assistant:approvePlan', chatId),
+    resume: (chatId: string) => ipcRenderer.invoke('assistant:resume', chatId),
     revertFileChange: (chatId: string, changeId: string) =>
       ipcRenderer.invoke('assistant:revertFileChange', chatId, changeId),
     undoTurn: (chatId: string, userMessageId?: string) =>

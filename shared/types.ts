@@ -2,9 +2,62 @@ export type ApiProtocol = 'openai-compatible' | 'gemini' | 'anthropic';
 
 export type ModelCapability = 'text' | 'image' | 'video' | 'vision' | 'audio';
 
+export type ModelRole = 'general' | 'reasoning' | 'coder' | 'vision' | 'fast' | 'image' | 'embed';
+
+export type ModelHealthStatus = 'unknown' | 'live' | 'rate_limited' | 'no_access' | 'error';
+
+export interface ModelPoolEntry {
+  id: string;
+  role: ModelRole;
+  baseUrl: string;
+  protocol: ApiProtocol;
+  sourceProfileId: string;
+  discoveredAt: number;
+  capabilities?: string[];
+  description?: string;
+  contextWindow?: number;
+  healthStatus?: ModelHealthStatus;
+  latencyMs?: number;
+  lastCheckedAt?: number;
+  healthError?: string;
+}
+
 export type ThinkingEffort = 'off' | 'low' | 'medium' | 'high';
 
-export type AgentMode = 'agent' | 'plan' | 'goal';
+export function getThinkingControlSupport(profile?: ModelProfile): {
+  mode: 'none' | 'toggle' | 'levels';
+  allowOff: boolean;
+} {
+  if (!profile) return { mode: 'none', allowOff: true };
+  const lowerUrl = profile.baseUrl.toLowerCase();
+  const lowerModel = profile.model.toLowerCase();
+
+  if (profile.protocol === 'gemini' && /(2\.5|thinking|gemini-3)/i.test(lowerModel)) {
+    return { mode: 'levels', allowOff: !lowerModel.includes('2.5-pro') };
+  }
+  if (profile.protocol === 'anthropic' && /(claude-3-7|claude-sonnet-4|claude-opus-4|claude-4)/i.test(lowerModel)) {
+    return { mode: 'levels', allowOff: true };
+  }
+  if (lowerUrl.includes('api.openai.com') && /^(o1|o3|o4|gpt-5)/i.test(lowerModel)) {
+    return { mode: 'levels', allowOff: false };
+  }
+  if (
+    lowerUrl.includes('nvidia.com') ||
+    lowerModel.includes('nemotron') ||
+    Boolean(profile.extraBody && 'chat_template_kwargs' in profile.extraBody)
+  ) {
+    return { mode: 'toggle', allowOff: true };
+  }
+  return { mode: 'none', allowOff: true };
+}
+
+export type AgentMode = 'ask' | 'agent' | 'plan' | 'goal';
+
+export type ChatWidthMode = 'compact' | 'wide' | 'full';
+
+export type ClarificationPolicy = 'always_ask' | 'when_ambiguous' | 'autonomous';
+
+export type ReplyLanguage = 'auto' | 'bn' | 'en';
 
 export interface ModelProfile {
   id: string;
@@ -329,6 +382,11 @@ export interface ChatMessage {
   attachments?: ChatAttachment[];
   toolActivities?: ToolActivity[];
   awaitingPlanApproval?: boolean;
+  awaitingClarification?: boolean;
+  clarificationQuestion?: string;
+  clarificationOptions?: string[];
+  interrupted?: boolean;
+  lastError?: string;
   timestamp: number;
 }
 
@@ -522,6 +580,102 @@ export interface AnddySettings {
   companionUrl?: string;
   companionToken?: string;
   contextMenuRegistered?: boolean;
+  assistantName?: string;
+  projectDisplayName?: string;
+  chatWidthMode?: ChatWidthMode;
+  collapseToolOutput?: boolean;
+  autoExpandErrors?: boolean;
+  clarificationPolicy?: ClarificationPolicy;
+  maxCommandRetries?: number;
+  commandTimeoutSec?: number;
+  replyLanguage?: ReplyLanguage;
+  globalInstructions?: string;
+  checkpointLimit?: number;
+  modelPool?: ModelPoolEntry[];
+  modelPoolSyncedAt?: number;
+  autoRouteModels?: boolean;
+  modelPriorityIds?: string[];
+  secondOpinionEnabled?: boolean;
+  ragEmbeddingModel?: string;
+  gitSandboxEnabled?: boolean;
+  telegramEnabled?: boolean;
+  telegramBotToken?: string;
+  telegramChatId?: string;
+  promptTemplates?: PromptTemplate[];
+}
+
+export interface GitSandboxStatus {
+  active: boolean;
+  isGitRepo: boolean;
+  hasGitCli: boolean;
+  currentBranch: string;
+  baseBranch?: string;
+  sandboxBranch?: string;
+  changedFilesCount: number;
+  diffSummary?: string;
+}
+
+export interface TelegramBotStatus {
+  running: boolean;
+  enabled: boolean;
+  botUsername?: string;
+  allowedChatId?: string;
+  lastUpdateAt?: number;
+  lastError?: string;
+}
+
+export type DoctorItemId = 'git' | 'node' | 'python' | 'ffmpeg' | 'whisper' | 'apikey';
+
+export interface DoctorCheckItem {
+  id: DoctorItemId;
+  label: string;
+  ok: boolean;
+  version?: string;
+  detail: string;
+  canInstall: boolean;
+  installLabel?: string;
+}
+
+export type WorkflowTriggerKind = 'manual' | 'schedule' | 'monitor_down' | 'file_change';
+export type WorkflowStepKind = 'check_site' | 'run_prompt' | 'notify_desktop' | 'notify_telegram';
+
+export interface WorkflowStep {
+  id: string;
+  kind: WorkflowStepKind;
+  value: string;
+}
+
+export interface WorkflowChain {
+  id: string;
+  name: string;
+  enabled: boolean;
+  trigger: {
+    kind: WorkflowTriggerKind;
+    value?: string;
+  };
+  steps: WorkflowStep[];
+  lastRunAt?: number;
+  lastStatus?: 'ok' | 'error';
+  lastSummary?: string;
+  createdAt: number;
+}
+
+export interface ClippedContentResult {
+  ok: boolean;
+  sourceType: 'youtube' | 'webpage';
+  url: string;
+  title: string;
+  content: string;
+  summary?: string;
+  error?: string;
+}
+
+export interface PromptTemplate {
+  id: string;
+  title: string;
+  prompt: string;
+  category?: string;
+  builtIn?: boolean;
 }
 
 export type ChatStreamEvent =
@@ -536,6 +690,11 @@ export type ChatStreamEvent =
       chatId: string;
       messageId: string;
       delta: string;
+    }
+  | {
+      type: 'message_reset';
+      chatId: string;
+      messageId: string;
     }
   | {
       type: 'tool_start';
@@ -587,6 +746,13 @@ export type ChatStreamEvent =
       artifactId?: string;
     }
   | {
+      type: 'clarification_required';
+      chatId: string;
+      messageId: string;
+      question: string;
+      options?: string[];
+    }
+  | {
       type: 'automations_updated';
       jobs: ScheduledJob[];
     }
@@ -625,6 +791,10 @@ export type ChatStreamEvent =
       monitors: SiteMonitor[];
     }
   | {
+      type: 'workflows_updated';
+      workflows: WorkflowChain[];
+    }
+  | {
       type: 'done';
       chatId: string;
       chat: ChatSession;
@@ -648,6 +818,7 @@ export interface AnddyApi {
     pickTextFile: () => Promise<ChatAttachment | null>;
     pickFolder: () => Promise<string | null>;
     exportMarkdown: (title: string, markdown: string) => Promise<boolean>;
+    exportJson: (title: string, jsonText: string) => Promise<boolean>;
     exportPdf: (title: string, htmlOrMarkdown: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
   };
   screen: {
@@ -675,6 +846,10 @@ export interface AnddyApi {
       sha?: string;
       message: string;
     }>;
+    sandboxStatus: () => Promise<GitSandboxStatus>;
+    sandboxStart: (label?: string) => Promise<{ ok: boolean; status: GitSandboxStatus; message: string }>;
+    sandboxMerge: () => Promise<{ ok: boolean; status: GitSandboxStatus; message: string }>;
+    sandboxDiscard: () => Promise<{ ok: boolean; status: GitSandboxStatus; message: string }>;
   };
   clipboard: {
     readText: () => Promise<string>;
@@ -687,6 +862,19 @@ export interface AnddyApi {
   llm: {
     testConnection: (profile: ModelProfile) => Promise<{ ok: boolean; latencyMs: number; message: string }>;
     listModels: (profile: ModelProfile) => Promise<{ ok: boolean; models: string[]; error?: string }>;
+    syncModelPool: (profile: ModelProfile) => Promise<{
+      ok: boolean;
+      entries: ModelPoolEntry[];
+      counts: Record<string, number>;
+      error?: string;
+    }>;
+    testModelPool: (limit?: number) => Promise<{
+      ok: boolean;
+      entries: ModelPoolEntry[];
+      liveCount: number;
+      checkedCount: number;
+      error?: string;
+    }>;
     discoverLocal: () => Promise<DiscoveredLocalModelInfo[]>;
     transcribeAudio: (params: {
       audioBase64: string;
@@ -699,6 +887,7 @@ export interface AnddyApi {
     get: (id: string) => Promise<ChatSession | null>;
     create: (personaId?: string, modelProfileId?: string) => Promise<ChatSession>;
     save: (chat: ChatSession) => Promise<ChatSession>;
+    rename: (id: string, title: string) => Promise<ChatSession | null>;
     togglePin: (id: string) => Promise<ChatSession | null>;
     delete: (id: string) => Promise<void>;
   };
@@ -757,6 +946,8 @@ export interface AnddyApi {
     readFile: (filePath: string) => Promise<{ content: string; isBinary: boolean }>;
     writeFile: (filePath: string, content: string) => Promise<void>;
     searchFiles: (query: string) => Promise<ProjectSearchMatch[]>;
+    readProjectRules: () => Promise<{ exists: boolean; filePath: string; content: string }>;
+    saveProjectRules: (content: string) => Promise<{ ok: boolean; filePath: string }>;
     runTerminal: (command: string) => Promise<{ exitCode: number; output: string; cwd: string }>;
     killTerminal: () => Promise<void>;
     getTerminalCwd: () => Promise<string>;
@@ -791,6 +982,31 @@ export interface AnddyApi {
     getStatus: () => Promise<CompanionBridgeStatus>;
     start: () => Promise<CompanionBridgeStatus>;
     stop: () => Promise<CompanionBridgeStatus>;
+  };
+  telegram: {
+    getStatus: () => Promise<TelegramBotStatus>;
+    start: (token?: string, chatId?: string) => Promise<TelegramBotStatus>;
+    stop: () => Promise<TelegramBotStatus>;
+    testSend: (message?: string) => Promise<{ ok: boolean; error?: string }>;
+  };
+  doctor: {
+    check: () => Promise<DoctorCheckItem[]>;
+    install: (id: DoctorItemId) => Promise<{ ok: boolean; message: string; items: DoctorCheckItem[] }>;
+  };
+  workflows: {
+    list: () => Promise<WorkflowChain[]>;
+    save: (chain: Omit<WorkflowChain, 'id' | 'createdAt'> & { id?: string }) => Promise<WorkflowChain[]>;
+    toggle: (id: string) => Promise<WorkflowChain[]>;
+    runNow: (id: string) => Promise<WorkflowChain[]>;
+    delete: (id: string) => Promise<WorkflowChain[]>;
+  };
+  clipper: {
+    clipUrl: (url: string, summarize?: boolean) => Promise<ClippedContentResult>;
+  };
+  templates: {
+    list: () => Promise<PromptTemplate[]>;
+    save: (template: { id?: string; title: string; prompt: string; category?: string }) => Promise<PromptTemplate[]>;
+    delete: (id: string) => Promise<PromptTemplate[]>;
   };
   hud: {
     toggle: () => Promise<void>;
@@ -837,6 +1053,7 @@ export interface AnddyApi {
     stop: (chatId: string) => Promise<void>;
     approveAction: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
     approvePlan: (chatId: string) => Promise<void>;
+    resume: (chatId: string) => Promise<void>;
     revertFileChange: (chatId: string, changeId: string) => Promise<ChatSession>;
     undoTurn: (chatId: string, userMessageId?: string) => Promise<UndoTurnResult>;
     compactChat: (chatId: string) => Promise<ChatSession>;

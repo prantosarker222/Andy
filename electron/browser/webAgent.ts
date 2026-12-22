@@ -110,30 +110,43 @@ export class WebBrowserController {
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        win.webContents.removeListener('did-finish-load', onFinish);
+        win.webContents.removeListener('did-fail-load', onFail);
+      };
+      const onFinish = () => {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          resolve();
+        }
+      };
+      const onFail = (_e: Electron.Event, code: number, desc: string, validatedURL: string, isMainFrame: boolean) => {
+        if (!isMainFrame) return;
+        if (!settled && code !== -3) {
+          settled = true;
+          cleanup();
+          reject(new Error(`Failed to load ${validatedURL}: ${desc} (${code})`));
+        }
+      };
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
+          cleanup();
           resolve();
         }
       }, 20000);
 
-      win.webContents.once('did-finish-load', () => {
+      win.webContents.on('did-finish-load', onFinish);
+      win.webContents.on('did-fail-load', onFail);
+      win.loadURL(target).catch((err) => {
         if (!settled) {
           settled = true;
-          clearTimeout(timer);
-          resolve();
+          cleanup();
+          reject(err instanceof Error ? err : new Error(String(err)));
         }
       });
-
-      win.webContents.once('did-fail-load', (_e, code, desc, validatedURL) => {
-        if (!settled && code !== -3) {
-          settled = true;
-          clearTimeout(timer);
-          reject(new Error(`Failed to load ${validatedURL}: ${desc} (${code})`));
-        }
-      });
-
-      void win.loadURL(target);
     });
 
     const waitMs = Math.min(8000, Math.max(100, opts?.waitMs ?? 800));

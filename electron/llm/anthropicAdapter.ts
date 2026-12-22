@@ -105,10 +105,10 @@ export async function streamAnthropicCompletion(
     const budget = budgetMap[request.thinkingEffort];
     body.thinking = { type: 'enabled', budget_tokens: budget };
     body.max_tokens = Math.max(Number(body.max_tokens || 0), budget + 4096);
-  } else if (typeof profile.temperature === 'number') {
-    body.temperature = profile.temperature;
+  } else {
+    if (typeof profile.temperature === 'number') body.temperature = profile.temperature;
+    if (typeof profile.topP === 'number') body.top_p = profile.topP;
   }
-  if (typeof profile.topP === 'number') body.top_p = profile.topP;
 
   const res = await fetch(`${baseUrl}/messages`, {
     method: 'POST',

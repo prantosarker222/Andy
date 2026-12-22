@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, FileDown, MessageSquare, Pin, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
+import { Check, Download, FileDown, MessageSquare, Pencil, Pin, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
 import { useAnddyStore } from '../state/useAnddyStore';
 
 export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
@@ -9,6 +9,7 @@ export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
     activeChat,
     createChat,
     selectChat,
+    renameChat,
     togglePinChat,
     deleteChat,
     exportActiveChat,
@@ -17,32 +18,100 @@ export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
   } = useAnddyStore();
 
   const [filter, setFilter] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
 
   const q = filter.trim().toLowerCase();
   const visible = chats.filter((c) => !q || c.title.toLowerCase().includes(q));
   const pinned = visible.filter((c) => c.pinned);
   const recent = visible.filter((c) => !c.pinned);
 
-  const renderChatRow = (c: (typeof chats)[number]) => (
-    <div
-      key={c.id}
-      className={`chat-row ${activeChat?.id === c.id ? 'selected' : ''}`}
-      onClick={() => void selectChat(c.id)}
-    >
-      <MessageSquare size={13} color={c.pinned ? 'var(--teal)' : 'var(--text-muted)'} />
-      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
-        {c.title}
-      </span>
-      <span className="chat-row-actions" onClick={(e) => e.stopPropagation()}>
-        <button className="icon-btn" title={c.pinned ? 'Unpin' : 'Pin'} onClick={() => void togglePinChat(c.id)}>
-          <Pin size={12} color={c.pinned ? 'var(--teal)' : undefined} />
-        </button>
-        <button className="icon-btn" title="Delete chat" onClick={() => void deleteChat(c.id)}>
-          <Trash2 size={12} />
-        </button>
-      </span>
-    </div>
-  );
+  const commitRename = async () => {
+    if (editingId && editingTitle.trim()) {
+      await renameChat(editingId, editingTitle.trim());
+    }
+    setEditingId(null);
+    setEditingTitle('');
+  };
+
+  const renderChatRow = (c: (typeof chats)[number]) => {
+    const isEditing = editingId === c.id;
+    return (
+      <div
+        key={c.id}
+        className={`chat-row ${activeChat?.id === c.id ? 'selected' : ''}`}
+        onClick={() => {
+          if (!isEditing) void selectChat(c.id);
+        }}
+        onDoubleClick={() => {
+          setEditingId(c.id);
+          setEditingTitle(c.title);
+        }}
+      >
+        <MessageSquare size={13} color={c.pinned ? 'var(--teal)' : 'var(--text-muted)'} />
+        {isEditing ? (
+          <input
+            className="input"
+            autoFocus
+            value={editingTitle}
+            style={{ flex: 1, height: 22, fontSize: 12, padding: '0 6px' }}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => setEditingTitle(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void commitRename();
+              if (e.key === 'Escape') {
+                setEditingId(null);
+                setEditingTitle('');
+              }
+            }}
+            onBlur={() => void commitRename()}
+          />
+        ) : (
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }} title={c.title}>
+            {c.title}
+          </span>
+        )}
+        <span className="chat-row-actions" onClick={(e) => e.stopPropagation()}>
+          {isEditing ? (
+            <>
+              <button className="icon-btn" title="Save name" onClick={() => void commitRename()}>
+                <Check size={12} color="var(--success)" />
+              </button>
+              <button
+                className="icon-btn"
+                title="Cancel"
+                onClick={() => {
+                  setEditingId(null);
+                  setEditingTitle('');
+                }}
+              >
+                <X size={12} />
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                className="icon-btn"
+                title="Rename chat"
+                onClick={() => {
+                  setEditingId(c.id);
+                  setEditingTitle(c.title);
+                }}
+              >
+                <Pencil size={11} />
+              </button>
+              <button className="icon-btn" title={c.pinned ? 'Unpin' : 'Pin'} onClick={() => void togglePinChat(c.id)}>
+                <Pin size={12} color={c.pinned ? 'var(--teal)' : undefined} />
+              </button>
+              <button className="icon-btn" title="Delete chat" onClick={() => void deleteChat(c.id)}>
+                <Trash2 size={12} />
+              </button>
+            </>
+          )}
+        </span>
+      </div>
+    );
+  };
 
   return (
     <aside className="chat-sidebar" style={{ width }}>

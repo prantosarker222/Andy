@@ -1,4 +1,4 @@
-import type { ChatAttachment, ModelProfile } from '../../shared/types';
+import type { ChatAttachment, ModelPoolEntry, ModelProfile } from '../../shared/types';
 import { streamCompletion } from '../llm/client';
 import { sanitizeApiKey } from '../storage/store';
 
@@ -177,9 +177,10 @@ export async function analyzeImageWithNemotronPipeline(params: {
   userPrompt: string;
   activeProfile: ModelProfile;
   allProfiles: ModelProfile[];
+  modelPool?: ModelPoolEntry[];
   signal?: AbortSignal;
 }): Promise<VisionPipelineResult> {
-  const { attachment, userPrompt, activeProfile, allProfiles, signal } = params;
+  const { attachment, userPrompt, activeProfile, allProfiles, modelPool, signal } = params;
   const dataUrl = attachment.dataUrl || '';
   const mimeType = attachment.mimeType || 'image/png';
   const modelsUsed: string[] = [];
@@ -209,9 +210,13 @@ export async function analyzeImageWithNemotronPipeline(params: {
       return { text: '', error: 'No vision-capable model profile configured.' };
     }
 
+    const pooledVision = (modelPool ?? [])
+      .filter((e) => e.role === 'vision' && e.healthStatus !== 'no_access' && e.baseUrl.toLowerCase().includes('nvidia.com'))
+      .sort((a, b) => (a.healthStatus === 'live' ? 0 : 1) - (b.healthStatus === 'live' ? 0 : 1))
+      .map((e) => e.id);
     const candidates =
       visionProfile.id.endsWith('-vision') && visionProfile.baseUrl.toLowerCase().includes('nvidia.com')
-        ? NVIDIA_VLM_CANDIDATES
+        ? Array.from(new Set([...pooledVision, ...NVIDIA_VLM_CANDIDATES]))
         : [visionProfile.model];
 
     let lastErr = '';

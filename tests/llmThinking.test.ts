@@ -49,27 +49,22 @@ describe('ThinkingEffort mapping for NVIDIA NIM', () => {
 
     const bodies = fetchSpy.mock.calls.map(([, init]) => JSON.parse(String(init?.body)) as Record<string, unknown>);
     expect(bodies[0].chat_template_kwargs).toEqual({ enable_thinking: false });
-    expect(bodies[1].chat_template_kwargs).toEqual({ enable_thinking: true, low_effort: true });
-    expect(bodies[2].chat_template_kwargs).toEqual({ enable_thinking: true, medium_effort: true });
+    expect(bodies[1].chat_template_kwargs).toEqual({ enable_thinking: true });
+    expect(bodies[2].chat_template_kwargs).toEqual({ enable_thinking: true });
     expect(bodies[3].chat_template_kwargs).toEqual({ enable_thinking: true });
     expect(bodies[3].max_tokens).toBe(16384);
   });
 
-  it('retries cleanly without low_effort/medium_effort if server returns 400', async () => {
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response('unsupported field', { status: 400 }))
-      .mockResolvedValueOnce(makeOkSse());
+  it('does not inject fake low_effort/medium_effort fields and propagates HTTP 400 clearly', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('unsupported field', { status: 400 }));
 
-    const res = await streamCompletion(
-      nimProfile,
-      { messages: [{ role: 'user', content: 'hi' }], thinkingEffort: 'medium' },
-      {},
-    );
-    expect(res.text).toBe('ok');
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
-    const retryBody = JSON.parse(String(fetchSpy.mock.calls[1][1]?.body)) as Record<string, unknown>;
-    expect(retryBody.chat_template_kwargs).toEqual({ enable_thinking: true });
+    await expect(
+      streamCompletion(
+        nimProfile,
+        { messages: [{ role: 'user', content: 'hi' }], thinkingEffort: 'medium' },
+        {},
+      ),
+    ).rejects.toThrow(/400/);
   });
 
   it('strips accidental Bearer/quotes from Authorization header and adds 401 guidance', async () => {

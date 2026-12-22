@@ -13,12 +13,14 @@ import type {
   ModelProfile,
   NoteItem,
   Persona,
+  PromptTemplate,
   ScheduledJob,
   SiteMonitor,
   SkillItem,
   TaskItem,
   TelemetryEntry,
   TelemetrySummaryItem,
+  WorkflowChain,
   WorkspaceCheckpointSummary,
 } from '../../shared/types';
 
@@ -173,6 +175,51 @@ const DEFAULT_PERSONAS: Persona[] = [
   },
 ];
 
+const DEFAULT_PROMPT_TEMPLATES: PromptTemplate[] = [
+  {
+    id: 'tpl-code-review',
+    title: 'Code Review',
+    category: 'Dev',
+    builtIn: true,
+    prompt: 'Review the recent changes or main files in this project for bugs, security risks, edge cases, and readability improvements. Do not edit files yet — give a prioritized list first.',
+  },
+  {
+    id: 'tpl-bug-hunt',
+    title: 'Bug Hunt',
+    category: 'Dev',
+    builtIn: true,
+    prompt: 'Inspect this project to find the root cause of the issue. Explain what is failing, which file/line causes it, and propose a minimal fix.',
+  },
+  {
+    id: 'tpl-deploy-check',
+    title: 'Deploy Checklist',
+    category: 'Ops',
+    builtIn: true,
+    prompt: 'Create a concise pre-deploy checklist for this project (build, env vars, secrets check, tests, rollback plan).',
+  },
+  {
+    id: 'tpl-bn-email',
+    title: 'Bangla Email',
+    category: 'Writing',
+    builtIn: true,
+    prompt: 'Write a polite, concise, professional email in Bangla (বাংলা) about the following topic: ',
+  },
+  {
+    id: 'tpl-explain-simple',
+    title: 'Explain Simply',
+    category: 'Learn',
+    builtIn: true,
+    prompt: 'Explain how this file/concept works in simple terms with a short example, without making any changes: ',
+  },
+  {
+    id: 'tpl-security-check',
+    title: 'Security Check',
+    category: 'Dev',
+    builtIn: true,
+    prompt: 'Audit this project for exposed secrets, hardcoded API keys, unsafe shell calls, or injection vulnerabilities. Report findings clearly without modifying files.',
+  },
+];
+
 const DEFAULT_SETTINGS: AnddySettings = {
   profiles: DEFAULT_PROFILES,
   activeProfileId: DEFAULT_PROFILES[0].id,
@@ -202,6 +249,27 @@ const DEFAULT_SETTINGS: AnddySettings = {
   companionUrl: '',
   companionToken: '',
   contextMenuRegistered: false,
+  assistantName: 'Andy',
+  projectDisplayName: '',
+  chatWidthMode: 'full',
+  collapseToolOutput: true,
+  autoExpandErrors: false,
+  clarificationPolicy: 'when_ambiguous',
+  maxCommandRetries: 3,
+  commandTimeoutSec: 90,
+  replyLanguage: 'auto',
+  globalInstructions: '',
+  checkpointLimit: 20,
+  modelPool: [],
+  autoRouteModels: true,
+  modelPriorityIds: [],
+  secondOpinionEnabled: false,
+  ragEmbeddingModel: '',
+  gitSandboxEnabled: false,
+  telegramEnabled: false,
+  telegramBotToken: '',
+  telegramChatId: '',
+  promptTemplates: DEFAULT_PROMPT_TEMPLATES,
 };
 
 export class AnddyStore {
@@ -220,6 +288,7 @@ export class AnddyStore {
   private automationsPath: string;
   private checkpointsDir: string;
   private triggersPath: string;
+  private workflowsPath: string;
   private telemetryPath: string;
   private safeStorage?: SafeStorageLike;
   private migrated = false;
@@ -241,6 +310,7 @@ export class AnddyStore {
     this.automationsPath = path.join(this.baseDir, 'automations.json');
     this.checkpointsDir = path.join(this.baseDir, 'checkpoints');
     this.triggersPath = path.join(this.baseDir, 'triggers.json');
+    this.workflowsPath = path.join(this.baseDir, 'workflows.json');
     this.telemetryPath = path.join(this.globalBaseDir, 'telemetry.json');
     this.safeStorage = safeStorage;
   }
@@ -261,6 +331,7 @@ export class AnddyStore {
     this.automationsPath = path.join(this.baseDir, 'automations.json');
     this.checkpointsDir = path.join(this.baseDir, 'checkpoints');
     this.triggersPath = path.join(this.baseDir, 'triggers.json');
+    this.workflowsPath = path.join(this.baseDir, 'workflows.json');
   }
 
   getActiveDataDir(): string {
@@ -403,7 +474,10 @@ export class AnddyStore {
             : 'high',
         autoLearnBrain: parsed.autoLearnBrain ?? true,
         agentMode:
-          parsed.agentMode === 'plan' || parsed.agentMode === 'goal' || parsed.agentMode === 'agent'
+          parsed.agentMode === 'ask' ||
+          parsed.agentMode === 'plan' ||
+          parsed.agentMode === 'goal' ||
+          parsed.agentMode === 'agent'
             ? parsed.agentMode
             : 'agent',
         theme: parsed.theme === 'light' ? 'light' : 'dark',
@@ -418,6 +492,51 @@ export class AnddyStore {
         companionUrl: typeof parsed.companionUrl === 'string' ? parsed.companionUrl : '',
         companionToken: parsed.companionToken ? this.decryptSecret(parsed.companionToken) : '',
         contextMenuRegistered: Boolean(parsed.contextMenuRegistered),
+        assistantName: typeof parsed.assistantName === 'string' && parsed.assistantName.trim() ? parsed.assistantName.trim() : 'Andy',
+        projectDisplayName: typeof parsed.projectDisplayName === 'string' ? parsed.projectDisplayName.trim() : '',
+        chatWidthMode:
+          parsed.chatWidthMode === 'compact' || parsed.chatWidthMode === 'wide' || parsed.chatWidthMode === 'full'
+            ? parsed.chatWidthMode
+            : 'full',
+        collapseToolOutput: parsed.collapseToolOutput ?? true,
+        autoExpandErrors: Boolean(parsed.autoExpandErrors),
+        clarificationPolicy:
+          parsed.clarificationPolicy === 'always_ask' ||
+          parsed.clarificationPolicy === 'when_ambiguous' ||
+          parsed.clarificationPolicy === 'autonomous'
+            ? parsed.clarificationPolicy
+            : 'when_ambiguous',
+        maxCommandRetries:
+          typeof parsed.maxCommandRetries === 'number' && parsed.maxCommandRetries >= 0 && parsed.maxCommandRetries <= 5
+            ? Math.round(parsed.maxCommandRetries)
+            : 3,
+        commandTimeoutSec:
+          typeof parsed.commandTimeoutSec === 'number' && parsed.commandTimeoutSec >= 15 && parsed.commandTimeoutSec <= 600
+            ? Math.round(parsed.commandTimeoutSec)
+            : 90,
+        replyLanguage:
+          parsed.replyLanguage === 'bn' || parsed.replyLanguage === 'en' || parsed.replyLanguage === 'auto'
+            ? parsed.replyLanguage
+            : 'auto',
+        globalInstructions: typeof parsed.globalInstructions === 'string' ? parsed.globalInstructions : '',
+        checkpointLimit:
+          typeof parsed.checkpointLimit === 'number' && parsed.checkpointLimit >= 5 && parsed.checkpointLimit <= 50
+            ? Math.round(parsed.checkpointLimit)
+            : 20,
+        modelPool: Array.isArray(parsed.modelPool) ? parsed.modelPool : [],
+        modelPoolSyncedAt: typeof parsed.modelPoolSyncedAt === 'number' ? parsed.modelPoolSyncedAt : undefined,
+        autoRouteModels: parsed.autoRouteModels ?? true,
+        modelPriorityIds: Array.isArray(parsed.modelPriorityIds) ? parsed.modelPriorityIds : [],
+        secondOpinionEnabled: Boolean(parsed.secondOpinionEnabled),
+        ragEmbeddingModel: typeof parsed.ragEmbeddingModel === 'string' ? parsed.ragEmbeddingModel.trim() : '',
+        gitSandboxEnabled: Boolean(parsed.gitSandboxEnabled),
+        telegramEnabled: Boolean(parsed.telegramEnabled),
+        telegramBotToken: parsed.telegramBotToken ? this.decryptSecret(parsed.telegramBotToken) : '',
+        telegramChatId: typeof parsed.telegramChatId === 'string' ? parsed.telegramChatId.trim() : '',
+        promptTemplates:
+          Array.isArray(parsed.promptTemplates) && parsed.promptTemplates.length > 0
+            ? parsed.promptTemplates
+            : DEFAULT_PROMPT_TEMPLATES,
       };
     } catch {
       const initial = structuredClone(DEFAULT_SETTINGS);
@@ -433,6 +552,7 @@ export class AnddyStore {
       ...settings,
       githubPat: sanitizeApiKey(settings.githubPat || ''),
       companionToken: sanitizeApiKey(settings.companionToken || ''),
+      telegramBotToken: sanitizeApiKey(settings.telegramBotToken || ''),
       profiles: settings.profiles.map((p) => ({
         ...p,
         apiKey: sanitizeApiKey(p.apiKey || ''),
@@ -442,6 +562,7 @@ export class AnddyStore {
       ...cleanedSettings,
       githubPat: cleanedSettings.githubPat ? this.encryptSecret(cleanedSettings.githubPat) : '',
       companionToken: cleanedSettings.companionToken ? this.encryptSecret(cleanedSettings.companionToken) : '',
+      telegramBotToken: cleanedSettings.telegramBotToken ? this.encryptSecret(cleanedSettings.telegramBotToken) : '',
       profiles: cleanedSettings.profiles.map((p) => ({
         ...p,
         apiKey: this.encryptSecret(p.apiKey),
@@ -488,6 +609,15 @@ export class AnddyStore {
     const next = { ...chat, updatedAt: Date.now() };
     await fs.writeFile(this.chatPath(next.id), JSON.stringify(next, null, 2), 'utf8');
     return next;
+  }
+
+  async renameChat(id: string, title: string): Promise<ChatSession | null> {
+    const chat = await this.getChat(id);
+    if (!chat) return null;
+    const clean = title.trim();
+    if (!clean) return chat;
+    chat.title = clean.slice(0, 80);
+    return this.saveChat(chat);
   }
 
   async toggleChatPin(id: string): Promise<ChatSession | null> {
@@ -973,9 +1103,11 @@ export class AnddyStore {
     };
     await fs.writeFile(path.join(this.checkpointsDir, `${id}.json`), JSON.stringify(record), 'utf8');
 
-    // Keep last 20 checkpoints
+    // Keep last N checkpoints (configurable via settings.checkpointLimit)
+    const settings = await this.getSettings().catch(() => null);
+    const keep = Math.max(5, Math.min(50, settings?.checkpointLimit ?? 20));
     const all = await this.listCheckpoints();
-    for (const stale of all.slice(20)) {
+    for (const stale of all.slice(keep)) {
       await fs.unlink(path.join(this.checkpointsDir, `${stale.id}.json`)).catch(() => {});
     }
     return this.listCheckpoints();
@@ -1107,5 +1239,113 @@ export class AnddyStore {
 
   async clearTelemetry(): Promise<void> {
     await fs.unlink(this.telemetryPath).catch(() => {});
+  }
+
+  // --- Per-Project ANDY.md Rules & Memory ---
+  async readProjectRules(): Promise<{ exists: boolean; filePath: string; content: string }> {
+    const filePath = path.join(this.activeWorkingDir, 'ANDY.md');
+    try {
+      const content = await fs.readFile(filePath, 'utf8');
+      return { exists: true, filePath, content };
+    } catch {
+      return { exists: false, filePath, content: '' };
+    }
+  }
+
+  async saveProjectRules(content: string): Promise<{ ok: boolean; filePath: string }> {
+    const filePath = path.join(this.activeWorkingDir, 'ANDY.md');
+    await fs.mkdir(this.activeWorkingDir, { recursive: true });
+    await fs.writeFile(filePath, content, 'utf8');
+    return { ok: true, filePath };
+  }
+
+  // --- Visual Automation Chains ---
+  async listWorkflows(): Promise<WorkflowChain[]> {
+    await this.ensureDirs();
+    try {
+      const raw = await fs.readFile(this.workflowsPath, 'utf8');
+      return JSON.parse(raw) as WorkflowChain[];
+    } catch {
+      return [];
+    }
+  }
+
+  async saveWorkflows(workflows: WorkflowChain[]): Promise<WorkflowChain[]> {
+    await this.ensureDirs();
+    await fs.writeFile(this.workflowsPath, JSON.stringify(workflows, null, 2), 'utf8');
+    return workflows;
+  }
+
+  async upsertWorkflow(input: Omit<WorkflowChain, 'id' | 'createdAt'> & { id?: string }): Promise<WorkflowChain[]> {
+    const list = await this.listWorkflows();
+    if (input.id) {
+      const idx = list.findIndex((w) => w.id === input.id);
+      if (idx !== -1) {
+        const next = [...list];
+        next[idx] = { ...next[idx], ...input, id: next[idx].id, createdAt: next[idx].createdAt };
+        return this.saveWorkflows(next);
+      }
+    }
+    const created: WorkflowChain = {
+      ...input,
+      id: `wf_${crypto.randomUUID().slice(0, 8)}`,
+      name: input.name.trim() || 'Workflow Chain',
+      createdAt: Date.now(),
+    };
+    return this.saveWorkflows([created, ...list]);
+  }
+
+  async toggleWorkflow(id: string): Promise<WorkflowChain[]> {
+    const list = await this.listWorkflows();
+    return this.saveWorkflows(list.map((w) => (w.id === id ? { ...w, enabled: !w.enabled } : w)));
+  }
+
+  async deleteWorkflow(id: string): Promise<WorkflowChain[]> {
+    const list = await this.listWorkflows();
+    return this.saveWorkflows(list.filter((w) => w.id !== id));
+  }
+
+  // --- Prompt / Task Templates ---
+  async listPromptTemplates(): Promise<PromptTemplate[]> {
+    const s = await this.getSettings();
+    const list = s.promptTemplates && s.promptTemplates.length > 0 ? s.promptTemplates : DEFAULT_PROMPT_TEMPLATES;
+    return list;
+  }
+
+  async savePromptTemplate(input: { id?: string; title: string; prompt: string; category?: string }): Promise<PromptTemplate[]> {
+    const s = await this.getSettings();
+    const list = [...(s.promptTemplates && s.promptTemplates.length > 0 ? s.promptTemplates : DEFAULT_PROMPT_TEMPLATES)];
+    if (input.id) {
+      const idx = list.findIndex((t) => t.id === input.id);
+      if (idx !== -1) {
+        list[idx] = {
+          ...list[idx],
+          title: input.title.trim() || list[idx].title,
+          prompt: input.prompt,
+          category: input.category?.trim() || list[idx].category,
+        };
+        await this.saveSettings({ ...s, promptTemplates: list });
+        return list;
+      }
+    }
+    const created: PromptTemplate = {
+      id: `tpl_${crypto.randomUUID().slice(0, 8)}`,
+      title: input.title.trim() || 'Template',
+      prompt: input.prompt,
+      category: input.category?.trim() || 'Custom',
+      builtIn: false,
+    };
+    const next = [created, ...list];
+    await this.saveSettings({ ...s, promptTemplates: next });
+    return next;
+  }
+
+  async deletePromptTemplate(id: string): Promise<PromptTemplate[]> {
+    const s = await this.getSettings();
+    const list = (s.promptTemplates && s.promptTemplates.length > 0 ? s.promptTemplates : DEFAULT_PROMPT_TEMPLATES).filter(
+      (t) => t.id !== id,
+    );
+    await this.saveSettings({ ...s, promptTemplates: list });
+    return list;
   }
 }

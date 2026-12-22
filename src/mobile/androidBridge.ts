@@ -848,6 +848,16 @@ export function initAndroidBridge() {
         URL.revokeObjectURL(url);
         return true;
       },
+      exportJson: async (title, jsonText) => {
+        const blob = new Blob([jsonText], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${title.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 32) || 'settings-backup'}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        return true;
+      },
       exportPdf: async () => ({
         ok: false,
         error: 'PDF export is available on Windows desktop.',
@@ -893,6 +903,10 @@ export function initAndroidBridge() {
         committedFiles: 0,
         message: 'GitHub repo sync is available on Windows desktop.',
       }),
+      sandboxStatus: async () => ({ active: false, isGitRepo: false, hasGitCli: false, currentBranch: '', changedFilesCount: 0 }),
+      sandboxStart: async () => ({ ok: false, status: { active: false, isGitRepo: false, hasGitCli: false, currentBranch: '', changedFilesCount: 0 }, message: 'Desktop only.' }),
+      sandboxMerge: async () => ({ ok: false, status: { active: false, isGitRepo: false, hasGitCli: false, currentBranch: '', changedFilesCount: 0 }, message: 'Desktop only.' }),
+      sandboxDiscard: async () => ({ ok: false, status: { active: false, isGitRepo: false, hasGitCli: false, currentBranch: '', changedFilesCount: 0 }, message: 'Desktop only.' }),
     },
     clipboard: {
       readText: async () => navigator.clipboard?.readText().catch(() => '') ?? '',
@@ -957,6 +971,8 @@ export function initAndroidBridge() {
         }
       },
       discoverLocal: async () => [],
+      syncModelPool: async () => ({ ok: false, entries: [], counts: {}, error: 'Desktop only.' }),
+      testModelPool: async () => ({ ok: false, entries: [], liveCount: 0, checkedCount: 0, error: 'Desktop only.' }),
       transcribeAudio: async () => ({
         ok: false,
         text: '',
@@ -993,6 +1009,12 @@ export function initAndroidBridge() {
         return saveChatToStore(c);
       },
       save: async (chat) => saveChatToStore(chat),
+      rename: async (id, title) => {
+        const c = getAllChats()[id];
+        if (!c) return null;
+        c.title = title.trim() || c.title;
+        return saveChatToStore(c);
+      },
       togglePin: async (id) => {
         const c = getAllChats()[id];
         if (!c) return null;
@@ -1109,6 +1131,11 @@ export function initAndroidBridge() {
       },
       runTerminal: async () => ({ exitCode: 1, output: 'Terminal is available on Windows desktop.', cwd: '/AndyWorkspace' }),
       killTerminal: async () => {},
+      readProjectRules: async () => ({ exists: false, filePath: 'ANDY.md', content: localStorage.getItem('andy_mobile_rules_md') || '' }),
+      saveProjectRules: async (content) => {
+        localStorage.setItem('andy_mobile_rules_md', content);
+        return { ok: true, filePath: 'ANDY.md' };
+      },
       getTerminalCwd: async () => '/AndyWorkspace',
       onTerminalOutput: () => () => {},
       startShell: async () => ({ ok: false, cwd: '/AndyWorkspace' }),
@@ -1150,12 +1177,37 @@ export function initAndroidBridge() {
     recorder: {
       recordSession: async () => ({ ok: false, steps: [], summaryMarkdown: '', error: 'Browser recorder runs on Windows desktop.' }),
     },
+    telegram: {
+      getStatus: async () => ({ running: false, enabled: false }),
+      start: async () => ({ running: false, enabled: false, lastError: 'Desktop only.' }),
+      stop: async () => ({ running: false, enabled: false }),
+      testSend: async () => ({ ok: false, error: 'Desktop only.' }),
+    },
+    doctor: {
+      check: async () => [],
+      install: async () => ({ ok: false, message: 'Desktop only.', items: [] }),
+    },
+    workflows: {
+      list: async () => [],
+      save: async () => [],
+      toggle: async () => [],
+      runNow: async () => [],
+      delete: async () => [],
+    },
+    clipper: {
+      clipUrl: async (url) => ({ ok: false, sourceType: 'webpage', url, title: '', content: '', error: 'Desktop only.' }),
+    },
+    templates: {
+      list: async () => [],
+      save: async () => [],
+      delete: async () => [],
+    },
     app: {
-      getVersion: async () => '1.1.0',
+      getVersion: async () => '1.2.0',
       checkForUpdate: async () => ({
         hasUpdate: false,
-        currentVersion: '1.1.0',
-        latestVersion: '1.1.0',
+        currentVersion: '1.2.0',
+        latestVersion: '1.2.0',
         releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
       }),
       downloadAndInstallUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
@@ -1195,6 +1247,10 @@ export function initAndroidBridge() {
       },
       approveAction: async () => {},
       approvePlan: async (chatId) => {
+        const chat = getAllChats()[chatId];
+        if (chat) await runMobileTurn(chat);
+      },
+      resume: async (chatId) => {
         const chat = getAllChats()[chatId];
         if (chat) await runMobileTurn(chat);
       },

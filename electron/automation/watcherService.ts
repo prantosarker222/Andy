@@ -10,6 +10,7 @@ export class EventWatcherService {
   private emit: (event: ChatStreamEvent) => void;
   private runPrompt: (rule: EventTriggerRule, context: string) => Promise<string>;
   private readClipboard?: () => string;
+  private onFileChange?: (relPath: string) => void;
   private fsWatcher: FSWatcher | null = null;
   private debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private clipboardTimer: ReturnType<typeof setInterval> | null = null;
@@ -22,11 +23,13 @@ export class EventWatcherService {
     emit: (event: ChatStreamEvent) => void;
     runPrompt: (rule: EventTriggerRule, context: string) => Promise<string>;
     readClipboard?: () => string;
+    onFileChange?: (relPath: string) => void;
   }) {
     this.store = params.store;
     this.emit = params.emit;
     this.runPrompt = params.runPrompt;
     this.readClipboard = params.readClipboard;
+    this.onFileChange = params.onFileChange;
   }
 
   private async fireRule(rule: EventTriggerRule, context: string) {
@@ -64,9 +67,22 @@ export class EventWatcherService {
   }
 
   async refreshWatchers() {
-    const settings = await this.store.getSettings();
+    const [settings, triggers, workflows] = await Promise.all([
+      this.store.getSettings(),
+      this.store.listTriggers(),
+      this.store.listWorkflows().catch(() => []),
+    ]);
+    const hasFileTrigger =
+      triggers.some((t) => t.enabled && t.kind === 'file_change') ||
+      workflows.some((w) => w.enabled && w.trigger.kind === 'file_change');
+    const hasClipboardTrigger = triggers.some((t) => t.enabled && t.kind === 'clipboard_error');
+
     const targetDir = path.resolve(settings.workingDirectory);
-    if (this.watchedDir !== targetDir || !this.fsWatcher) {
+    if (!hasFileTrigger) {
+      this.fsWatcher?.close();
+      this.fsWatcher = null;
+      this.watchedDir = '';
+    } else if (this.watchedDir !== targetDir || !this.fsWatcher) {
       this.fsWatcher?.close();
       this.fsWatcher = null;
       this.watchedDir = targetDir;
@@ -90,7 +106,12 @@ export class EventWatcherService {
       }
     }
 
-    if (!this.clipboardTimer && this.readClipboard) {
+    if (!hasClipboardTrigger) {
+      if (this.clipboardTimer) {
+        clearInterval(this.clipboardTimer);
+        this.clipboardTimer = null;
+      }
+    } else if (!this.clipboardTimer && this.readClipboard) {
       this.clipboardTimer = setInterval(() => {
         void this.checkClipboard();
       }, 4000);
@@ -98,6 +119,7 @@ export class EventWatcherService {
   }
 
   private async handleFileChange(relativePath: string) {
+    this.onFileChange?.(relativePath);
     const triggers = await this.store.listTriggers();
     for (const rule of triggers) {
       if (!rule.enabled || rule.kind !== 'file_change') continue;

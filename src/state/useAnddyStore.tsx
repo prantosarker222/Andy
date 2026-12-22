@@ -8,19 +8,25 @@ import type {
   ChatAttachment,
   ChatSession,
   ChatSessionSummary,
+  ChatWidthMode,
   EventTriggerKind,
   EventTriggerRule,
   FileChangeRecord,
   MemoryCategory,
   MemoryFact,
+  ModelPoolEntry,
   ModelProfile,
   NoteItem,
+  PromptTemplate,
   ScheduledJob,
   SiteMonitor,
   SkillItem,
   TaskItem,
   ThinkingEffort,
   UndoTurnResult,
+  WorkflowChain,
+  WorkflowStep,
+  WorkflowTriggerKind,
 } from '../../shared/types';
 
 export type DrawerTab =
@@ -31,6 +37,7 @@ export type DrawerTab =
   | 'remote'
   | 'git'
   | 'preview'
+  | 'models'
   | 'skills'
   | 'brain'
   | 'monitor';
@@ -69,6 +76,8 @@ interface AnddyContextValue {
   monitors: SiteMonitor[];
   automations: ScheduledJob[];
   triggers: EventTriggerRule[];
+  workflows: WorkflowChain[];
+  templates: PromptTemplate[];
   subagents: SubagentBadge[];
   snippingImage: ChatAttachment | null;
   setSnippingImage: (att: ChatAttachment | null) => void;
@@ -102,6 +111,7 @@ interface AnddyContextValue {
 
   createChat: () => Promise<void>;
   selectChat: (id: string) => Promise<void>;
+  renameChat: (id: string, title: string) => Promise<void>;
   togglePinChat: (id: string) => Promise<void>;
   deleteChat: (id: string) => Promise<void>;
   exportActiveChat: () => Promise<void>;
@@ -116,6 +126,7 @@ interface AnddyContextValue {
   stopStreaming: () => Promise<void>;
   approveAction: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
   approvePlan: () => Promise<void>;
+  resumeActiveChat: () => Promise<void>;
   revertFileChange: (changeId: string) => Promise<void>;
   undoTurn: (userMessageId?: string) => Promise<UndoTurnResult | null>;
   compactActiveChat: () => Promise<void>;
@@ -162,8 +173,23 @@ interface AnddyContextValue {
   toggleTrigger: (id: string) => Promise<void>;
   deleteTrigger: (id: string) => Promise<void>;
 
+  saveWorkflow: (chain: {
+    id?: string;
+    name: string;
+    enabled: boolean;
+    trigger: { kind: WorkflowTriggerKind; value?: string };
+    steps: WorkflowStep[];
+  }) => Promise<void>;
+  toggleWorkflow: (id: string) => Promise<void>;
+  runWorkflowNow: (id: string) => Promise<void>;
+  deleteWorkflow: (id: string) => Promise<void>;
+
+  saveTemplate: (tpl: { id?: string; title: string; prompt: string; category?: string }) => Promise<void>;
+  deleteTemplate: (id: string) => Promise<void>;
+
   saveSettings: (next: AnddySettings) => Promise<void>;
   setActiveModelProfile: (profileId: string) => Promise<void>;
+  usePoolModel: (entry: ModelPoolEntry) => Promise<void>;
   setActivePersona: (personaId: string) => Promise<void>;
   toggleAlwaysOnTop: () => Promise<void>;
   toggleAssistantTools: () => Promise<void>;
@@ -171,6 +197,7 @@ interface AnddyContextValue {
   toggleAutoLearnBrain: () => Promise<void>;
   setThinkingEffort: (effort: ThinkingEffort) => Promise<void>;
   setAgentMode: (mode: AgentMode) => Promise<void>;
+  setChatWidthMode: (widthMode: ChatWidthMode) => Promise<void>;
   toggleTheme: () => Promise<void>;
   pickWorkingDirectory: () => Promise<void>;
 }
@@ -188,6 +215,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [monitors, setMonitors] = useState<SiteMonitor[]>([]);
   const [automations, setAutomations] = useState<ScheduledJob[]>([]);
   const [triggers, setTriggers] = useState<EventTriggerRule[]>([]);
+  const [workflows, setWorkflows] = useState<WorkflowChain[]>([]);
+  const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [subagents, setSubagents] = useState<SubagentBadge[]>([]);
   const [snippingImage, setSnippingImage] = useState<ChatAttachment | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -256,7 +285,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   useEffect(() => {
     void (async () => {
-      const [s, chatList, t, n, sk, mem, mon, autoJobs, trg] = await Promise.all([
+      const [s, chatList, t, n, sk, mem, mon, autoJobs, trg, wfs, tpls] = await Promise.all([
         window.anddy.settings.get(),
         window.anddy.chats.list(),
         window.anddy.tasks.list(),
@@ -266,9 +295,12 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         window.anddy.monitors.list(),
         window.anddy.automations.list(),
         window.anddy.triggers.list(),
+        window.anddy.workflows.list().catch(() => []),
+        window.anddy.templates.list().catch(() => []),
       ]);
       setSettings(s);
       document.documentElement.dataset.theme = s.theme === 'light' ? 'light' : 'dark';
+      document.title = s.assistantName?.trim() || 'Andy';
       setChats(chatList);
       setTasks(t);
       setNotes(n);
@@ -277,6 +309,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setMonitors(mon);
       setAutomations(autoJobs);
       setTriggers(trg);
+      setWorkflows(wfs);
+      setTemplates(tpls);
 
       const activeProf = s.profiles.find((p) => p.id === s.activeProfileId) ?? s.profiles[0];
       void checkProfileConnection(activeProf);
@@ -327,7 +361,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ...prev,
           {
             name: detail.name || 'shared-image.png',
-            content: '[Image shared to Andy]',
+            content: '[Image shared]',
             kind: 'image',
             mimeType: 'image/png',
             dataUrl: detail.imageDataUrl,
@@ -387,6 +421,10 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setTriggers(event.triggers);
         return;
       }
+      if (event.type === 'workflows_updated') {
+        setWorkflows(event.workflows);
+        return;
+      }
       if (event.type === 'subagent_update') {
         setSubagents((prev) => {
           const idx = prev.findIndex((s) => s.id === event.subagent.id);
@@ -415,6 +453,20 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               ...prev,
               messages: prev.messages.map((m) =>
                 m.id === event.messageId ? { ...m, awaitingPlanApproval: true } : m,
+              ),
+            };
+          case 'clarification_required':
+            return {
+              ...prev,
+              messages: prev.messages.map((m) =>
+                m.id === event.messageId
+                  ? {
+                      ...m,
+                      awaitingClarification: true,
+                      clarificationQuestion: event.question,
+                      clarificationOptions: event.options,
+                    }
+                  : m,
               ),
             };
           case 'text_delta': {
@@ -447,6 +499,14 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               });
             } else {
               msgs[idx] = { ...msgs[idx], thinking: (msgs[idx].thinking || '') + event.delta };
+            }
+            return { ...prev, messages: msgs };
+          }
+          case 'message_reset': {
+            const msgs = [...prev.messages];
+            const idx = msgs.findIndex((m) => m.id === event.messageId);
+            if (idx !== -1) {
+              msgs[idx] = { ...msgs[idx], content: '', thinking: '' };
             }
             return { ...prev, messages: msgs };
           }
@@ -485,19 +545,33 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
           case 'done':
             return event.chat;
-          case 'error':
+          case 'error': {
+            const msgs = [...prev.messages];
+            const last = msgs[msgs.length - 1];
+            if (last && last.role === 'assistant') {
+              msgs[msgs.length - 1] = {
+                ...last,
+                interrupted: true,
+                lastError: event.error,
+                content: last.content ? `${last.content}\n\n**Error:** ${event.error}` : `**Error:** ${event.error}`,
+              };
+              return { ...prev, messages: msgs };
+            }
             return {
               ...prev,
               messages: [
-                ...prev.messages,
+                ...msgs,
                 {
                   id: `err_${Date.now()}`,
                   role: 'assistant',
                   content: `**Error:** ${event.error}`,
+                  interrupted: true,
+                  lastError: event.error,
                   timestamp: Date.now(),
                 },
               ],
             };
+          }
           default:
             return prev;
         }
@@ -537,6 +611,17 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (c) setActiveChat(c);
   }, []);
 
+  const renameChat = useCallback(
+    async (id: string, title: string) => {
+      const clean = title.trim();
+      if (!clean) return;
+      const updated = await window.anddy.chats.rename(id, clean);
+      if (updated && activeChat?.id === id) setActiveChat(updated);
+      await refreshChats();
+    },
+    [activeChat?.id, refreshChats],
+  );
+
   const togglePinChat = useCallback(
     async (id: string) => {
       const updated = await window.anddy.chats.togglePin(id);
@@ -564,19 +649,21 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const exportActiveChat = useCallback(async () => {
     if (!activeChat) return;
+    const label = settings?.assistantName?.trim() || 'Andy';
     const md = activeChat.messages
-      .map((m) => `### ${m.role === 'user' ? 'You' : 'Andy'}\n\n${m.content}`)
+      .map((m) => `### ${m.role === 'user' ? 'You' : label}\n\n${m.content}`)
       .join('\n\n---\n\n');
     await window.anddy.dialog.exportMarkdown(activeChat.title, `# ${activeChat.title}\n\n${md}`);
-  }, [activeChat]);
+  }, [activeChat, settings?.assistantName]);
 
   const exportActiveChatPdf = useCallback(async () => {
     if (!activeChat) return;
+    const label = settings?.assistantName?.trim() || 'Andy';
     const md = activeChat.messages
-      .map((m) => `### ${m.role === 'user' ? 'You' : 'Andy'}\n\n${m.content}`)
+      .map((m) => `### ${m.role === 'user' ? 'You' : label}\n\n${m.content}`)
       .join('\n\n---\n\n');
     await window.anddy.dialog.exportPdf(activeChat.title, `# ${activeChat.title}\n\n${md}`);
-  }, [activeChat]);
+  }, [activeChat, settings?.assistantName]);
 
   const pickAttachment = useCallback(async () => {
     const att = await window.anddy.dialog.pickTextFile();
@@ -707,6 +794,13 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setIsStreaming(true);
     await window.anddy.assistant.approvePlan(activeChat.id);
   }, [activeChat]);
+
+  const resumeActiveChat = useCallback(async () => {
+    if (!activeChat || isStreaming) return;
+    setQueuePausedOnError(false);
+    setIsStreaming(true);
+    await window.anddy.assistant.resume(activeChat.id);
+  }, [activeChat, isStreaming]);
 
   const revertFileChange = useCallback(
     async (changeId: string) => {
@@ -876,10 +970,45 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setTriggers(await window.anddy.triggers.delete(id));
   }, []);
 
+  const saveWorkflow = useCallback(
+    async (chain: {
+      id?: string;
+      name: string;
+      enabled: boolean;
+      trigger: { kind: WorkflowTriggerKind; value?: string };
+      steps: WorkflowStep[];
+    }) => {
+      setWorkflows(await window.anddy.workflows.save(chain));
+    },
+    [],
+  );
+
+  const toggleWorkflow = useCallback(async (id: string) => {
+    setWorkflows(await window.anddy.workflows.toggle(id));
+  }, []);
+
+  const runWorkflowNow = useCallback(async (id: string) => {
+    setWorkflows(await window.anddy.workflows.runNow(id));
+  }, []);
+
+  const deleteWorkflow = useCallback(async (id: string) => {
+    setWorkflows(await window.anddy.workflows.delete(id));
+  }, []);
+
+  const saveTemplate = useCallback(async (tpl: { id?: string; title: string; prompt: string; category?: string }) => {
+    setTemplates(await window.anddy.templates.save(tpl));
+  }, []);
+
+  const deleteTemplate = useCallback(async (id: string) => {
+    setTemplates(await window.anddy.templates.delete(id));
+  }, []);
+
   const saveSettings = useCallback(
     async (next: AnddySettings) => {
       const saved = await window.anddy.settings.save(next);
       setSettings(saved);
+      document.documentElement.dataset.theme = saved.theme === 'light' ? 'light' : 'dark';
+      document.title = saved.assistantName?.trim() || 'Andy';
       const activeProf = saved.profiles.find((p) => p.id === saved.activeProfileId) ?? saved.profiles[0];
       void checkProfileConnection(activeProf);
     },
@@ -895,6 +1024,42 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       void checkProfileConnection(activeProf);
     },
     [checkProfileConnection, settings],
+  );
+
+  const usePoolModel = useCallback(
+    async (entry: ModelPoolEntry) => {
+      if (!settings) return;
+      const existing = settings.profiles.find(
+        (p) =>
+          p.model.toLowerCase() === entry.id.toLowerCase() &&
+          p.baseUrl.trim().toLowerCase() === entry.baseUrl.trim().toLowerCase(),
+      );
+      if (existing) {
+        await setActiveModelProfile(existing.id);
+        return;
+      }
+      const source =
+        settings.profiles.find((p) => p.id === entry.sourceProfileId) ??
+        settings.profiles.find((p) => p.baseUrl.trim().toLowerCase() === entry.baseUrl.trim().toLowerCase() && p.apiKey.trim()) ??
+        settings.profiles[0];
+      const created: ModelProfile = {
+        ...source,
+        id: `pool_${entry.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}`,
+        name: `${entry.id.split('/').pop() || entry.id} (${entry.role})`,
+        protocol: entry.protocol,
+        baseUrl: entry.baseUrl,
+        model: entry.id,
+        capability: entry.role === 'vision' ? 'vision' : entry.role === 'image' ? 'image' : 'text',
+      };
+      const saved = await window.anddy.settings.save({
+        ...settings,
+        profiles: [...settings.profiles, created],
+        activeProfileId: created.id,
+      });
+      setSettings(saved);
+      void checkProfileConnection(created);
+    },
+    [checkProfileConnection, setActiveModelProfile, settings],
   );
 
   const recheckConnection = useCallback(async () => {
@@ -952,12 +1117,34 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [settings],
   );
 
+  const setChatWidthMode = useCallback(
+    async (widthMode: ChatWidthMode) => {
+      if (!settings) return;
+      setSettings(await window.anddy.settings.save({ ...settings, chatWidthMode: widthMode }));
+    },
+    [settings],
+  );
+
   const toggleTheme = useCallback(async () => {
     if (!settings) return;
     const nextTheme = settings.theme === 'light' ? 'dark' : 'light';
     document.documentElement.dataset.theme = nextTheme;
     setSettings(await window.anddy.settings.save({ ...settings, theme: nextTheme }));
   }, [settings]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      if (isStreaming || !activeChat) return;
+      const last = [...activeChat.messages].reverse().find((m) => m.role === 'assistant');
+      const errText = last?.lastError || '';
+      const isNet = /(fetch failed|network|offline|enotfound|econnreset|econnrefused|etimedout|timeout|timed out)/i.test(errText);
+      if (last?.interrupted && isNet) {
+        void resumeActiveChat();
+      }
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [activeChat, isStreaming, resumeActiveChat]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1017,6 +1204,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         monitors,
         automations,
         triggers,
+        workflows,
+        templates,
         subagents,
         snippingImage,
         setSnippingImage,
@@ -1049,6 +1238,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         recheckConnection,
         createChat,
         selectChat,
+        renameChat,
         togglePinChat,
         deleteChat,
         exportActiveChat,
@@ -1062,6 +1252,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         stopStreaming,
         approveAction,
         approvePlan,
+        resumeActiveChat,
         revertFileChange,
         undoTurn,
         compactActiveChat,
@@ -1091,8 +1282,15 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         addTrigger,
         toggleTrigger,
         deleteTrigger,
+        saveWorkflow,
+        toggleWorkflow,
+        runWorkflowNow,
+        deleteWorkflow,
+        saveTemplate,
+        deleteTemplate,
         saveSettings,
         setActiveModelProfile,
+        usePoolModel,
         setActivePersona,
         toggleAlwaysOnTop,
         toggleAssistantTools,
@@ -1100,6 +1298,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         toggleAutoLearnBrain,
         setThinkingEffort,
         setAgentMode,
+        setChatWidthMode,
         toggleTheme,
         pickWorkingDirectory,
       }}

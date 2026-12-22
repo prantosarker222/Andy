@@ -12,9 +12,12 @@ interface PaletteAction {
 
 export const CommandPalette: React.FC = () => {
   const {
+    settings,
     showCommandPalette,
     setShowCommandPalette,
     createChat,
+    sendMessage,
+    templates,
     setAgentMode,
     setThinkingEffort,
     pickWorkingDirectory,
@@ -38,6 +41,7 @@ export const CommandPalette: React.FC = () => {
 
   if (!showCommandPalette) return null;
 
+  const assistantName = settings?.assistantName?.trim() || 'Andy';
   const actions: PaletteAction[] = [
     { id: 'mode-agent', label: 'Mode: Autonomous Agent', hint: 'Standard multi-step agent', icon: <Zap size={14} color="var(--teal)" />, run: () => void setAgentMode('agent') },
     { id: 'mode-plan', label: 'Mode: Planning Mode', hint: 'Inspect & approve plan first', icon: <Layers size={14} color="var(--teal)" />, run: () => void setAgentMode('plan') },
@@ -54,7 +58,14 @@ export const CommandPalette: React.FC = () => {
     { id: 'tab-skills', label: 'Drawer: Open Skills & GitHub Importer', icon: <Zap size={14} />, run: () => { setDrawerTab('skills'); setShowDrawer(true); } },
     { id: 'tab-monitor', label: 'Drawer: Open Site Monitors & Automations', icon: <Sparkles size={14} />, run: () => { setDrawerTab('monitor'); setShowDrawer(true); } },
     { id: 'hud', label: 'Window: Toggle Quick Spotlight HUD (Ctrl+Shift+H)', icon: <Sparkles size={14} color="var(--teal)" />, run: () => void window.anddy.hud.toggle() },
-    { id: 'settings', label: 'Open Andy Settings', icon: <Settings size={14} />, run: () => setShowSettings(true) },
+    { id: 'settings', label: `Open ${assistantName} Settings`, icon: <Settings size={14} />, run: () => setShowSettings(true) },
+    ...templates.map((tpl) => ({
+      id: `tpl-${tpl.id}`,
+      label: `Template: ${tpl.title}`,
+      hint: tpl.category || 'Prompt',
+      icon: <Zap size={14} color="var(--violet)" />,
+      run: () => void sendMessage(tpl.prompt),
+    })),
   ];
 
   const q = query.trim().toLowerCase();

@@ -244,7 +244,7 @@ describe('AssistantEngine', () => {
 
     expect(capturedSystem).toContain('<project_workspace>');
     expect(capturedSystem).toContain('index.ts');
-    expect(capturedSystem).toContain('ANTIGRAVITY CODEBASE & CLEAN ORGANIZATION RULES');
+    expect(capturedSystem).toContain('CODEBASE & CLEAN ORGANIZATION RULES');
   });
 
   it('times out hung PowerShell commands cleanly instead of blocking forever', async () => {

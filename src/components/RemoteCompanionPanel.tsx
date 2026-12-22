@@ -13,6 +13,7 @@ interface RemoteStatePayload {
 
 export const RemoteCompanionPanel: React.FC = () => {
   const { settings, saveSettings } = useAnddyStore();
+  const assistantName = settings?.assistantName?.trim() || 'Andy';
   const [url, setUrl] = useState(settings?.companionUrl || '');
   const [token, setToken] = useState(settings?.companionToken || '');
   const [connected, setConnected] = useState(false);
@@ -48,7 +49,7 @@ export const RemoteCompanionPanel: React.FC = () => {
         return;
       }
       setConnected(true);
-      setStatusMsg('Connected to Andy PC');
+      setStatusMsg(`Connected to ${assistantName} PC`);
       setPcDir(json.workingDirectory || '');
       setApprovals(json.pendingApprovals ?? []);
       const list = json.chats ?? [];
@@ -73,21 +74,32 @@ export const RemoteCompanionPanel: React.FC = () => {
     if (!connected || !url.trim()) return;
     const clean = url.trim().replace(/\/+$/, '');
     const es = new EventSource(`${clean}/api/events?token=${encodeURIComponent(token.trim())}`);
+    let deltaTimer: ReturnType<typeof setTimeout> | null = null;
     es.onmessage = (ev) => {
       try {
         const parsed = JSON.parse(ev.data) as { type?: string; request?: ApprovalRequest; chat?: ChatSession };
         if (parsed.type === 'approval_required' && parsed.request) {
           setApprovals((prev) => [parsed.request!, ...prev.filter((a) => a.approvalId !== parsed.request!.approvalId)]);
         } else if (parsed.type === 'done' && parsed.chat) {
+          if (deltaTimer) {
+            clearTimeout(deltaTimer);
+            deltaTimer = null;
+          }
           setActiveRemoteChat(parsed.chat);
-        } else if (parsed.type === 'text_delta') {
-          void fetchState(clean, token);
+        } else if (parsed.type === 'text_delta' && !deltaTimer) {
+          deltaTimer = setTimeout(() => {
+            deltaTimer = null;
+            void fetchState(clean, token);
+          }, 1000);
         }
       } catch {
         // Ignore malformed SSE event
       }
     };
-    return () => es.close();
+    return () => {
+      if (deltaTimer) clearTimeout(deltaTimer);
+      es.close();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connected, url, token]);
 
@@ -230,7 +242,7 @@ export const RemoteCompanionPanel: React.FC = () => {
             <input
               className="input"
               style={{ flex: 1, height: 30, fontSize: 12 }}
-              placeholder="Send prompt to PC Andy..."
+              placeholder={`Send prompt to PC ${assistantName}...`}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
             />
@@ -256,7 +268,7 @@ export const RemoteCompanionPanel: React.FC = () => {
                   }}
                 >
                   <strong style={{ color: m.role === 'user' ? 'var(--teal)' : 'var(--violet)' }}>
-                    {m.role === 'user' ? 'You' : 'Andy'}:{' '}
+                    {m.role === 'user' ? 'You' : assistantName}:{' '}
                   </strong>
                   <span style={{ whiteSpace: 'pre-wrap' }}>{m.content.slice(0, 600)}</span>
                 </div>

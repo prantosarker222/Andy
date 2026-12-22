@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   CheckSquare,
   Clock,
+  Cpu,
   Download,
   File,
   FileText,
@@ -29,11 +30,17 @@ import {
 } from 'lucide-react';
 import type {
   EventTriggerKind,
+  GitSandboxStatus,
   GitWorkspaceStatus,
   MemoryCategory,
+  ModelRole,
   ProjectSearchMatch,
   RagHit,
   RagIndexStats,
+  TelemetrySummaryItem,
+  WorkflowStep,
+  WorkflowStepKind,
+  WorkflowTriggerKind,
   WorkspaceCheckpointSummary,
   WorkspaceEntry,
 } from '../../shared/types';
@@ -81,15 +88,27 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     addTrigger,
     toggleTrigger,
     deleteTrigger,
+    workflows,
+    saveWorkflow,
+    toggleWorkflow,
+    runWorkflowNow,
+    deleteWorkflow,
     openFileViewer,
     setViewingArtifact,
     setViewingDiff,
     revertFileChange,
+    usePoolModel,
+    saveSettings,
+    sendMessage,
   } = useAnddyStore();
 
   const [taskInput, setTaskInput] = useState('');
   const [noteQuery, setNoteQuery] = useState('');
   const [editingNote, setEditingNote] = useState<{ id?: string; title: string; content: string } | null>(null);
+  const [clipUrl, setClipUrl] = useState('');
+  const [clipSummarize, setClipSummarize] = useState(true);
+  const [clipping, setClipping] = useState(false);
+  const [clipMsg, setClipMsg] = useState('');
 
   // Files state
   const [currentDir, setCurrentDir] = useState('');
@@ -145,6 +164,19 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
   const [memInput, setMemInput] = useState('');
   const [memSearch, setMemSearch] = useState('');
   const [reflectMsg, setReflectMsg] = useState('');
+  const [projectRulesMd, setProjectRulesMd] = useState('');
+  const [projectRulesExists, setProjectRulesExists] = useState(false);
+  const [savingRules, setSavingRules] = useState(false);
+  const [rulesMsg, setRulesMsg] = useState('');
+
+  // Visual Automation Chain state
+  const [wfName, setWfName] = useState('');
+  const [wfTriggerKind, setWfTriggerKind] = useState<WorkflowTriggerKind>('manual');
+  const [wfTriggerVal, setWfTriggerVal] = useState('');
+  const [wfStep1Kind, setWfStep1Kind] = useState<WorkflowStepKind>('check_site');
+  const [wfStep1Val, setWfStep1Val] = useState('');
+  const [wfStep2Kind, setWfStep2Kind] = useState<WorkflowStepKind>('notify_desktop');
+  const [wfStep2Val, setWfStep2Val] = useState('');
 
   // Monitor & Automation state
   const [monName, setMonName] = useState('');
@@ -161,9 +193,12 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
   const [gitLoading, setGitLoading] = useState(false);
   const [gitRepoSlug, setGitRepoSlug] = useState('prantosarker222/Andy');
   const [gitPat, setGitPat] = useState('');
-  const [gitCommitMsg, setGitCommitMsg] = useState('Sync workspace via Andy');
+  const assistantName = settings?.assistantName?.trim() || 'Andy';
+  const [gitCommitMsg, setGitCommitMsg] = useState('Sync workspace');
   const [gitSyncing, setGitSyncing] = useState(false);
   const [gitMsg, setGitMsg] = useState<string>('');
+  const [sandboxStatus, setSandboxStatus] = useState<GitSandboxStatus | null>(null);
+  const [sandboxBusy, setSandboxBusy] = useState(false);
   const [checkpoints, setCheckpoints] = useState<WorkspaceCheckpointSummary[]>([]);
   const [ckptLabel, setCkptLabel] = useState('');
   const [fileSearchQ, setFileSearchQ] = useState('');
@@ -171,6 +206,14 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
   const [searchingFiles, setSearchingFiles] = useState(false);
   const [recordingBrowser, setRecordingBrowser] = useState(false);
   const [recordedMsg, setRecordedMsg] = useState('');
+
+  // Connected Models & Capabilities state
+  const [poolRoleFilter, setPoolRoleFilter] = useState<'all' | ModelRole>('all');
+  const [poolSearch, setPoolSearch] = useState('');
+  const [syncingPoolSide, setSyncingPoolSide] = useState(false);
+  const [testingPoolSide, setTestingPoolSide] = useState(false);
+  const [poolSideMsg, setPoolSideMsg] = useState('');
+  const [poolTelemetry, setPoolTelemetry] = useState<TelemetrySummaryItem[]>([]);
 
   const refreshFiles = async (dir = currentDir) => {
     const entries = await window.anddy.workspace.listDir(dir || undefined);
@@ -180,11 +223,13 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
   const refreshGit = async () => {
     setGitLoading(true);
     try {
-      const [st, cks] = await Promise.all([
+      const [st, sb, cks] = await Promise.all([
         window.anddy.git.getStatus(),
+        window.anddy.git.sandboxStatus().catch(() => null),
         window.anddy.checkpoints.list(),
       ]);
       setGitStatus(st);
+      setSandboxStatus(sb);
       setCheckpoints(cks);
       if (st.repoSlug) setGitRepoSlug(st.repoSlug);
     } finally {
@@ -198,6 +243,18 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     }
     if (showDrawer && drawerTab === 'git') {
       void refreshGit();
+    }
+    if (showDrawer && drawerTab === 'models') {
+      void window.anddy.telemetry.getSummary().then(setPoolTelemetry).catch(() => {});
+    }
+    if (showDrawer && drawerTab === 'brain') {
+      void window.anddy.workspace
+        .readProjectRules()
+        .then((r) => {
+          setProjectRulesExists(r.exists);
+          setProjectRulesMd(r.content);
+        })
+        .catch(() => {});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showDrawer, drawerTab, currentDir, settings?.workingDirectory]);
@@ -292,6 +349,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     { id: 'remote', label: 'Remote', icon: <Smartphone size={12} /> },
     { id: 'git', label: 'Git', icon: <GitBranch size={12} /> },
     { id: 'preview', label: 'Preview', icon: <Globe size={12} /> },
+    { id: 'models', label: 'Models', icon: <Cpu size={12} />, count: (settings?.modelPool?.length ?? 0) || (settings?.profiles.length ?? 0) },
     { id: 'skills', label: 'Skills', icon: <Zap size={12} />, count: skills.length },
     { id: 'brain', label: 'Brain', icon: <Brain size={12} />, count: memories.length },
     { id: 'monitor', label: 'Watch', icon: <Activity size={12} />, count: monitors.length + automations.length + triggers.length },
@@ -369,7 +427,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
           <div style={{ flex: 1, overflowY: 'auto', padding: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
             {tasks.length === 0 && (
               <div style={{ padding: 12, color: 'var(--text-muted)', fontSize: 12.5 }}>
-                No tasks yet. Add one above or ask Andy to manage tasks for you.
+                No tasks yet. Add one above or ask {assistantName} to manage tasks for you.
               </div>
             )}
             {tasks.map((t) => (
@@ -418,6 +476,99 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
 
       {drawerTab === 'notes' && (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!clipUrl.trim() || clipping) return;
+              setClipping(true);
+              setClipMsg('');
+              try {
+                const res = await window.anddy.clipper.clipUrl(clipUrl.trim(), clipSummarize);
+                if (!res.ok) {
+                  setClipMsg(res.error || 'Clip failed.');
+                } else {
+                  const body = [
+                    `Source: ${res.url}`,
+                    res.summary ? `## Summary\n${res.summary}` : '',
+                    `## Content\n${res.content}`,
+                  ]
+                    .filter(Boolean)
+                    .join('\n\n');
+                  await saveNote({
+                    title: `${res.sourceType === 'youtube' ? '[YT]' : '[Web]'} ${res.title}`.slice(0, 80),
+                    content: body,
+                    tags: [res.sourceType, 'clipped'],
+                  });
+                  setClipUrl('');
+                  setClipMsg(`Saved "${res.title}" to Notes.`);
+                }
+              } catch (err) {
+                setClipMsg(err instanceof Error ? err.message : String(err));
+              } finally {
+                setClipping(false);
+              }
+            }}
+            style={{
+              padding: '8px 10px',
+              borderBottom: '1px solid var(--border-subtle)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+            }}
+          >
+            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
+              YouTube / Webpage 1-Click Clip
+            </div>
+            <div style={{ display: 'flex', gap: 5 }}>
+              <input
+                className="input"
+                style={{ flex: 1, height: 28, fontSize: 11.5 }}
+                placeholder="Paste webpage or YouTube URL..."
+                value={clipUrl}
+                onChange={(e) => setClipUrl(e.target.value)}
+              />
+              <button type="submit" className="btn btn-primary btn-sm" style={{ height: 28 }} disabled={clipping}>
+                {clipping ? <Loader2 size={12} className="spin" /> : 'Clip'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ height: 28 }}
+                disabled={clipping || !clipUrl.trim()}
+                title="Clip and send straight to chat"
+                onClick={async () => {
+                  if (!clipUrl.trim() || clipping) return;
+                  setClipping(true);
+                  setClipMsg('');
+                  try {
+                    const res = await window.anddy.clipper.clipUrl(clipUrl.trim(), clipSummarize);
+                    if (!res.ok) {
+                      setClipMsg(res.error || 'Clip failed.');
+                    } else {
+                      const prompt = `Here is clipped content from ${res.url} (${res.title}):\n\n${res.summary ? `Summary:\n${res.summary}\n\n` : ''}${res.content.slice(0, 8000)}\n\nPlease help me analyze or answer questions about it.`;
+                      setClipUrl('');
+                      setClipMsg('Sent to chat.');
+                      void sendMessage(prompt);
+                    }
+                  } catch (err) {
+                    setClipMsg(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setClipping(false);
+                  }
+                }}
+              >
+                Ask
+              </button>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--text-muted)' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                <input type="checkbox" checked={clipSummarize} onChange={(e) => setClipSummarize(e.target.checked)} />
+                Auto-summarize with AI
+              </label>
+              {clipMsg && <span style={{ color: 'var(--teal)' }}>{clipMsg}</span>}
+            </div>
+          </form>
+
           <div style={{ padding: 10, display: 'flex', gap: 6, borderBottom: '1px solid var(--border-subtle)' }}>
             <div style={{ position: 'relative', flex: 1, display: 'flex', alignItems: 'center' }}>
               <Search size={13} color="var(--text-muted)" style={{ position: 'absolute', left: 9 }} />
@@ -479,7 +630,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
 
             {filteredNotes.length === 0 && !editingNote && (
               <div style={{ padding: 10, color: 'var(--text-muted)', fontSize: 12.5 }}>
-                No notes yet. Click + or ask Andy to save notes from chat.
+                No notes yet. Click + or ask {assistantName} to save notes from chat.
               </div>
             )}
 
@@ -778,7 +929,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
             {skills.length === 0 && !editingSkill && (
               <div style={{ padding: 10, color: 'var(--text-muted)', fontSize: 12 }}>
                 Paste any GitHub repo or SKILL.md URL above (like <code>NVIDIA/skills</code> or{' '}
-                <code>NousResearch/hermes-agent</code>) to integrate skills into Andy.
+                <code>NousResearch/hermes-agent</code>) to integrate skills into {assistantName}.
               </div>
             )}
 
@@ -865,6 +1016,57 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
             </div>
             {reflectMsg && <div style={{ fontSize: 11.5, color: 'var(--teal)' }}>{reflectMsg}</div>}
 
+            <div
+              style={{
+                padding: 8,
+                borderRadius: 8,
+                background: 'var(--bg-elevated)',
+                border: '1px solid var(--border-subtle)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 5,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span style={{ fontSize: 11, fontWeight: 600 }}>
+                  Project ANDY.md {projectRulesExists ? '(Loaded)' : '(Not created)'}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  style={{ height: 22, fontSize: 10.5 }}
+                  disabled={savingRules}
+                  onClick={async () => {
+                    setSavingRules(true);
+                    setRulesMsg('');
+                    try {
+                      const content =
+                        projectRulesMd.trim() ||
+                        '# Project Rules (ANDY.md)\n\n- Framework:\n- Test command:\n- Preferred style:\n- Do not touch:\n';
+                      await window.anddy.workspace.saveProjectRules(content);
+                      setProjectRulesMd(content);
+                      setProjectRulesExists(true);
+                      setRulesMsg('Saved ANDY.md');
+                    } catch (err) {
+                      setRulesMsg(err instanceof Error ? err.message : String(err));
+                    } finally {
+                      setSavingRules(false);
+                    }
+                  }}
+                >
+                  {savingRules ? <Loader2 size={11} className="spin" /> : 'Save ANDY.md'}
+                </button>
+              </div>
+              <textarea
+                className="input"
+                style={{ height: 74, fontSize: 11, padding: 6, fontFamily: 'var(--font-mono)', resize: 'vertical' }}
+                placeholder="Write project-specific instructions, build commands, ignored folders..."
+                value={projectRulesMd}
+                onChange={(e) => setProjectRulesMd(e.target.value)}
+              />
+              {rulesMsg && <div style={{ fontSize: 10.5, color: 'var(--teal)' }}>{rulesMsg}</div>}
+            </div>
+
             <form onSubmit={handleAddMemory} style={{ display: 'flex', gap: 5 }}>
               <select
                 className="select"
@@ -881,7 +1083,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
               <input
                 className="input"
                 style={{ flex: 1, height: 30 }}
-                placeholder="Teach Andy a memory..."
+                placeholder={`Teach ${assistantName} a memory...`}
                 value={memInput}
                 onChange={(e) => setMemInput(e.target.value)}
               />
@@ -989,7 +1191,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
             {filteredMemories.length === 0 && (
               <div style={{ padding: 10, color: 'var(--text-muted)', fontSize: 12 }}>
                 Hermes Brain (<code>MEMORY.md</code>) is ready. As you chat or click <strong>Learn from Chat</strong>,
-                Andy saves facts, preferences, and reusable skills automatically.
+                {assistantName} saves facts, preferences, and reusable skills automatically.
               </div>
             )}
             {filteredMemories.map((m) => (
@@ -1217,7 +1419,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
             {previewHtml ? (
               <iframe
                 key={previewKey}
-                title="Andy Live Preview"
+                title={`${assistantName} Live Preview`}
                 sandbox="allow-scripts allow-forms allow-modals"
                 srcDoc={previewHtml}
                 style={{ width: '100%', height: '100%', border: 'none' }}
@@ -1225,7 +1427,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
             ) : previewUrl.trim() ? (
               <iframe
                 key={previewKey}
-                title="Andy Live Preview"
+                title={`${assistantName} Live Preview`}
                 src={previewUrl.trim()}
                 style={{ width: '100%', height: '100%', border: 'none' }}
               />
@@ -1507,6 +1709,366 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
               </div>
             ))}
           </div>
+
+          <div style={{ padding: '10px 10px 0', borderTop: '1px solid var(--border-subtle)', fontSize: 12, fontWeight: 600 }}>
+            Visual Automation Chains
+          </div>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!wfName.trim()) return;
+              const steps: WorkflowStep[] = [];
+              if (wfStep1Val.trim() || wfStep1Kind === 'notify_desktop' || wfStep1Kind === 'notify_telegram') {
+                steps.push({ id: `s1_${Date.now()}`, kind: wfStep1Kind, value: wfStep1Val.trim() });
+              }
+              if (wfStep2Val.trim() || wfStep2Kind === 'notify_desktop' || wfStep2Kind === 'notify_telegram') {
+                steps.push({ id: `s2_${Date.now()}`, kind: wfStep2Kind, value: wfStep2Val.trim() });
+              }
+              if (steps.length === 0) return;
+              await saveWorkflow({
+                name: wfName.trim(),
+                enabled: true,
+                trigger: { kind: wfTriggerKind, value: wfTriggerVal.trim() || undefined },
+                steps,
+              });
+              setWfName('');
+              setWfTriggerVal('');
+              setWfStep1Val('');
+              setWfStep2Val('');
+            }}
+            style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 6, borderBottom: '1px solid var(--border-subtle)' }}
+          >
+            <input
+              className="input"
+              style={{ height: 28, fontSize: 11.5 }}
+              placeholder="Chain name (e.g. Site Down Alert)"
+              value={wfName}
+              onChange={(e) => setWfName(e.target.value)}
+            />
+            <div style={{ display: 'flex', gap: 5 }}>
+              <select
+                className="select"
+                style={{ width: 118, height: 28, fontSize: 11 }}
+                value={wfTriggerKind}
+                onChange={(e) => setWfTriggerKind(e.target.value as WorkflowTriggerKind)}
+              >
+                <option value="manual">Manual</option>
+                <option value="schedule">Every N min</option>
+                <option value="monitor_down">Monitor down</option>
+                <option value="file_change">File change</option>
+              </select>
+              <input
+                className="input"
+                style={{ flex: 1, height: 28, fontSize: 11 }}
+                placeholder={wfTriggerKind === 'schedule' ? '60' : 'Optional filter...'}
+                value={wfTriggerVal}
+                onChange={(e) => setWfTriggerVal(e.target.value)}
+              />
+            </div>
+            <div style={{ display: 'flex', gap: 5 }}>
+              <select
+                className="select"
+                style={{ width: 118, height: 28, fontSize: 11 }}
+                value={wfStep1Kind}
+                onChange={(e) => setWfStep1Kind(e.target.value as WorkflowStepKind)}
+              >
+                <option value="check_site">1. Check URL</option>
+                <option value="run_prompt">1. AI Prompt</option>
+                <option value="notify_desktop">1. Desktop Note</option>
+                <option value="notify_telegram">1. Telegram</option>
+              </select>
+              <input
+                className="input"
+                style={{ flex: 1, height: 28, fontSize: 11 }}
+                placeholder="URL / prompt / message ({{prev}})"
+                value={wfStep1Val}
+                onChange={(e) => setWfStep1Val(e.target.value)}
+              />
+            </div>
+            <div style={{ display: 'flex', gap: 5 }}>
+              <select
+                className="select"
+                style={{ width: 118, height: 28, fontSize: 11 }}
+                value={wfStep2Kind}
+                onChange={(e) => setWfStep2Kind(e.target.value as WorkflowStepKind)}
+              >
+                <option value="notify_desktop">2. Desktop Note</option>
+                <option value="notify_telegram">2. Telegram</option>
+                <option value="run_prompt">2. AI Prompt</option>
+                <option value="check_site">2. Check URL</option>
+              </select>
+              <input
+                className="input"
+                style={{ flex: 1, height: 28, fontSize: 11 }}
+                placeholder="Optional step 2 value"
+                value={wfStep2Val}
+                onChange={(e) => setWfStep2Val(e.target.value)}
+              />
+            </div>
+            <button type="submit" className="btn btn-primary btn-sm" style={{ height: 28 }}>
+              <Plus size={12} /> Save Workflow Chain
+            </button>
+          </form>
+          <div style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 7 }}>
+            {workflows.map((wf) => (
+              <div key={wf.id} className="drawer-card" style={{ cursor: 'default' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <input type="checkbox" checked={wf.enabled} onChange={() => void toggleWorkflow(wf.id)} />
+                    <span style={{ fontWeight: 600, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {wf.name}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <button className="icon-btn" title="Run now" onClick={() => void runWorkflowNow(wf.id)}>
+                      <Play size={12} />
+                    </button>
+                    <button className="icon-btn" title="Delete" onClick={() => void deleteWorkflow(wf.id)}>
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3 }}>
+                  {wf.trigger.kind}{wf.trigger.value ? ` (${wf.trigger.value})` : ''} → {wf.steps.map((s) => s.kind).join(' → ')}
+                </div>
+                {wf.lastSummary && (
+                  <div style={{ fontSize: 10.5, color: wf.lastStatus === 'error' ? '#f87171' : 'var(--teal)', marginTop: 3 }}>
+                    {wf.lastSummary}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {drawerTab === 'models' && (
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+          <div style={{ padding: 10, borderBottom: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 7 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span style={{ fontSize: 12, fontWeight: 600 }}>
+                Connected Models ({settings?.modelPool?.length ?? 0} synced)
+              </span>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ height: 24, fontSize: 11 }}
+                  disabled={testingPoolSide || syncingPoolSide || (settings?.modelPool?.length ?? 0) === 0}
+                  title="Ping models in pool to verify which ones are live right now"
+                  onClick={async () => {
+                    if (!settings) return;
+                    setTestingPoolSide(true);
+                    setPoolSideMsg('Probing live status & latency...');
+                    try {
+                      const res = await window.anddy.llm.testModelPool(24);
+                      if (res.ok) {
+                        const updated = await window.anddy.settings.get();
+                        await saveSettings(updated);
+                        setPoolSideMsg(`${res.liveCount}/${res.checkedCount} live`);
+                      } else {
+                        setPoolSideMsg(res.error || 'Health check failed');
+                      }
+                    } finally {
+                      setTestingPoolSide(false);
+                    }
+                  }}
+                >
+                  {testingPoolSide ? <Loader2 size={11} className="spin" /> : <Activity size={11} />} Test
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  style={{ height: 24, fontSize: 11 }}
+                  disabled={syncingPoolSide || testingPoolSide || !settings}
+                  onClick={async () => {
+                    if (!settings) return;
+                    const activeProf = settings.profiles.find((p) => p.id === settings.activeProfileId) ?? settings.profiles[0];
+                    if (!activeProf) return;
+                    setSyncingPoolSide(true);
+                    setPoolSideMsg('');
+                    try {
+                      const res = await window.anddy.llm.syncModelPool(activeProf);
+                      if (res.ok) {
+                        const updated = await window.anddy.settings.get();
+                        await saveSettings(updated);
+                        setPoolSideMsg(`Synced ${res.entries.length} models from ${activeProf.name}`);
+                      } else {
+                        setPoolSideMsg(res.error || 'Sync failed');
+                      }
+                    } finally {
+                      setSyncingPoolSide(false);
+                    }
+                  }}
+                >
+                  {syncingPoolSide ? <Loader2 size={11} className="spin" /> : <RefreshCw size={11} />} Sync
+                </button>
+              </div>
+            </div>
+            {poolSideMsg && <div style={{ fontSize: 11, color: 'var(--teal)' }}>{poolSideMsg}</div>}
+            <input
+              className="input"
+              style={{ height: 28, fontSize: 12 }}
+              placeholder="Search models or capabilities..."
+              value={poolSearch}
+              onChange={(e) => setPoolSearch(e.target.value)}
+            />
+            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+              {(['all', 'reasoning', 'coder', 'vision', 'fast', 'general', 'image', 'embed'] as const).map((r) => {
+                const count =
+                  r === 'all'
+                    ? (settings?.modelPool?.length ?? 0)
+                    : (settings?.modelPool ?? []).filter((m) => m.role === r).length;
+                if (r !== 'all' && count === 0) return null;
+                return (
+                  <button
+                    key={r}
+                    type="button"
+                    className={`pill-btn ${poolRoleFilter === r ? 'active' : ''}`}
+                    style={{ height: 20, fontSize: 10.5, textTransform: 'capitalize' }}
+                    onClick={() => setPoolRoleFilter(r)}
+                  >
+                    {r}: {count}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div style={{ flex: 1, overflowY: 'auto', padding: 10, display: 'flex', flexDirection: 'column', gap: 7 }}>
+            {(settings?.modelPool ?? []).length === 0 ? (
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: 6 }}>
+                Click <strong>Sync Pool</strong> above (or in Settings → API Models) to load all models and their capabilities from your API key.
+              </div>
+            ) : (
+              (settings?.modelPool ?? [])
+                .filter((m) => poolRoleFilter === 'all' || m.role === poolRoleFilter)
+                .filter((m) => {
+                  const q = poolSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    m.id.toLowerCase().includes(q) ||
+                    m.role.toLowerCase().includes(q) ||
+                    (m.capabilities ?? []).some((c) => c.toLowerCase().includes(q)) ||
+                    (m.description ?? '').toLowerCase().includes(q)
+                  );
+                })
+                .slice(0, 120)
+                .map((m) => {
+                  const activeProf = settings?.profiles.find((p) => p.id === settings.activeProfileId);
+                  const isActive =
+                    activeProf?.model.toLowerCase() === m.id.toLowerCase() &&
+                    activeProf?.baseUrl.trim().toLowerCase() === m.baseUrl.trim().toLowerCase();
+                  const isChat = m.role !== 'embed' && m.role !== 'image';
+                  const priorityIds = settings?.modelPriorityIds ?? [];
+                  const priorityIdx = priorityIds.indexOf(m.id);
+                  const isRagSelected = settings?.ragEmbeddingModel === m.id;
+                  const ctxLabel = m.contextWindow
+                    ? m.contextWindow >= 1_000_000
+                      ? `${Math.round(m.contextWindow / 1_000_000)}M ctx`
+                      : `${Math.round(m.contextWindow / 1000)}k ctx`
+                    : '';
+                  const stat = poolTelemetry.find((t) => t.model.toLowerCase() === m.id.toLowerCase());
+                  const healthBadge =
+                    m.healthStatus === 'live'
+                      ? { label: `LIVE ${m.latencyMs ? `${m.latencyMs}ms` : ''}`.trim(), color: 'var(--success)' }
+                      : m.healthStatus === 'rate_limited'
+                        ? { label: '429 LIMIT', color: '#fcd34d' }
+                        : m.healthStatus === 'no_access'
+                          ? { label: 'NO ACCESS', color: 'var(--danger)' }
+                          : m.healthStatus === 'error'
+                            ? { label: 'ERR', color: 'var(--danger)' }
+                            : null;
+                  const togglePriority = () => {
+                    if (!settings) return;
+                    const next =
+                      priorityIdx !== -1
+                        ? priorityIds.filter((id) => id !== m.id)
+                        : [...priorityIds, m.id];
+                    void saveSettings({ ...settings, modelPriorityIds: next });
+                  };
+                  return (
+                    <div
+                      key={`${m.baseUrl}|${m.id}`}
+                      className="drawer-card"
+                      style={{ cursor: 'default', borderColor: isActive ? 'var(--teal)' : undefined }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                        <span style={{ fontWeight: 600, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={m.id}>
+                          {priorityIdx !== -1 ? `#${priorityIdx + 1} ` : ''}
+                          {m.id.split('/').pop() || m.id}
+                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                          {isChat && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ height: 21, fontSize: 10, padding: '0 5px', color: priorityIdx !== -1 ? 'var(--teal)' : undefined }}
+                              title={priorityIdx !== -1 ? 'Remove from failover priority chain' : 'Pin to failover priority chain'}
+                              onClick={togglePriority}
+                            >
+                              {priorityIdx !== -1 ? `#${priorityIdx + 1}` : 'Pin'}
+                            </button>
+                          )}
+                          {isActive ? (
+                            <span className="badge" style={{ color: 'var(--teal)' }}>Active</span>
+                          ) : isChat ? (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ height: 21, fontSize: 10.5 }}
+                              onClick={() => void usePoolModel(m)}
+                            >
+                              Use
+                            </button>
+                          ) : m.role === 'embed' ? (
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${isRagSelected ? 'btn-primary' : ''}`}
+                              style={{ height: 21, fontSize: 10 }}
+                              onClick={() => {
+                                if (settings) void saveSettings({ ...settings, ragEmbeddingModel: isRagSelected ? '' : m.id });
+                              }}
+                            >
+                              {isRagSelected ? 'RAG ✓' : 'Use RAG'}
+                            </button>
+                          ) : (
+                            <span className="badge">{m.role}</span>
+                          )}
+                        </div>
+                      </div>
+                      <div style={{ fontSize: 10.5, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 2 }}>
+                        {m.id}
+                      </div>
+                      {m.description && (
+                        <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 4 }}>{m.description}</div>
+                      )}
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 5 }}>
+                        <span className="badge" style={{ color: 'var(--teal)', textTransform: 'capitalize' }}>
+                          {m.role}
+                        </span>
+                        {healthBadge && (
+                          <span className="badge" style={{ color: healthBadge.color }} title={m.healthError}>
+                            {healthBadge.label}
+                          </span>
+                        )}
+                        {ctxLabel && <span className="badge">{ctxLabel}</span>}
+                        {(m.capabilities ?? []).map((cap) => (
+                          <span key={cap} className="badge">
+                            {cap}
+                          </span>
+                        ))}
+                      </div>
+                      {stat && (
+                        <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 4 }}>
+                          {stat.calls} calls · {stat.avgLatencyMs}ms avg · {stat.errors} err · {Math.round((stat.totalPromptTokens + stat.totalCompletionTokens) / 1000)}k tok
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+            )}
+          </div>
         </div>
       )}
 
@@ -1523,6 +2085,96 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
 
           <div style={{ fontSize: 11, color: 'var(--text-muted)', wordBreak: 'break-all' }}>
             Folder: {gitStatus?.workingDirectory || settings?.workingDirectory}
+          </div>
+
+          <div
+            style={{
+              padding: 8,
+              borderRadius: 8,
+              border: `1px solid ${sandboxStatus?.active ? 'var(--teal)' : 'var(--border-subtle)'}`,
+              background: 'var(--bg-elevated)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600 }}>
+                Git Branch Sandbox {sandboxStatus?.active ? '(ACTIVE)' : ''}
+              </span>
+              {sandboxStatus?.active && (
+                <span style={{ fontSize: 10.5, color: 'var(--teal)' }}>
+                  {sandboxStatus.sandboxBranch}
+                </span>
+              )}
+            </div>
+            <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+              {sandboxStatus?.active
+                ? `Base: ${sandboxStatus.baseBranch} · Changed: ${sandboxStatus.changedFilesCount} file(s)`
+                : sandboxStatus?.isGitRepo
+                  ? 'Isolate risky agent edits on a temporary branch before merging.'
+                  : 'Initialize Git in this folder to use Branch Sandbox.'}
+            </div>
+            {sandboxStatus?.isGitRepo && (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {!sandboxStatus.active ? (
+                  <button
+                    className="btn btn-sm"
+                    disabled={sandboxBusy}
+                    onClick={async () => {
+                      setSandboxBusy(true);
+                      try {
+                        const res = await window.anddy.git.sandboxStart('agent');
+                        setSandboxStatus(res.status);
+                        setGitMsg(res.message);
+                        await refreshGit();
+                      } finally {
+                        setSandboxBusy(false);
+                      }
+                    }}
+                  >
+                    <GitBranch size={12} /> Start Sandbox Branch
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      className="btn btn-primary btn-sm"
+                      disabled={sandboxBusy}
+                      onClick={async () => {
+                        setSandboxBusy(true);
+                        try {
+                          const res = await window.anddy.git.sandboxMerge();
+                          setSandboxStatus(res.status);
+                          setGitMsg(res.message);
+                          await refreshGit();
+                        } finally {
+                          setSandboxBusy(false);
+                        }
+                      }}
+                    >
+                      Merge to {sandboxStatus.baseBranch}
+                    </button>
+                    <button
+                      className="btn btn-sm"
+                      disabled={sandboxBusy}
+                      onClick={async () => {
+                        setSandboxBusy(true);
+                        try {
+                          const res = await window.anddy.git.sandboxDiscard();
+                          setSandboxStatus(res.status);
+                          setGitMsg(res.message);
+                          await refreshGit();
+                        } finally {
+                          setSandboxBusy(false);
+                        }
+                      }}
+                    >
+                      Discard Changes
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -1558,7 +2210,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
                   const res = await window.anddy.git.syncRepo({
                     repoSlug: gitRepoSlug.trim(),
                     pat: gitPat.trim() || undefined,
-                    commitMessage: gitCommitMsg.trim() || 'Sync workspace via Andy',
+                    commitMessage: gitCommitMsg.trim() || `Sync workspace via ${assistantName}`,
                   });
                   setGitMsg(res.message);
                   if (res.ok) setGitPat('');

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { SkillItem } from '../../shared/types';
 import { AnddyStore } from '../storage/store';
+import { downloadResponseWithProgress } from '../utils/downloadProgress';
 
 export interface ParsedGitHubTarget {
   owner: string;
@@ -238,6 +239,7 @@ export async function importSkillsFromGitHub(
 export async function downloadAndExtractGitHubRepo(
   input: string,
   destParentDir: string,
+  onProgress?: (barLine: string) => void,
 ): Promise<{ installedDir: string; inspection: GitHubRepoInspection }> {
   const target = parseGitHubUrl(input);
   const inspection = await inspectGitHubRepo(input);
@@ -248,7 +250,12 @@ export async function downloadAndExtractGitHubRepo(
   if (!res.ok) {
     throw new Error(`Failed to download repository archive (${res.status}): ${res.statusText}`);
   }
-  const buf = Buffer.from(await res.arrayBuffer());
+  const { buffer: buf } = await downloadResponseWithProgress({
+    response: res,
+    label: `${target.repo}.zip`,
+    intervalMs: 1000,
+    onProgress: (snap) => onProgress?.(snap.barLine),
+  });
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'anddy-gh-'));
   const zipPath = path.join(tmpDir, `${target.repo}.zip`);
   await fs.writeFile(zipPath, buf);

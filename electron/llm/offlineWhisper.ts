@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { downloadResponseWithProgress } from '../utils/downloadProgress';
 
 export interface OfflineWhisperStatus {
   installed: boolean;
@@ -42,18 +43,27 @@ export async function getOfflineWhisperStatus(userDataDir: string): Promise<Offl
 
 export async function installOfflineWhisper(
   userDataDir: string,
-  onProgress?: (status: string) => void,
+  onProgress?: (status: string, percent?: number) => void,
 ): Promise<OfflineWhisperStatus> {
   const whisperDir = path.join(userDataDir, 'andy', 'whisper');
   await fs.mkdir(whisperDir, { recursive: true });
 
-  onProgress?.('Downloading whisper.cpp Windows engine...');
+  onProgress?.('Downloading whisper.cpp Windows engine...', 0);
   const zipRes = await fetch(WHISPER_BIN_URL, { signal: AbortSignal.timeout(120000) });
   if (!zipRes.ok) throw new Error(`Failed to download whisper binary (${zipRes.status})`);
   const zipPath = path.join(whisperDir, 'whisper-bin-x64.zip');
-  await fs.writeFile(zipPath, Buffer.from(await zipRes.arrayBuffer()));
+  const { buffer: zipBuf } = await downloadResponseWithProgress({
+    response: zipRes,
+    label: 'whisper-bin-x64.zip',
+    intervalMs: 1000,
+    onProgress: (snap) => {
+      const scaled = snap.percent >= 0 ? Math.round(snap.percent * 0.2) : 10;
+      onProgress?.(snap.barLine, scaled);
+    },
+  });
+  await fs.writeFile(zipPath, zipBuf);
 
-  onProgress?.('Extracting whisper-cli.exe...');
+  onProgress?.('Extracting whisper-cli.exe...', 22);
   await new Promise<void>((resolve, reject) => {
     const proc = spawn('tar.exe', ['-xf', zipPath, '-C', whisperDir], { windowsHide: true });
     proc.on('error', reject);
@@ -64,13 +74,22 @@ export async function installOfflineWhisper(
   const modelPath = path.join(whisperDir, 'ggml-base.bin');
   const modelExists = await fs.access(modelPath).then(() => true).catch(() => false);
   if (!modelExists) {
-    onProgress?.('Downloading multilingual speech model (~142 MB, supports Bangla & English)...');
+    onProgress?.('Downloading ggml-base.bin (~142 MB)...', 25);
     const modRes = await fetch(WHISPER_MODEL_URL, { signal: AbortSignal.timeout(240000) });
     if (!modRes.ok) throw new Error(`Failed to download whisper model (${modRes.status})`);
-    await fs.writeFile(modelPath, Buffer.from(await modRes.arrayBuffer()));
+    const { buffer: modelBuf } = await downloadResponseWithProgress({
+      response: modRes,
+      label: 'ggml-base.bin',
+      intervalMs: 1000,
+      onProgress: (snap) => {
+        const scaled = snap.percent >= 0 ? 25 + Math.round(snap.percent * 0.74) : 60;
+        onProgress?.(snap.barLine, scaled);
+      },
+    });
+    await fs.writeFile(modelPath, modelBuf);
   }
 
-  onProgress?.('Offline Voice Engine ready!');
+  onProgress?.('Offline Voice Engine ready! 100%', 100);
   return getOfflineWhisperStatus(userDataDir);
 }
 

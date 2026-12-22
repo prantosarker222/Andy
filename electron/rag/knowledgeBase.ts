@@ -87,7 +87,12 @@ function lexicalScore(query: string, doc: string): number {
   return hits / tokens.length;
 }
 
-async function fetchNvidiaEmbeddings(texts: string[], apiKey: string): Promise<number[][] | null> {
+async function fetchNvidiaEmbeddings(
+  texts: string[],
+  apiKey: string,
+  inputType: 'passage' | 'query' = 'passage',
+  embedModel = 'nvidia/nv-embedqa-e5-v5',
+): Promise<number[][] | null> {
   if (!apiKey.trim() || texts.length === 0) return null;
   try {
     const res = await fetch('https://integrate.api.nvidia.com/v1/embeddings', {
@@ -97,9 +102,9 @@ async function fetchNvidiaEmbeddings(texts: string[], apiKey: string): Promise<n
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: 'nvidia/nv-embedqa-e5-v5',
+        model: embedModel,
         input: texts,
-        input_type: 'passage',
+        input_type: inputType,
       }),
       signal: AbortSignal.timeout(20000),
     });
@@ -201,6 +206,10 @@ export class RagKnowledgeBase {
 
     const nvidiaKey =
       settings.profiles.find((p) => p.baseUrl.includes('nvidia.com') && p.apiKey.trim())?.apiKey.trim() || '';
+    const embedModel =
+      settings.ragEmbeddingModel?.trim() ||
+      settings.modelPool?.find((e) => e.role === 'embed' && e.baseUrl.includes('nvidia.com'))?.id ||
+      'nvidia/nv-embedqa-e5-v5';
     let hasVectors = false;
     if (nvidiaKey && chunks.length > 0) {
       for (let i = 0; i < Math.min(chunks.length, 150); i += 25) {
@@ -208,6 +217,8 @@ export class RagKnowledgeBase {
         const vecs = await fetchNvidiaEmbeddings(
           batch.map((b) => b.text),
           nvidiaKey,
+          'passage',
+          embedModel,
         );
         if (vecs) {
           hasVectors = true;
@@ -246,9 +257,13 @@ export class RagKnowledgeBase {
     const settings = await store.getSettings();
     const nvidiaKey =
       settings.profiles.find((p) => p.baseUrl.includes('nvidia.com') && p.apiKey.trim())?.apiKey.trim() || '';
+    const embedModel =
+      settings.ragEmbeddingModel?.trim() ||
+      settings.modelPool?.find((e) => e.role === 'embed' && e.baseUrl.includes('nvidia.com'))?.id ||
+      'nvidia/nv-embedqa-e5-v5';
     let qVec: number[] | null = null;
     if (idx.hasVectors && nvidiaKey) {
-      const res = await fetchNvidiaEmbeddings([queryText], nvidiaKey);
+      const res = await fetchNvidiaEmbeddings([queryText], nvidiaKey, 'query', embedModel);
       qVec = res?.[0] ?? null;
     }
 

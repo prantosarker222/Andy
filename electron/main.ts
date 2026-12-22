@@ -18,6 +18,7 @@ import {
 import QRCode from 'qrcode';
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,17 +34,23 @@ import type {
   McpServerConfig,
   MemoryCategory,
   ModelProfile,
+  WorkflowChain,
   WorkspaceEntry,
 } from '../shared/types';
 import { AssistantEngine, runPowerShellCommand } from './assistant/assistantEngine';
 import { AutomationSchedulerService } from './automation/schedulerService';
 import { EventWatcherService } from './automation/watcherService';
+import { WorkflowChainService } from './automation/workflowService';
 import { recordInteractiveBrowserSession } from './browser/recorder';
 import { WebBrowserController } from './browser/webAgent';
+import { clipWebOrYouTubeUrl } from './browser/webClipper';
 import { CompanionBridgeServer } from './companion/companionServer';
+import { TelegramBotService } from './companion/telegramBot';
+import { discardGitSandbox, getGitSandboxStatus, mergeGitSandbox, startGitSandbox } from './github/gitSandbox';
 import { getGitWorkspaceStatus, syncWorkspaceToGitHub } from './github/gitSync';
 import { importSkillsFromGitHub } from './github/githubInspector';
 import { listModels, testConnection } from './llm/client';
+import { countPoolByRole, probeModelPoolHealth, syncModelPoolFromProfile } from './llm/modelPool';
 import { discoverLocalModels } from './llm/localDiscovery';
 import { getOfflineWhisperStatus, installOfflineWhisper } from './llm/offlineWhisper';
 import { transcribeAudioWithApi, type VoiceLanguage } from './llm/speechToText';
@@ -52,6 +59,8 @@ import { extractDocumentText } from './parsers/docReader';
 import { migrateLegacyLocalStateSync } from './storage/legacyMigration';
 import { AnddyStore } from './storage/store';
 import { InteractiveShellManager } from './terminal/interactiveShell';
+import { downloadResponseWithProgress } from './utils/downloadProgress';
+import { checkSystemDoctor, installDoctorTool } from './system/doctor';
 import { searchProjectText } from './workspace/projectSearch';
 
 const execFileAsync = promisify(execFile);
@@ -74,6 +83,8 @@ let schedulerService: AutomationSchedulerService;
 let watcherService: EventWatcherService;
 let interactiveShell: InteractiveShellManager;
 let companionServer: CompanionBridgeServer;
+let telegramBot: TelegramBotService;
+let workflowService: WorkflowChainService;
 let pendingContextArg: { path: string; kind: 'file' | 'directory' } | null = null;
 
 async function extractContextArgFromArgv(argv: string[]): Promise<{ path: string; kind: 'file' | 'directory' } | null> {
@@ -100,6 +111,7 @@ async function getWindowsContextMenuStatus(): Promise<boolean> {
 
 async function setWindowsContextMenuEnabled(
   enabled: boolean,
+  assistantLabel = 'Andy',
 ): Promise<{ ok: boolean; enabled: boolean; error?: string }> {
   if (process.platform !== 'win32') {
     return { ok: false, enabled: false, error: 'Windows only.' };
@@ -119,7 +131,7 @@ async function setWindowsContextMenuEnabled(
     const exePath = process.execPath;
     for (const k of keys) {
       const argVar = k.includes('Background') ? '%V' : '%1';
-      await execFileAsync('reg.exe', ['add', k, '/ve', '/d', 'Ask Andy', '/f'], { timeout: 3000 });
+      await execFileAsync('reg.exe', ['add', k, '/ve', '/d', `Ask ${assistantLabel}`, '/f'], { timeout: 3000 });
       await execFileAsync('reg.exe', ['add', k, '/v', 'Icon', '/d', `${exePath},0`, '/f'], { timeout: 3000 });
       await execFileAsync(
         'reg.exe',
@@ -228,6 +240,16 @@ function sendToRenderer(channel: string, payload: unknown) {
   if (channel === 'assistant:event' && companionServer) {
     companionServer.broadcastEvent(payload as never);
   }
+  if (
+    channel === 'assistant:event' &&
+    telegramBot &&
+    payload &&
+    typeof payload === 'object' &&
+    (payload as { type?: string }).type === 'approval_required'
+  ) {
+    const req = (payload as { request?: Parameters<TelegramBotService['notifyApproval']>[0] }).request;
+    if (req) void telegramBot.notifyApproval(req);
+  }
 }
 
 function crc32(buf: Buffer): number {
@@ -251,6 +273,19 @@ function makePngChunk(type: string, data: Buffer): Buffer {
 }
 
 function createTrayIcon() {
+  for (const candidate of [
+    path.join(__dirname, '../build/icon.ico'),
+    path.join(__dirname, '../build/icon.png'),
+  ]) {
+    try {
+      if (fsSync.existsSync(candidate)) {
+        const img = nativeImage.createFromPath(candidate);
+        if (!img.isEmpty()) return img;
+      }
+    } catch {
+      // Fallback to procedural icon below
+    }
+  }
   // Generate a crisp 16x16 RGBA PNG directly (Windows Tray requires PNG/ICO, not SVG)
   const size = 16;
   const raw = Buffer.alloc((1 + size * 4) * size);
@@ -294,6 +329,37 @@ function createTrayIcon() {
     makePngChunk('IEND', Buffer.alloc(0)),
   ]);
   return nativeImage.createFromBuffer(png);
+}
+
+function applyTrayBranding(label: string) {
+  if (!tray) return;
+  tray.setToolTip(`${label} AI Assistant (Running in Background)`);
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      {
+        label: `Show ${label}`,
+        click: () => {
+          if (!mainWindow || mainWindow.isDestroyed()) return;
+          mainWindow.show();
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.focus();
+        },
+      },
+      {
+        label: 'Quick Spotlight HUD (Ctrl+Shift+H)',
+        click: () => void toggleHudWindow(),
+      },
+      { label: 'Hide to Tray', click: () => mainWindow?.hide() },
+      { type: 'separator' },
+      {
+        label: `Exit ${label}`,
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ]),
+  );
 }
 
 function toggleWindowVisibility() {
@@ -426,34 +492,10 @@ async function createWindow() {
     });
   } else {
     try {
+      const initialLabel = settings.assistantName?.trim() || 'Andy';
+      mainWindow.setTitle(initialLabel);
       tray = new Tray(createTrayIcon());
-      tray.setToolTip('Andy AI Assistant (Running in Background)');
-      tray.setContextMenu(
-        Menu.buildFromTemplate([
-          {
-            label: 'Show Andy',
-            click: () => {
-              if (!mainWindow || mainWindow.isDestroyed()) return;
-              mainWindow.show();
-              if (mainWindow.isMinimized()) mainWindow.restore();
-              mainWindow.focus();
-            },
-          },
-          {
-            label: 'Quick Spotlight HUD (Ctrl+Shift+H)',
-            click: () => void toggleHudWindow(),
-          },
-          { label: 'Hide to Tray', click: () => mainWindow?.hide() },
-          { type: 'separator' },
-          {
-            label: 'Exit Andy',
-            click: () => {
-              isQuitting = true;
-              app.quit();
-            },
-          },
-        ]),
-      );
+      applyTrayBranding(initialLabel);
       tray.on('click', () => toggleWindowVisibility());
       tray.on('double-click', () => {
         if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -537,9 +579,11 @@ function registerIpc() {
 
   ipcMain.handle('dialog:pickTextFile', async () => {
     if (!mainWindow) return null;
+    const s = await store.getSettings();
+    const label = s.assistantName?.trim() || 'Andy';
     const res = await dialog.showOpenDialog(mainWindow, {
       properties: ['openFile'],
-      title: 'Attach Image, Document, or File to Andy',
+      title: `Attach Image, Document, or File to ${label}`,
       filters: [
         {
           name: 'Supported Files',
@@ -591,9 +635,11 @@ function registerIpc() {
 
   ipcMain.handle('dialog:pickFolder', async () => {
     if (!mainWindow) return null;
+    const s = await store.getSettings();
+    const label = s.assistantName?.trim() || 'Andy';
     const res = await dialog.showOpenDialog(mainWindow, {
       properties: ['openDirectory'],
-      title: 'Select Working Folder for Andy Agent',
+      title: `Select Working Folder for ${label}`,
     });
     if (res.canceled || res.filePaths.length === 0) return null;
     return res.filePaths[0];
@@ -609,6 +655,19 @@ function registerIpc() {
     });
     if (res.canceled || !res.filePath) return false;
     await fs.writeFile(res.filePath, markdown, 'utf8');
+    return true;
+  });
+
+  ipcMain.handle('dialog:exportJson', async (_e, title: string, jsonText: string) => {
+    if (!mainWindow) return false;
+    const safeName = title.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 40) || 'settings-backup';
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Export Settings Backup (JSON)',
+      defaultPath: `${safeName}.json`,
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (res.canceled || !res.filePath) return false;
+    await fs.writeFile(res.filePath, jsonText, 'utf8');
     return true;
   });
 
@@ -652,8 +711,8 @@ function registerIpc() {
 
   ipcMain.handle('voice:getOfflineStatus', () => getOfflineWhisperStatus(app.getPath('userData')));
   ipcMain.handle('voice:installOffline', () =>
-    installOfflineWhisper(app.getPath('userData'), (status) =>
-      sendToRenderer('app:updateProgress', { percent: 50, status }),
+    installOfflineWhisper(app.getPath('userData'), (status, percent) =>
+      sendToRenderer('app:updateProgress', { percent: typeof percent === 'number' ? percent : 50, status }),
     ),
   );
 
@@ -709,6 +768,22 @@ function registerIpc() {
       });
     },
   );
+  ipcMain.handle('git:sandboxStatus', async () => {
+    const s = await store.getSettings();
+    return getGitSandboxStatus(s.workingDirectory);
+  });
+  ipcMain.handle('git:sandboxStart', async (_e, label?: string) => {
+    const s = await store.getSettings();
+    return startGitSandbox(s.workingDirectory, label);
+  });
+  ipcMain.handle('git:sandboxMerge', async () => {
+    const s = await store.getSettings();
+    return mergeGitSandbox(s.workingDirectory);
+  });
+  ipcMain.handle('git:sandboxDiscard', async () => {
+    const s = await store.getSettings();
+    return discardGitSandbox(s.workingDirectory);
+  });
 
   ipcMain.handle('clipboard:readText', () => clipboard.readText());
   ipcMain.handle('clipboard:writeText', (_e, text: string) => {
@@ -716,7 +791,7 @@ function registerIpc() {
   });
 
   ipcMain.handle('settings:get', () => store.getSettings());
-  ipcMain.handle('settings:save', (_e, s: AnddySettings) => {
+  ipcMain.handle('settings:save', async (_e, s: AnddySettings) => {
     try {
       app.setLoginItemSettings({
         openAtLogin: Boolean(s.launchOnStartup),
@@ -725,10 +800,43 @@ function registerIpc() {
     } catch {
       // Ignore if OS policy blocks login item updates
     }
-    return store.saveSettings(s);
+    const saved = await store.saveSettings(s);
+    const label = saved.assistantName?.trim() || 'Andy';
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setTitle(label);
+    applyTrayBranding(label);
+    void watcherService?.refreshWatchers();
+    return saved;
   });
   ipcMain.handle('llm:testConnection', (_e, profile: ModelProfile) => testConnection(profile));
   ipcMain.handle('llm:listModels', (_e, profile: ModelProfile) => listModels(profile));
+  ipcMain.handle('llm:syncModelPool', async (_e, profile: ModelProfile) => {
+    const res = await syncModelPoolFromProfile(profile);
+    if (!res.ok) return res;
+    const s = await store.getSettings();
+    const sameBase = profile.baseUrl.trim().toLowerCase();
+    const others = (s.modelPool ?? []).filter((e) => e.baseUrl.trim().toLowerCase() !== sameBase);
+    const merged = [...others, ...res.entries];
+    await store.saveSettings({
+      ...s,
+      modelPool: merged,
+      modelPoolSyncedAt: Date.now(),
+    });
+    return { ok: true, entries: merged, counts: countPoolByRole(merged) };
+  });
+  ipcMain.handle('llm:testModelPool', async (_e, limit?: number) => {
+    const s = await store.getSettings();
+    const entries = s.modelPool ?? [];
+    if (entries.length === 0) {
+      return { ok: false, entries: [], liveCount: 0, checkedCount: 0, error: 'Model pool is empty. Click Sync Pool first.' };
+    }
+    const res = await probeModelPoolHealth({
+      entries,
+      allProfiles: s.profiles,
+      limit,
+    });
+    await store.saveSettings({ ...s, modelPool: res.entries });
+    return { ok: true, ...res };
+  });
   ipcMain.handle('llm:discoverLocal', () => discoverLocalModels());
   ipcMain.handle(
     'llm:transcribeAudio',
@@ -752,6 +860,7 @@ function registerIpc() {
     store.createChat(personaId, modelProfileId),
   );
   ipcMain.handle('chats:save', (_e, chat: ChatSession) => store.saveChat(chat));
+  ipcMain.handle('chats:rename', (_e, id: string, title: string) => store.renameChat(id, title));
   ipcMain.handle('chats:togglePin', (_e, id: string) => store.toggleChatPin(id));
   ipcMain.handle('chats:delete', (_e, id: string) => store.deleteChat(id));
 
@@ -858,6 +967,8 @@ function registerIpc() {
     const s = await store.getSettings();
     return searchProjectText(s.workingDirectory, query);
   });
+  ipcMain.handle('workspace:readProjectRules', () => store.readProjectRules());
+  ipcMain.handle('workspace:saveProjectRules', (_e, content: string) => store.saveProjectRules(content));
 
   ipcMain.handle('checkpoints:list', () => store.listCheckpoints());
   ipcMain.handle('checkpoints:create', (_e, label?: string) => store.createCheckpoint(label));
@@ -882,6 +993,77 @@ function registerIpc() {
     await store.saveSettings({ ...s, companionEnabled: false });
     return formatCompanionStatus();
   });
+
+  ipcMain.handle('telegram:getStatus', () => telegramBot.getStatus());
+  ipcMain.handle('telegram:start', async (_e, token?: string, chatId?: string) => {
+    const s = await store.getSettings();
+    const nextToken = (token ?? s.telegramBotToken ?? '').trim();
+    const nextChatId = (chatId ?? s.telegramChatId ?? '').trim();
+    const status = await telegramBot.start(nextToken, nextChatId);
+    await store.saveSettings({
+      ...s,
+      telegramBotToken: nextToken,
+      telegramChatId: nextChatId,
+      telegramEnabled: status.running,
+    });
+    return status;
+  });
+  ipcMain.handle('telegram:stop', async () => {
+    telegramBot.stop();
+    const s = await store.getSettings();
+    await store.saveSettings({ ...s, telegramEnabled: false });
+    return telegramBot.getStatus();
+  });
+  ipcMain.handle('telegram:testSend', async (_e, message?: string) => {
+    const s = await store.getSettings();
+    const label = s.assistantName?.trim() || 'Andy';
+    return telegramBot.sendMessage(message || `Test notification from ${label} Desktop.`);
+  });
+
+  ipcMain.handle('doctor:check', () => checkSystemDoctor(store, app.getPath('userData')));
+  ipcMain.handle('doctor:install', (_e, id: Parameters<typeof installDoctorTool>[0]) =>
+    installDoctorTool(id, store, app.getPath('userData'), (status, percent) =>
+      sendToRenderer('app:updateProgress', { percent: typeof percent === 'number' ? percent : 50, status }),
+    ),
+  );
+
+  ipcMain.handle('workflows:list', () => store.listWorkflows());
+  ipcMain.handle('workflows:save', async (_e, chain: Omit<WorkflowChain, 'id' | 'createdAt'> & { id?: string }) => {
+    const list = await store.upsertWorkflow(chain);
+    await workflowService.startAll();
+    void watcherService?.refreshWatchers();
+    sendToRenderer('assistant:event', { type: 'workflows_updated', workflows: list });
+    return list;
+  });
+  ipcMain.handle('workflows:toggle', async (_e, id: string) => {
+    const list = await store.toggleWorkflow(id);
+    await workflowService.startAll();
+    void watcherService?.refreshWatchers();
+    sendToRenderer('assistant:event', { type: 'workflows_updated', workflows: list });
+    return list;
+  });
+  ipcMain.handle('workflows:runNow', (_e, id: string) => workflowService.runChain(id, 'Manual run'));
+  ipcMain.handle('workflows:delete', async (_e, id: string) => {
+    const list = await store.deleteWorkflow(id);
+    await workflowService.startAll();
+    void watcherService?.refreshWatchers();
+    sendToRenderer('assistant:event', { type: 'workflows_updated', workflows: list });
+    return list;
+  });
+
+  ipcMain.handle('clipper:clipUrl', async (_e, url: string, summarize?: boolean) => {
+    const s = await store.getSettings();
+    const activeProfile = s.profiles.find((p) => p.id === s.activeProfileId) ?? s.profiles[0];
+    return clipWebOrYouTubeUrl(url, { summarize, profile: activeProfile });
+  });
+
+  ipcMain.handle('templates:list', () => store.listPromptTemplates());
+  ipcMain.handle(
+    'templates:save',
+    (_e, template: { id?: string; title: string; prompt: string; category?: string }) =>
+      store.savePromptTemplate(template),
+  );
+  ipcMain.handle('templates:delete', (_e, id: string) => store.deletePromptTemplate(id));
 
   ipcMain.handle('hud:toggle', () => toggleHudWindow());
   ipcMain.handle('hud:hide', () => hudWindow?.hide());
@@ -969,15 +1151,19 @@ function registerIpc() {
     void watcherService.refreshWatchers();
     return list;
   });
-  ipcMain.handle('triggers:delete', (_e, id: string) => store.deleteTrigger(id));
+  ipcMain.handle('triggers:delete', async (_e, id: string) => {
+    const list = await store.deleteTrigger(id);
+    void watcherService.refreshWatchers();
+    return list;
+  });
 
   ipcMain.handle('telemetry:getSummary', () => store.getTelemetrySummary());
   ipcMain.handle('telemetry:clear', () => store.clearTelemetry());
 
   ipcMain.handle('app:getContextMenuEnabled', () => getWindowsContextMenuStatus());
   ipcMain.handle('app:setContextMenuEnabled', async (_e, enabled: boolean) => {
-    const res = await setWindowsContextMenuEnabled(enabled);
     const s = await store.getSettings();
+    const res = await setWindowsContextMenuEnabled(enabled, s.assistantName?.trim() || 'Andy');
     await store.saveSettings({ ...s, contextMenuRegistered: res.enabled });
     return res;
   });
@@ -989,26 +1175,21 @@ function registerIpc() {
       if (!/^https:\/\/github\.com\//i.test(downloadUrl)) {
         return { ok: false, error: 'Invalid update URL.' };
       }
-      sendToRenderer('app:updateProgress', { percent: 5, status: 'Connecting to GitHub...' });
+      sendToRenderer('app:updateProgress', { percent: 0, status: 'Connecting to GitHub...' });
       const res = await fetch(downloadUrl, { signal: AbortSignal.timeout(120000) });
       if (!res.ok || !res.body) {
         return { ok: false, error: `Download failed (HTTP ${res.status})` };
       }
-      const total = Number(res.headers.get('content-length') || 0);
-      const reader = res.body.getReader();
-      const chunks: Uint8Array[] = [];
-      let received = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          chunks.push(value);
-          received += value.byteLength;
-          const pct = total > 0 ? Math.min(92, Math.round((received / total) * 92)) : 50;
-          sendToRenderer('app:updateProgress', { percent: pct, status: `Downloading (${Math.round(received / (1024 * 1024))} MB)...` });
-        }
-      }
-      const buf = Buffer.concat(chunks.map((c) => Buffer.from(c)));
+      const dlLabel = path.basename(new URL(downloadUrl).pathname) || 'Andy-Setup.exe';
+      const { buffer: buf } = await downloadResponseWithProgress({
+        response: res,
+        label: dlLabel,
+        intervalMs: 1000,
+        onProgress: (snap) => {
+          const pct = snap.percent >= 0 ? Math.min(99, snap.percent) : 50;
+          sendToRenderer('app:updateProgress', { percent: pct, status: snap.barLine });
+        },
+      });
       if (buf.byteLength < 5 * 1024 * 1024) {
         return { ok: false, error: 'Downloaded installer looks incomplete.' };
       }
@@ -1111,6 +1292,9 @@ function registerIpc() {
   ipcMain.handle('assistant:approvePlan', (_e, chatId: string) => {
     void engine.approvePlan(chatId);
   });
+  ipcMain.handle('assistant:resume', (_e, chatId: string) => {
+    void engine.resume(chatId);
+  });
   ipcMain.handle('assistant:revertFileChange', (_e, chatId: string, changeId: string) =>
     engine.revertFileChange(chatId, changeId),
   );
@@ -1177,6 +1361,7 @@ void app.whenReady().then(async () => {
     },
     (mon) => {
       void watcherService?.onMonitorDown(mon);
+      void workflowService?.onMonitorDown(mon.name, mon.url);
     },
   );
   engine = new AssistantEngine({
@@ -1215,10 +1400,26 @@ void app.whenReady().then(async () => {
         `[Trigger: ${rule.name} (${rule.kind})]\nContext:\n${context}\n\nInstruction:\n${rule.prompt}`,
       ),
     readClipboard: () => clipboard.readText(),
+    onFileChange: (relPath) => {
+      void workflowService?.onFileChange(relPath);
+    },
   });
+  const companionTokenFile = path.join(userDataDir, 'andy', 'companion-token');
+  let persistedCompanionToken = '';
+  try {
+    persistedCompanionToken = (await fs.readFile(companionTokenFile, 'utf8')).trim();
+  } catch {
+    persistedCompanionToken = '';
+  }
+  if (!persistedCompanionToken) {
+    persistedCompanionToken = crypto.randomBytes(12).toString('hex');
+    await fs.mkdir(path.dirname(companionTokenFile), { recursive: true }).catch(() => {});
+    await fs.writeFile(companionTokenFile, persistedCompanionToken, 'utf8').catch(() => {});
+  }
   companionServer = new CompanionBridgeServer({
     store,
     engine,
+    token: persistedCompanionToken,
     onRunCommand: async (command) => {
       const s = await store.getSettings();
       if (!terminalCwd) terminalCwd = s.workingDirectory;
@@ -1234,6 +1435,45 @@ void app.whenReady().then(async () => {
       return { ...res, cwd: terminalCwd };
     },
   });
+  telegramBot = new TelegramBotService({
+    store,
+    runPrompt: (prompt) => engine.runAutomatedPrompt(prompt),
+    getStatusSummary: async () => {
+      const [s, tasks] = await Promise.all([store.getSettings(), store.listTasks()]);
+      const openTasks = tasks.filter((t) => !t.completed).length;
+      const activeProf = s.profiles.find((p) => p.id === s.activeProfileId);
+      return [
+        `${s.assistantName || 'Andy'} v${app.getVersion()}`,
+        `Project: ${s.workingDirectory}`,
+        `Model: ${activeProf?.name || 'N/A'} (${activeProf?.model || 'N/A'})`,
+        `Open tasks: ${openTasks}`,
+        `Mode: ${s.agentMode}`,
+      ].join('\n');
+    },
+    captureScreenshot: async () => {
+      const shot = await capturePrimaryScreen();
+      if (!shot?.dataUrl) return null;
+      return { mimeType: shot.mimeType || 'image/png', dataUrl: shot.dataUrl };
+    },
+    resolveApproval: (approvalId, decision) => engine.resolveApproval(approvalId, decision),
+  });
+  workflowService = new WorkflowChainService({
+    store,
+    emit: (event) => sendToRenderer('assistant:event', event),
+    runPrompt: (prompt) => engine.runAutomatedPrompt(prompt),
+    notifyDesktop: (title, body) => {
+      try {
+        if (Notification.isSupported()) new Notification({ title, body }).show();
+      } catch {
+        // Ignore if OS blocks notification
+      }
+    },
+    notifyTelegram: async (message) => {
+      if (telegramBot?.getStatus().running) {
+        await telegramBot.sendMessage(message).catch(() => {});
+      }
+    },
+  });
   pendingContextArg = await extractContextArgFromArgv(process.argv);
   registerIpc();
   await createWindow();
@@ -1244,9 +1484,13 @@ void app.whenReady().then(async () => {
   if (process.env.ANDY_SMOKE_TEST !== '1' && process.env.ANDDY_SMOKE_TEST !== '1') {
     void monitorService.startAll();
     void schedulerService.startAll();
+    void workflowService.startAll();
     void watcherService.refreshWatchers();
     void store.getSettings().then((s) => {
       if (s.companionEnabled) void companionServer.start(47910).catch(() => {});
+      if (s.telegramEnabled && s.telegramBotToken?.trim()) {
+        void telegramBot.start(s.telegramBotToken, s.telegramChatId).catch(() => {});
+      }
     });
   }
 
@@ -1262,9 +1506,11 @@ app.on('will-quit', () => {
   engine?.stopAll();
   monitorService?.stopAll();
   schedulerService?.stopAll();
+  workflowService?.stopAll();
   watcherService?.stopAll();
   interactiveShell?.dispose();
   companionServer?.stop();
+  telegramBot?.stop();
   browserController?.dispose();
   if (hudWindow && !hudWindow.isDestroyed()) hudWindow.destroy();
   tray?.destroy();

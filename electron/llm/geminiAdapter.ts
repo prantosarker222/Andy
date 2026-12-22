@@ -113,7 +113,8 @@ export async function streamGeminiCompletion(
     generationConfig.maxOutputTokens = profile.maxTokens;
   }
   if (request.thinkingEffort && /(2\.5|thinking|gemini-3)/i.test(profile.model)) {
-    const budgetMap = { off: 0, low: 2048, medium: 8192, high: 24576 } as const;
+    const isPro = profile.model.toLowerCase().includes('2.5-pro');
+    const budgetMap = { off: isPro ? 128 : 0, low: 2048, medium: 8192, high: 24576 } as const;
     generationConfig.thinkingConfig = { thinkingBudget: budgetMap[request.thinkingEffort] };
   }
   if (Object.keys(generationConfig).length > 0) payload.generationConfig = generationConfig;

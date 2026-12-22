@@ -1,10 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, ClipboardPaste, Eye, EyeOff, Loader2, Plus, RefreshCw, Trash2, X, XCircle } from 'lucide-react';
 import {
+  AgentMode,
   AnddySettings,
   ApiProtocol,
+  ChatWidthMode,
+  ClarificationPolicy,
   CompanionBridgeStatus,
   DiscoveredLocalModelInfo,
+  DoctorCheckItem,
+  DoctorItemId,
   McpServerConfig,
   MODEL_PRESETS,
   ModelCapability,
@@ -12,6 +17,8 @@ import {
   ModelProfile,
   OfflineVoiceStatus,
   Persona,
+  ReplyLanguage,
+  TelegramBotStatus,
   TelemetrySummaryItem,
 } from '../../shared/types';
 import { useAnddyStore } from '../state/useAnddyStore';
@@ -27,7 +34,8 @@ const MCP_PRESETS: Array<{ name: string; command: string; args: string[] }> = [
 export const SettingsModal: React.FC = () => {
   const { settings, showSettings, setShowSettings, saveSettings, setShowCommandPalette, toggleTheme, toggleAlwaysOnTop } =
     useAnddyStore();
-  const [tab, setTab] = useState<'models' | 'personas' | 'mcp' | 'general'>('models');
+  const [tab, setTab] = useState<'general' | 'agent' | 'models' | 'personas' | 'mcp' | 'voice' | 'data'>('general');
+  const prevOpenRef = useRef(false);
   const [draft, setDraft] = useState<AnddySettings | null>(null);
   const [selectedProfileId, setSelectedProfileId] = useState('');
   const [selectedPersonaId, setSelectedPersonaId] = useState('');
@@ -40,9 +48,12 @@ export const SettingsModal: React.FC = () => {
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [appVersion, setAppVersion] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateMsg, setUpdateMsg] = useState<{ text: string; url?: string } | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateMsg, setUpdateMsg] = useState<{ text: string; url?: string; expectedSha256?: string; isExe?: boolean } | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<{ percent: number; status: string } | null>(null);
   const [offlineVoice, setOfflineVoice] = useState<OfflineVoiceStatus | null>(null);
   const [installingVoice, setInstallingVoice] = useState(false);
+  const [voiceProgress, setVoiceProgress] = useState<{ percent: number; status: string } | null>(null);
   const [mcpName, setMcpName] = useState('');
   const [mcpTransport, setMcpTransport] = useState<'stdio' | 'http'>('stdio');
   const [mcpCommand, setMcpCommand] = useState('npx');
@@ -57,17 +68,37 @@ export const SettingsModal: React.FC = () => {
   const [remoteBusy, setRemoteBusy] = useState(false);
   const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
   const [telemetry, setTelemetry] = useState<TelemetrySummaryItem[]>([]);
+  const [dataMsg, setDataMsg] = useState<string>('');
+  const [syncingPool, setSyncingPool] = useState(false);
+  const [poolMsg, setPoolMsg] = useState('');
+  const [doctorItems, setDoctorItems] = useState<DoctorCheckItem[]>([]);
+  const [doctorChecking, setDoctorChecking] = useState(false);
+  const [doctorInstallingId, setDoctorInstallingId] = useState<DoctorItemId | null>(null);
+  const [doctorProgress, setDoctorProgress] = useState<string>('');
+  const [doctorMsg, setDoctorMsg] = useState('');
+  const [telegramStatus, setTelegramStatus] = useState<TelegramBotStatus | null>(null);
+  const [telegramBusy, setTelegramBusy] = useState(false);
+  const [telegramMsg, setTelegramMsg] = useState('');
 
   useEffect(() => {
     void window.anddy.app.getVersion().then(setAppVersion).catch(() => {});
-    void window.anddy.voice.getOfflineStatus().then(setOfflineVoice).catch(() => {});
-    void window.anddy.companion.getStatus().then(setCompanionStatus).catch(() => {});
-    void window.anddy.app.getContextMenuEnabled().then(setContextMenuEnabled).catch(() => {});
-    void window.anddy.telemetry.getSummary().then(setTelemetry).catch(() => {});
-  }, []);
+    return window.anddy.app.onUpdateProgress((p) => {
+      if (installingVoice || /whisper|ggml|voice/i.test(p.status)) {
+        setVoiceProgress(p);
+      }
+      if (doctorInstallingId) {
+        setDoctorProgress(p.status);
+      }
+      if (installingUpdate) {
+        setUpdateProgress(p);
+      }
+    });
+  }, [doctorInstallingId, installingUpdate, installingVoice]);
 
   useEffect(() => {
-    if (showSettings && settings) {
+    const justOpened = showSettings && !prevOpenRef.current;
+    prevOpenRef.current = showSettings;
+    if (justOpened && settings) {
       const cloned = structuredClone(settings);
       setDraft(cloned);
       const pid = cloned.activeProfileId || cloned.profiles[0]?.id || '';
@@ -78,6 +109,12 @@ export const SettingsModal: React.FC = () => {
       setExtraBodyJson(JSON.stringify(prof?.extraBody ?? {}, null, 2));
       setStatus(null);
       setFetchedModels([]);
+      void window.anddy.telemetry.getSummary().then(setTelemetry).catch(() => {});
+      void window.anddy.companion.getStatus().then(setCompanionStatus).catch(() => {});
+      void window.anddy.telegram.getStatus().then(setTelegramStatus).catch(() => {});
+      void window.anddy.doctor.check().then(setDoctorItems).catch(() => {});
+      void window.anddy.voice.getOfflineStatus().then(setOfflineVoice).catch(() => {});
+      void window.anddy.app.getContextMenuEnabled().then(setContextMenuEnabled).catch(() => {});
     }
   }, [showSettings, settings]);
 
@@ -190,11 +227,12 @@ export const SettingsModal: React.FC = () => {
   };
 
   const addPersona = () => {
+    const label = draft.assistantName?.trim() || 'Andy';
     const created: Persona = {
       id: `persona_${Date.now()}`,
       name: 'Custom Persona',
       description: 'Tailored assistant behavior',
-      systemPrompt: 'You are Andy, a helpful personal AI assistant.',
+      systemPrompt: `You are ${label}, a helpful personal AI assistant.`,
       icon: 'sparkles',
     };
     setDraft({
@@ -221,40 +259,39 @@ export const SettingsModal: React.FC = () => {
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div
           style={{
-            height: 48,
-            padding: '0 16px',
+            minHeight: 48,
+            padding: '6px 16px',
             borderBottom: '1px solid var(--border-subtle)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{ fontWeight: 700, fontSize: 15 }}>Andy Settings</span>
-            <button
-              className={`pill-btn ${tab === 'models' ? 'active' : ''}`}
-              onClick={() => setTab('models')}
-            >
-              API Models
-            </button>
-            <button
-              className={`pill-btn ${tab === 'personas' ? 'active' : ''}`}
-              onClick={() => setTab('personas')}
-            >
-              Personas
-            </button>
-            <button
-              className={`pill-btn ${tab === 'mcp' ? 'active' : ''}`}
-              onClick={() => setTab('mcp')}
-            >
-              MCP Servers
-            </button>
-            <button
-              className={`pill-btn ${tab === 'general' ? 'active' : ''}`}
-              onClick={() => setTab('general')}
-            >
-              General
-            </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span style={{ fontWeight: 700, fontSize: 15, marginRight: 4 }}>
+              {draft.assistantName?.trim() || 'Andy'} Settings
+            </span>
+            {(
+              [
+                ['general', 'General'],
+                ['agent', 'Agent'],
+                ['models', 'API Models'],
+                ['personas', 'Personas & Rules'],
+                ['mcp', 'MCP'],
+                ['voice', 'Voice & Remote'],
+                ['data', 'GitHub & Usage'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                className={`pill-btn ${tab === id ? 'active' : ''}`}
+                onClick={() => setTab(id)}
+              >
+                {label}
+              </button>
+            ))}
           </div>
           <button className="icon-btn" onClick={() => setShowSettings(false)}>
             <X size={16} />
@@ -263,7 +300,51 @@ export const SettingsModal: React.FC = () => {
 
         {tab === 'general' ? (
           <div style={{ flex: 1, padding: 20, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ fontWeight: 600, fontSize: 14 }}>Appearance & Window</div>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>Identity & Workspace</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Assistant Name (Rename)</span>
+                <input
+                  className="input"
+                  placeholder="Andy"
+                  value={draft.assistantName ?? 'Andy'}
+                  onChange={(e) => setDraft({ ...draft, assistantName: e.target.value })}
+                />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Project Display Name (optional)</span>
+                <input
+                  className="input"
+                  placeholder="Leave blank to use folder name"
+                  value={draft.projectDisplayName ?? ''}
+                  onChange={(e) => setDraft({ ...draft, projectDisplayName: e.target.value })}
+                />
+              </label>
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '8px 10px', borderRadius: 8, background: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  Active Folder: <code>{draft.workingDirectory}</code>
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={async () => {
+                    const picked = await window.anddy.dialog.pickFolder();
+                    if (picked) setDraft({ ...draft, workingDirectory: picked });
+                  }}
+                >
+                  Change Folder
+                </button>
+              </div>
+              {/^[a-z]:\\users\\[^\\]+\\?$/i.test(draft.workingDirectory.trim()) && (
+                <div style={{ color: '#fcd34d' }}>
+                  Warning: Your home folder is currently selected. Pick a dedicated project folder so checkpoints, watchers, and Git sync stay fast and safe.
+                </div>
+              )}
+            </div>
+
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 4 }}>Appearance & Layout</div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
                 className={`btn ${draft.theme !== 'light' ? 'btn-primary' : ''}`}
@@ -303,16 +384,57 @@ export const SettingsModal: React.FC = () => {
               </button>
             </div>
 
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 280 }}>
+              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Main Workspace Width</span>
+              <select
+                className="select"
+                value={draft.chatWidthMode ?? 'full'}
+                onChange={(e) => setDraft({ ...draft, chatWidthMode: e.target.value as ChatWidthMode })}
+              >
+                <option value="compact">Compact (860px)</option>
+                <option value="wide">Wide (1180px)</option>
+                <option value="full">Full Screen (100% responsive)</option>
+              </select>
+            </label>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={draft.collapseToolOutput ?? true}
+                onChange={(e) => setDraft({ ...draft, collapseToolOutput: e.target.checked })}
+              />
+              Keep running commands & tool logs collapsed by default
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(draft.autoExpandErrors)}
+                onChange={(e) => setDraft({ ...draft, autoExpandErrors: e.target.checked })}
+              />
+              Auto-expand tool card when a command returns an error
+            </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
               <input
                 type="checkbox"
                 checked={Boolean(draft.launchOnStartup)}
                 onChange={(e) => setDraft({ ...draft, launchOnStartup: e.target.checked })}
               />
-              Start Andy on Windows Boot (Minimized in System Tray)
+              Start on Windows Boot (Minimized in System Tray)
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={contextMenuEnabled}
+                onChange={async (e) => {
+                  const res = await window.anddy.app.setContextMenuEnabled(e.target.checked);
+                  setContextMenuEnabled(res.enabled);
+                  setDraft({ ...draft, contextMenuRegistered: res.enabled });
+                }}
+              />
+              Register in Windows Explorer right-click menu (files & folders)
             </label>
 
-            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Updates</div>
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 4 }}>Updates</div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
                 Installed Version: <strong>v{appVersion || '1.1.0'}</strong>
@@ -331,6 +453,8 @@ export const SettingsModal: React.FC = () => {
                       setUpdateMsg({
                         text: `New version v${res.latestVersion} available!`,
                         url: res.downloadUrl || res.releaseUrl,
+                        expectedSha256: res.expectedSha256,
+                        isExe: Boolean(res.downloadUrl?.endsWith('.exe')),
                       });
                     } else {
                       setUpdateMsg({ text: `You are on the latest version (v${res.currentVersion}).` });
@@ -349,16 +473,303 @@ export const SettingsModal: React.FC = () => {
                     <button
                       className="btn btn-primary btn-sm"
                       style={{ marginLeft: 6 }}
-                      onClick={() => void window.anddy.app.openExternal(updateMsg.url!)}
+                      disabled={installingUpdate}
+                      onClick={async () => {
+                        if (updateMsg.isExe) {
+                          setInstallingUpdate(true);
+                          setUpdateProgress({ percent: 0, status: 'Starting update download...' });
+                          try {
+                            const res = await window.anddy.app.downloadAndInstallUpdate(
+                              updateMsg.url!,
+                              updateMsg.expectedSha256,
+                            );
+                            if (!res.ok) {
+                              setUpdateProgress(null);
+                              setUpdateMsg({ ...updateMsg, text: `Update failed: ${res.error || 'Unknown error'}` });
+                            }
+                          } finally {
+                            setInstallingUpdate(false);
+                          }
+                        } else {
+                          void window.anddy.app.openExternal(updateMsg.url!);
+                        }
+                      }}
                     >
-                      Download Update
+                      {installingUpdate && <Loader2 size={11} className="spin" />}{' '}
+                      {updateMsg.isExe ? 'Download & Install' : 'Download Update'}
                     </button>
+                  )}
+                  {updateProgress && (
+                    <div
+                      style={{
+                        marginTop: 6,
+                        padding: '6px 8px',
+                        borderRadius: 6,
+                        background: 'var(--bg-elevated)',
+                        border: '1px solid var(--border-subtle)',
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: 11,
+                        color: 'var(--teal)',
+                      }}
+                    >
+                      {updateProgress.status}
+                    </div>
                   )}
                 </span>
               )}
             </div>
 
-            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>
+            <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 13.5 }}>System Self-Doctor (1-Click Setup)</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    Check required tools (`git`, `node`, `python`, `ffmpeg`, Whisper, API Key) and install missing ones.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={doctorChecking}
+                  onClick={async () => {
+                    setDoctorChecking(true);
+                    setDoctorMsg('');
+                    try {
+                      setDoctorItems(await window.anddy.doctor.check());
+                    } finally {
+                      setDoctorChecking(false);
+                    }
+                  }}
+                >
+                  {doctorChecking ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />} Re-check
+                </button>
+              </div>
+              {doctorProgress && (
+                <div
+                  style={{
+                    padding: '6px 8px',
+                    borderRadius: 6,
+                    background: 'var(--bg-elevated)',
+                    border: '1px solid var(--border-subtle)',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 11,
+                    color: 'var(--teal)',
+                  }}
+                >
+                  {doctorProgress}
+                </div>
+              )}
+              {doctorMsg && <div style={{ fontSize: 11.5, color: 'var(--teal)' }}>{doctorMsg}</div>}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 7 }}>
+                {doctorItems.map((item) => (
+                  <div
+                    key={item.id}
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      border: `1px solid ${item.ok ? 'rgba(20,184,166,0.35)' : 'rgba(239,68,68,0.35)'}`,
+                      background: 'var(--bg-elevated)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, fontWeight: 600 }}>
+                        {item.ok ? <CheckCircle2 size={12} color="var(--teal)" /> : <XCircle size={12} color="#ef4444" />}
+                        <span>{item.label}</span>
+                      </div>
+                      <div style={{ fontSize: 10.5, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {item.version ? `${item.version} · ` : ''}{item.detail}
+                      </div>
+                    </div>
+                    {!item.ok && item.canInstall && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        style={{ fontSize: 11, height: 24, flexShrink: 0 }}
+                        disabled={doctorInstallingId === item.id}
+                        onClick={async () => {
+                          setDoctorInstallingId(item.id);
+                          setDoctorProgress(`Preparing ${item.label}...`);
+                          setDoctorMsg('');
+                          try {
+                            const res = await window.anddy.doctor.install(item.id);
+                            setDoctorItems(res.items);
+                            setDoctorMsg(res.message);
+                          } finally {
+                            setDoctorInstallingId(null);
+                            setDoctorProgress('');
+                          }
+                        }}
+                      >
+                        {doctorInstallingId === item.id ? <Loader2 size={11} className="spin" /> : item.installLabel || 'Install'}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : tab === 'agent' ? (
+          <div style={{ flex: 1, padding: 20, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>Intent, Clarification & Execution</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Default Mode</span>
+                <select
+                  className="select"
+                  value={draft.agentMode}
+                  onChange={(e) => setDraft({ ...draft, agentMode: e.target.value as AgentMode })}
+                >
+                  <option value="ask">Ask (Read-Only Q&A)</option>
+                  <option value="plan">Plan (Inspect & Approve First)</option>
+                  <option value="agent">Agent (Smart Intent + Execute)</option>
+                  <option value="goal">Goal (Continuous Autonomous)</option>
+                </select>
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Clarification Policy</span>
+                <select
+                  className="select"
+                  value={draft.clarificationPolicy ?? 'when_ambiguous'}
+                  onChange={(e) => setDraft({ ...draft, clarificationPolicy: e.target.value as ClarificationPolicy })}
+                >
+                  <option value="always_ask">Always Ask Before Changes</option>
+                  <option value="when_ambiguous">Ask When Ambiguous (Recommended)</option>
+                  <option value="autonomous">Autonomous (Only Ask If Blocked)</option>
+                </select>
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Auto-Continue Command Retries (0–5)</span>
+                <input
+                  className="input"
+                  type="number"
+                  min={0}
+                  max={5}
+                  value={draft.maxCommandRetries ?? 3}
+                  onChange={(e) => setDraft({ ...draft, maxCommandRetries: Math.max(0, Math.min(5, Number(e.target.value) || 0)) })}
+                />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Command Timeout (seconds)</span>
+                <input
+                  className="input"
+                  type="number"
+                  min={15}
+                  max={600}
+                  value={draft.commandTimeoutSec ?? 90}
+                  onChange={(e) => setDraft({ ...draft, commandTimeoutSec: Math.max(15, Math.min(600, Number(e.target.value) || 90)) })}
+                />
+              </label>
+            </div>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={draft.enableAssistantTools}
+                onChange={(e) => setDraft({ ...draft, enableAssistantTools: e.target.checked })}
+              />
+              Enable Autonomous Agent Tools (Files, Terminal, Browser, Vision, Media Gen)
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={draft.autoApproveActions}
+                onChange={(e) => setDraft({ ...draft, autoApproveActions: e.target.checked })}
+              />
+              Auto-Run Commands Without Asking Approval
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={draft.autoLearnBrain}
+                onChange={(e) => setDraft({ ...draft, autoLearnBrain: e.target.checked })}
+              />
+              Hermes Brain Auto-Learn (Save preferences & skills automatically)
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={draft.autoFailover ?? true}
+                onChange={(e) => setDraft({ ...draft, autoFailover: e.target.checked })}
+              />
+              Smart Auto-Failover (Also tries backup/same-key models on 429/5xx/timeouts)
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(draft.secondOpinionEnabled)}
+                onChange={(e) => setDraft({ ...draft, secondOpinionEnabled: e.target.checked })}
+              />
+              Coder + Reviewer Second-Opinion Mode (Auto-review edited files with a different model)
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(draft.gitSandboxEnabled)}
+                onChange={(e) => setDraft({ ...draft, gitSandboxEnabled: e.target.checked })}
+              />
+              Auto-Start Safe Git Branch Sandbox before file edits (in Git repos)
+            </label>
+            {(draft.modelPool ?? []).some((m) => m.role === 'embed') && (
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 360 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>RAG Embedding Model</span>
+                <select
+                  className="select"
+                  value={draft.ragEmbeddingModel ?? ''}
+                  onChange={(e) => setDraft({ ...draft, ragEmbeddingModel: e.target.value })}
+                >
+                  <option value="">Auto (Best Available)</option>
+                  {(draft.modelPool ?? [])
+                    .filter((m) => m.role === 'embed')
+                    .map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.id}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
+
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 6 }}>Per-Role Model Pinning</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              {(
+                [
+                  ['research', 'Research Specialist'],
+                  ['coder', 'Fast Coder'],
+                  ['vision', 'Vision Analyzer'],
+                  ['image', 'Image Generator'],
+                  ['video', 'Video Generator'],
+                ] as const
+              ).map(([roleKey, label]) => (
+                <label key={roleKey} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{label}</span>
+                  <select
+                    className="select"
+                    value={draft.roleAssignments?.[roleKey] || ''}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        roleAssignments: { ...(draft.roleAssignments ?? {}), [roleKey]: e.target.value || undefined },
+                      })
+                    }
+                  >
+                    <option value="">Auto (Best Available)</option>
+                    {draft.profiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.model})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </div>
+          </div>
+        ) : tab === 'voice' ? (
+          <div style={{ flex: 1, padding: 20, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>
               Offline Voice Typing (Bangla & English Whisper)
             </div>
             <div
@@ -390,10 +801,13 @@ export const SettingsModal: React.FC = () => {
                 disabled={installingVoice}
                 onClick={async () => {
                   setInstallingVoice(true);
+                  setVoiceProgress({ percent: 0, status: 'Starting download...' });
                   try {
                     const nextStatus = await window.anddy.voice.installOffline();
                     setOfflineVoice(nextStatus);
+                    setVoiceProgress(null);
                   } catch (err) {
+                    setVoiceProgress(null);
                     setStatus({
                       ok: false,
                       text: `Offline voice install failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -407,46 +821,39 @@ export const SettingsModal: React.FC = () => {
                 {offlineVoice?.installed
                   ? 'Reinstall Offline Voice'
                   : installingVoice
-                    ? 'Downloading (~150MB)...'
+                    ? `${voiceProgress?.percent ?? 0}%`
                     : 'Download Offline Voice'}
               </button>
+              {installingVoice && voiceProgress && (
+                <pre
+                  style={{
+                    width: '100%',
+                    margin: '4px 0 0',
+                    padding: '6px 9px',
+                    borderRadius: 6,
+                    background: '#05070c',
+                    color: 'var(--teal)',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 11,
+                    overflowX: 'auto',
+                    whiteSpace: 'pre',
+                  }}
+                >
+                  {voiceProgress.status}
+                </pre>
+              )}
             </div>
 
-            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Agent Behavior</div>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
               <input
                 type="checkbox"
-                checked={draft.enableAssistantTools}
-                onChange={(e) => setDraft({ ...draft, enableAssistantTools: e.target.checked })}
+                checked={Boolean(draft.handsFreeVoice)}
+                onChange={(e) => setDraft({ ...draft, handsFreeVoice: e.target.checked })}
               />
-              Enable Autonomous Agent Tools (Files, Terminal, Browser, Vision, Media Gen)
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-              <input
-                type="checkbox"
-                checked={draft.autoApproveActions}
-                onChange={(e) => setDraft({ ...draft, autoApproveActions: e.target.checked })}
-              />
-              Auto-Run Commands Without Asking Approval
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-              <input
-                type="checkbox"
-                checked={draft.autoLearnBrain}
-                onChange={(e) => setDraft({ ...draft, autoLearnBrain: e.target.checked })}
-              />
-              Hermes Brain Auto-Learn (Save preferences & skills automatically)
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-              <input
-                type="checkbox"
-                checked={draft.autoFailover ?? true}
-                onChange={(e) => setDraft({ ...draft, autoFailover: e.target.checked })}
-              />
-              Smart Auto-Failover (Automatically switch to backup/local model if primary API fails)
+              Enable Hands-Free Voice Mode by default (auto-send on silence + read replies aloud)
             </label>
 
-            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 4 }}>
               Phone ↔ PC Companion Bridge (QR Pairing)
             </div>
             <div
@@ -464,7 +871,7 @@ export const SettingsModal: React.FC = () => {
               {companionStatus?.qrDataUrl && (
                 <img
                   src={companionStatus.qrDataUrl}
-                  alt="Andy Companion QR Code"
+                  alt="Companion QR Code"
                   style={{ width: 96, height: 96, borderRadius: 8, background: '#fff', padding: 4 }}
                 />
               )}
@@ -481,7 +888,7 @@ export const SettingsModal: React.FC = () => {
                       </div>
                     </>
                   ) : (
-                    'Start the local Wi-Fi bridge to control Andy PC, view live chats, and approve commands from Andy Mobile.'
+                    'Start the local Wi-Fi bridge to control PC, view live chats, and approve commands from mobile.'
                   )}
                 </div>
                 <div style={{ display: 'flex', gap: 8 }}>
@@ -593,55 +1000,211 @@ export const SettingsModal: React.FC = () => {
               </div>
             </div>
 
-            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Per-Role Model Pinning</div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-              {(
-                [
-                  ['research', 'Research Specialist'],
-                  ['coder', 'Fast Coder'],
-                  ['vision', 'Vision Analyzer'],
-                  ['image', 'Image Generator'],
-                  ['video', 'Video Generator'],
-                ] as const
-              ).map(([roleKey, label]) => (
-                <label key={roleKey} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{label}</span>
-                  <select
-                    className="select"
-                    value={draft.roleAssignments?.[roleKey] || ''}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        roleAssignments: { ...(draft.roleAssignments ?? {}), [roleKey]: e.target.value || undefined },
-                      })
-                    }
-                  >
-                    <option value="">Auto (Best Available)</option>
-                    {draft.profiles.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({p.model})
-                      </option>
-                    ))}
-                  </select>
+            <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 14 }}>Telegram Bot Remote Control</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    Control {draft.assistantName?.trim() || 'Andy'} from anywhere (outside Wi-Fi): send prompts, `/status`, `/screen`, and approve actions.
+                  </div>
+                </div>
+                <span style={{ fontSize: 11.5, color: telegramStatus?.running ? 'var(--teal)' : 'var(--text-muted)' }}>
+                  {telegramStatus?.running ? `Running (@${telegramStatus.botUsername || 'bot'})` : 'Stopped'}
+                </span>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Bot Token (from @BotFather)</span>
+                  <input
+                    className="input"
+                    type="password"
+                    placeholder="123456:ABC-DEF..."
+                    value={draft.telegramBotToken ?? ''}
+                    onChange={(e) => setDraft({ ...draft, telegramBotToken: e.target.value })}
+                  />
                 </label>
-              ))}
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Allowed Chat ID(s) (send /myid to bot)</span>
+                  <input
+                    className="input"
+                    placeholder="e.g. 987654321"
+                    value={draft.telegramChatId ?? ''}
+                    onChange={(e) => setDraft({ ...draft, telegramChatId: e.target.value })}
+                  />
+                </label>
+              </div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={telegramBusy}
+                  onClick={async () => {
+                    setTelegramBusy(true);
+                    setTelegramMsg('');
+                    try {
+                      const st = await window.anddy.telegram.start(draft.telegramBotToken, draft.telegramChatId);
+                      setTelegramStatus(st);
+                      setDraft({ ...draft, telegramEnabled: st.running });
+                      setTelegramMsg(st.running ? `Connected as @${st.botUsername}` : st.lastError || 'Failed to start bot');
+                    } finally {
+                      setTelegramBusy(false);
+                    }
+                  }}
+                >
+                  {telegramBusy && <Loader2 size={12} className="spin" />} Start Bot
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={telegramBusy || !telegramStatus?.running}
+                  onClick={async () => {
+                    setTelegramBusy(true);
+                    try {
+                      const st = await window.anddy.telegram.stop();
+                      setTelegramStatus(st);
+                      setDraft({ ...draft, telegramEnabled: false });
+                      setTelegramMsg('Bot stopped.');
+                    } finally {
+                      setTelegramBusy(false);
+                    }
+                  }}
+                >
+                  Stop Bot
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={!telegramStatus?.running}
+                  onClick={async () => {
+                    const res = await window.anddy.telegram.testSend();
+                    setTelegramMsg(res.ok ? 'Test message sent!' : res.error || 'Send failed.');
+                  }}
+                >
+                  Send Test Message
+                </button>
+                {telegramMsg && <span style={{ fontSize: 11.5, color: 'var(--teal)' }}>{telegramMsg}</span>}
+              </div>
             </div>
 
-            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 8 }}>Windows Explorer Right-Click Integration</div>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-              <input
-                type="checkbox"
-                checked={contextMenuEnabled}
-                onChange={async (e) => {
-                  const res = await window.anddy.app.setContextMenuEnabled(e.target.checked);
-                  setContextMenuEnabled(res.enabled);
-                  setDraft({ ...draft, contextMenuRegistered: res.enabled });
-                }}
-              />
-              Register "Ask Andy" in Windows Explorer right-click menu (files & folders)
-            </label>
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 4 }}>Global Keyboard Shortcuts</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 12 }}>
+              {[
+                ['Ctrl + Shift + Space', 'Toggle main window'],
+                ['Ctrl + Shift + H / Alt + Space', 'Spotlight HUD'],
+                ['Ctrl + Shift + M', 'Voice typing'],
+                ['Ctrl + Shift + S', 'Capture screen'],
+                ['Ctrl + Shift + A', 'Snip & Annotate'],
+                ['Ctrl + K', 'Command Palette'],
+              ].map(([k, d]) => (
+                <div
+                  key={k}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    padding: '6px 10px',
+                    borderRadius: 7,
+                    background: 'var(--bg-elevated)',
+                    border: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  <code>{k}</code>
+                  <span style={{ color: 'var(--text-secondary)' }}>{d}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : tab === 'data' ? (
+          <div style={{ flex: 1, padding: 20, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>GitHub Sync Defaults & Checkpoints</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 10 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Default GitHub Repo (owner/repo)</span>
+                <input
+                  className="input"
+                  placeholder="owner/repo"
+                  value={draft.githubRepo ?? ''}
+                  onChange={(e) => setDraft({ ...draft, githubRepo: e.target.value })}
+                />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Keep Checkpoints (5–50)</span>
+                <input
+                  className="input"
+                  type="number"
+                  min={5}
+                  max={50}
+                  value={draft.checkpointLimit ?? 20}
+                  onChange={(e) =>
+                    setDraft({ ...draft, checkpointLimit: Math.max(5, Math.min(50, Number(e.target.value) || 20)) })
+                  }
+                />
+              </label>
+            </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 8 }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={async () => {
+                  const list = await window.anddy.checkpoints.list();
+                  for (const ck of list) {
+                    await window.anddy.checkpoints.delete(ck.id);
+                  }
+                  setDataMsg(`Cleared ${list.length} workspace checkpoint(s).`);
+                }}
+              >
+                Clear All Checkpoints
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={async () => {
+                  const safeExport = {
+                    ...draft,
+                    githubPat: '',
+                    companionToken: '',
+                    telegramBotToken: '',
+                    profiles: draft.profiles.map((p) => ({ ...p, apiKey: '' })),
+                  };
+                  await window.anddy.dialog.exportJson(
+                    'andy-settings-backup',
+                    JSON.stringify(safeExport, null, 2),
+                  );
+                  setDataMsg('Exported settings backup as JSON (API keys & tokens stripped for safety).');
+                }}
+              >
+                Export Settings (No Secrets)
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={async () => {
+                  const att = await window.anddy.dialog.pickTextFile();
+                  if (!att?.content) return;
+                  try {
+                    const parsed = JSON.parse(att.content) as Partial<AnddySettings>;
+                    if (!parsed || typeof parsed !== 'object') throw new Error('Invalid JSON');
+                    setDraft({
+                      ...draft,
+                      ...parsed,
+                      profiles: draft.profiles,
+                      githubPat: draft.githubPat,
+                      companionToken: draft.companionToken,
+                      telegramBotToken: draft.telegramBotToken,
+                    });
+                    setDataMsg('Imported non-secret settings into draft. Click Save Settings to apply.');
+                  } catch (err) {
+                    setDataMsg(`Import failed: ${err instanceof Error ? err.message : String(err)}`);
+                  }
+                }}
+              >
+                Import Settings JSON
+              </button>
+            </div>
+            {dataMsg && <div style={{ fontSize: 11.5, color: 'var(--teal)' }}>{dataMsg}</div>}
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 }}>
               <span style={{ fontWeight: 600, fontSize: 14 }}>Model Usage, Latency & Telemetry</span>
               <div style={{ display: 'flex', gap: 6 }}>
                 <button
@@ -697,7 +1260,7 @@ export const SettingsModal: React.FC = () => {
           <div style={{ flex: 1, padding: 20, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ fontWeight: 600, fontSize: 14 }}>Model Context Protocol (MCP) Servers</div>
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-              Connect external Stdio commands or HTTP JSON-RPC MCP servers so Andy can automatically discover and invoke their tools.
+              Connect external Stdio commands or HTTP JSON-RPC MCP servers so {draft.assistantName?.trim() || 'Andy'} can automatically discover and invoke their tools.
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
               <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>1-Click Presets:</span>
@@ -1092,7 +1655,88 @@ export const SettingsModal: React.FC = () => {
                       <button className="btn" type="button" onClick={() => void handleFetchModels()} disabled={fetching}>
                         {fetching ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />} Fetch Models
                       </button>
+                      <button
+                        className="btn btn-primary"
+                        type="button"
+                        disabled={syncingPool}
+                        title="Scan all models available from this API key and categorize them for auto-routing & failover inside the same chat"
+                        onClick={async () => {
+                          const prof = buildCurrentProfile();
+                          if (!prof) return;
+                          setSyncingPool(true);
+                          setPoolMsg('');
+                          try {
+                            const res = await window.anddy.llm.syncModelPool(prof);
+                            if (res.ok) {
+                              setDraft({ ...draft, modelPool: res.entries, modelPoolSyncedAt: Date.now() });
+                              const summary = Object.entries(res.counts)
+                                .map(([role, n]) => `${role}: ${n}`)
+                                .join(' · ');
+                              setPoolMsg(`Connected ${res.entries.length} models (${summary})`);
+                            } else {
+                              setPoolMsg(res.error || 'Model pool sync failed.');
+                            }
+                          } finally {
+                            setSyncingPool(false);
+                          }
+                        }}
+                      >
+                        {syncingPool ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />} Sync Pool
+                      </button>
                     </div>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, marginTop: 4 }}>
+                      <input
+                        type="checkbox"
+                        checked={draft.autoRouteModels ?? true}
+                        onChange={(e) => setDraft({ ...draft, autoRouteModels: e.target.checked })}
+                      />
+                      Auto-route & failover across synced models inside the same chat ({draft.modelPool?.length ?? 0} in pool)
+                    </label>
+                    {poolMsg && <div style={{ fontSize: 11.5, color: 'var(--teal)' }}>{poolMsg}</div>}
+                    {(draft.modelPool?.length ?? 0) > 0 && (
+                      <>
+                        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 2 }}>
+                          {Object.entries(
+                            (draft.modelPool ?? []).reduce<Record<string, number>>((acc, e) => {
+                              acc[e.role] = (acc[e.role] ?? 0) + 1;
+                              return acc;
+                            }, {}),
+                          ).map(([role, count]) => (
+                            <span key={role} className="badge">
+                              {role}: {count}
+                            </span>
+                          ))}
+                        </div>
+                        <div
+                          style={{
+                            maxHeight: 150,
+                            overflowY: 'auto',
+                            marginTop: 4,
+                            padding: 6,
+                            borderRadius: 7,
+                            background: 'var(--bg-elevated)',
+                            border: '1px solid var(--border-subtle)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 4,
+                          }}
+                        >
+                          {(draft.modelPool ?? []).slice(0, 60).map((m) => (
+                            <div
+                              key={`${m.baseUrl}|${m.id}`}
+                              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: 11 }}
+                            >
+                              <span style={{ fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {m.id}
+                              </span>
+                              <span style={{ color: 'var(--teal)', flexShrink: 0 }}>
+                                {m.role} · {(m.capabilities ?? []).slice(0, 2).join(', ') || 'Chat'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    )}
                     {fetchedModels.length > 0 && (
                       <select
                         className="select"
@@ -1208,7 +1852,31 @@ export const SettingsModal: React.FC = () => {
                 </div>
               ))}
             </div>
-            <div style={{ flex: 1, padding: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ flex: 1, padding: 18, display: 'flex', flexDirection: 'column', gap: 12, overflowY: 'auto' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 10, paddingBottom: 10, borderBottom: '1px solid var(--border-subtle)' }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Preferred Reply Language</span>
+                  <select
+                    className="select"
+                    value={draft.replyLanguage ?? 'auto'}
+                    onChange={(e) => setDraft({ ...draft, replyLanguage: e.target.value as ReplyLanguage })}
+                  >
+                    <option value="auto">Auto (Match User)</option>
+                    <option value="bn">বাংলা (Bangla)</option>
+                    <option value="en">English</option>
+                  </select>
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Global Instructions (Always Applied)</span>
+                  <textarea
+                    className="input"
+                    style={{ height: 52, padding: 8, resize: 'vertical', fontSize: 12 }}
+                    placeholder="e.g. Always explain before editing, keep answers concise, use PowerShell syntax..."
+                    value={draft.globalInstructions ?? ''}
+                    onChange={(e) => setDraft({ ...draft, globalInstructions: e.target.value })}
+                  />
+                </label>
+              </div>
               {currentPersona && (
                 <>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>

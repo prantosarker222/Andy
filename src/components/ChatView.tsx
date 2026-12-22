@@ -35,14 +35,15 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import type { AgentMode, AgentStep, ChatMessage, ThinkingEffort, ToolActivity } from '../../shared/types';
+import { AgentMode, AgentStep, ChatMessage, getThinkingControlSupport, ThinkingEffort, ToolActivity } from '../../shared/types';
 import { useAnddyStore } from '../state/useAnddyStore';
 import { blobToWavBase64 } from '../utils/audioWav';
 
 const SLASH_COMMANDS = [
+  { cmd: '/ask', desc: 'Switch to Read-Only Ask Mode (Q&A only, no file edits)' },
   { cmd: '/goal', desc: 'Switch to Continuous Goal Mode (never stops early)' },
   { cmd: '/plan', desc: 'Switch to Planning Mode (inspect & approve plan first)' },
-  { cmd: '/agent', desc: 'Switch to standard Autonomous Agent Mode' },
+  { cmd: '/agent', desc: 'Switch to Smart Agent Mode (asks when ambiguous)' },
   { cmd: '/learn', desc: 'Run Hermes Brain reflection on this chat' },
   { cmd: '/compact', desc: 'Summarize older messages to free context' },
   { cmd: '/schedule', desc: 'Open Scheduled Automations & Site Monitors' },
@@ -50,8 +51,9 @@ const SLASH_COMMANDS = [
 ];
 
 const AGENT_MODES: Array<{ value: AgentMode; label: string; title: string }> = [
-  { value: 'agent', label: 'Agent', title: 'Autonomous Agent Mode (up to 45 steps)' },
+  { value: 'ask', label: 'Ask', title: 'Ask Mode (Read-only Q&A — never edits files)' },
   { value: 'plan', label: 'Plan', title: 'Planning Mode (inspect & approve plan first)' },
+  { value: 'agent', label: 'Agent', title: 'Smart Agent Mode (clarifies ambiguous requests, executes explicit ones)' },
   { value: 'goal', label: 'Goal', title: 'Continuous Goal Mode (up to 80 steps, never stops early)' },
 ];
 
@@ -82,10 +84,12 @@ const STARTER_PROMPTS = [
 ];
 
 const ToolCard: React.FC<{ tool: ToolActivity }> = ({ tool }) => {
-  const { activeChat, pendingApproval, approveAction, setViewingArtifact, setViewingDiff, revertFileChange } =
+  const { settings, activeChat, pendingApproval, approveAction, setViewingArtifact, setViewingDiff, revertFileChange } =
     useAnddyStore();
+  const collapseByDefault = settings?.collapseToolOutput ?? true;
+  const autoExpandErrors = settings?.autoExpandErrors ?? false;
   const [expanded, setExpanded] = useState(
-    tool.status === 'awaiting_approval' || tool.status === 'error',
+    !collapseByDefault || tool.status === 'awaiting_approval' || (autoExpandErrors && tool.status === 'error'),
   );
   const waitingThis =
     tool.status === 'awaiting_approval' && pendingApproval && pendingApproval.toolId === tool.id;
@@ -94,10 +98,10 @@ const ToolCard: React.FC<{ tool: ToolActivity }> = ({ tool }) => {
   const artifactRecord = tool.artifactId ? activeChat?.artifacts?.find((a) => a.id === tool.artifactId) : undefined;
 
   useEffect(() => {
-    if (tool.status === 'awaiting_approval' || tool.status === 'error') {
+    if (tool.status === 'awaiting_approval' || (autoExpandErrors && tool.status === 'error')) {
       setExpanded(true);
     }
-  }, [tool.status]);
+  }, [autoExpandErrors, tool.status]);
 
   const subtitle =
     typeof tool.args.command === 'string'
@@ -171,7 +175,7 @@ const ToolCard: React.FC<{ tool: ToolActivity }> = ({ tool }) => {
       {waitingThis && (
         <div className="approval-card">
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12.5 }}>
-            <Terminal size={14} color="var(--warning)" /> Allow Andy to run this action?
+            <Terminal size={14} color="var(--warning)" /> Allow {settings?.assistantName?.trim() || 'Andy'} to run this action?
           </div>
           <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Folder: {pendingApproval.cwd}</div>
           <pre
@@ -226,7 +230,7 @@ const ToolCard: React.FC<{ tool: ToolActivity }> = ({ tool }) => {
       {tool.mediaKind === 'video' && tool.mediaPath && (
         <div style={{ padding: '8px 11px', borderTop: '1px solid var(--border-subtle)' }}>
           <video
-            src={`file://${tool.mediaPath.replace(/\\/g, '/')}`}
+            src={`file:///${tool.mediaPath.replace(/\\/g, '/').replace(/^\/+/, '')}`}
             controls
             style={{ maxWidth: '100%', maxHeight: 300, borderRadius: 8, display: 'block' }}
           />
@@ -282,11 +286,93 @@ const StepsBar: React.FC<{ steps: AgentStep[] }> = ({ steps }) => {
   );
 };
 
+const ToolActivityGroup: React.FC<{ tools: ToolActivity[] }> = ({ tools }) => {
+  const { pendingApproval } = useAnddyStore();
+  const hasApproval = tools.some((t) => t.status === 'awaiting_approval' && pendingApproval?.toolId === t.id);
+  const [open, setOpen] = useState(hasApproval);
+  const runningCount = tools.filter((t) => t.status === 'running').length;
+  const errorCount = tools.filter((t) => t.status === 'error' || t.status === 'rejected').length;
+  const doneCount = tools.filter((t) => t.status === 'completed').length;
+
+  useEffect(() => {
+    if (hasApproval) setOpen(true);
+  }, [hasApproval]);
+
+  if (tools.length === 1) {
+    return <ToolCard tool={tools[0]} />;
+  }
+
+  const latestTool = tools[tools.length - 1];
+  const runningTool = [...tools].reverse().find((t) => t.status === 'running');
+  const displayTool = runningTool || latestTool;
+  const latestArgPreview =
+    typeof displayTool?.args?.command === 'string'
+      ? displayTool.args.command.slice(0, 64)
+      : typeof displayTool?.args?.path === 'string'
+        ? displayTool.args.path
+        : typeof displayTool?.args?.query === 'string'
+          ? displayTool.args.query.slice(0, 48)
+          : '';
+  const latestLabel = displayTool ? `${displayTool.name}${latestArgPreview ? ` · ${latestArgPreview}` : ''}` : '';
+  return (
+    <div className="tool-group-wrap">
+      <div className="tool-group-head" onClick={() => setOpen((v) => !v)}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          {runningCount > 0 ? (
+            <Loader2 size={13} className="spin" color="var(--teal)" />
+          ) : errorCount > 0 ? (
+            <AlertTriangle size={13} color="var(--warning)" />
+          ) : (
+            <CheckCircle2 size={13} color="var(--success)" />
+          )}
+          <span style={{ fontWeight: 600, flexShrink: 0 }}>
+            {runningCount > 0 ? `Running (${doneCount}/${tools.length})` : `${tools.length} tool step(s)`}
+          </span>
+          {latestLabel && (
+            <span style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {latestLabel}
+            </span>
+          )}
+        </div>
+        <div style={{ display: 'flex', gap: 5, fontSize: 10.5 }}>
+          {errorCount > 0 && <span style={{ color: 'var(--danger)' }}>{errorCount} failed</span>}
+          <span style={{ color: 'var(--text-muted)' }}>{open ? 'Hide' : 'Show'}</span>
+        </div>
+      </div>
+      {open && (
+        <div className="tool-group-items">
+          {tools.map((t) => (
+            <ToolCard key={t.id} tool={t} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const AssistantBubble: React.FC<{
   message: ChatMessage;
   isLastAssistant: boolean;
 }> = ({ message, isLastAssistant }) => {
-  const { regenerateLast, isStreaming, saveNote, setShowDrawer, setDrawerTab, approvePlan } = useAnddyStore();
+  const {
+    settings,
+    regenerateLast,
+    resumeActiveChat,
+    sendMessage,
+    isStreaming,
+    saveNote,
+    setShowDrawer,
+    setDrawerTab,
+    approvePlan,
+  } = useAnddyStore();
+  const activeProfileForThink = settings?.profiles.find((p) => p.id === settings.activeProfileId);
+  const thinkSupport = getThinkingControlSupport(activeProfileForThink);
+  const effort = settings?.thinkingEffort ?? 'high';
+  const liveThinkingLabel =
+    thinkSupport.mode === 'levels' && effort !== 'off'
+      ? `Thinking (${effort === 'low' ? 'Low' : effort === 'medium' ? 'Med' : 'High'}, ${message.thinking?.length ?? 0} chars)...`
+      : `Thinking (${message.thinking?.length ?? 0} chars)...`;
   const [showThinking, setShowThinking] = useState(false);
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
@@ -318,7 +404,7 @@ const AssistantBubble: React.FC<{
   };
 
   const saveAsNote = async () => {
-    const firstLine = message.content.split(/\r?\n/).find((l) => l.trim()) || 'Andy Note';
+    const firstLine = message.content.split(/\r?\n/).find((l) => l.trim()) || 'Note';
     await saveNote({
       title: firstLine.replace(/^#+\s*/, '').slice(0, 48),
       content: message.content,
@@ -339,7 +425,7 @@ const AssistantBubble: React.FC<{
             <Brain size={13} color="var(--violet)" />
             <span>
               {isLastAssistant && isStreaming && !message.content
-                ? `Thinking deeply (${message.thinking.length} chars)...`
+                ? liveThinkingLabel
                 : `Thinking (${message.thinking.length} chars)`}
             </span>
             {isLastAssistant && isStreaming && !message.content && (
@@ -354,11 +440,7 @@ const AssistantBubble: React.FC<{
       )}
 
       {message.toolActivities && message.toolActivities.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {message.toolActivities.map((t) => (
-            <ToolCard key={t.id} tool={t} />
-          ))}
-        </div>
+        <ToolActivityGroup tools={message.toolActivities} />
       )}
 
       {message.content && (
@@ -381,6 +463,44 @@ const AssistantBubble: React.FC<{
               <RefreshCw size={13} />
             </button>
           )}
+        </div>
+      )}
+
+      {message.awaitingClarification && message.clarificationQuestion && !isStreaming && isLastAssistant && (
+        <div className="clarify-card">
+          <div style={{ fontWeight: 600, fontSize: 12.5, color: 'var(--teal)' }}>
+            {message.clarificationQuestion}
+          </div>
+          {message.clarificationOptions && message.clarificationOptions.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {message.clarificationOptions.map((opt) => (
+                <button
+                  key={opt}
+                  className="btn btn-sm"
+                  onClick={() => void sendMessage(opt)}
+                >
+                  {opt}
+                </button>
+              ))}
+            </div>
+          )}
+          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            Choose an option above or type your own answer below.
+          </div>
+        </div>
+      )}
+
+      {message.interrupted && !isStreaming && isLastAssistant && (
+        <div className="plan-bar" style={{ borderColor: 'rgba(245, 158, 11, 0.45)' }}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 12.5, color: '#fcd34d' }}>Stopped before finishing</div>
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              {message.lastError || 'Click Continue to resume right where it stopped without restarting.'}
+            </div>
+          </div>
+          <button className="btn btn-primary btn-sm" onClick={() => void resumeActiveChat()}>
+            <Play size={12} /> Continue
+          </button>
         </div>
       )}
 
@@ -407,6 +527,9 @@ export const ChatView: React.FC = () => {
     activeChat,
     isStreaming,
     sendMessage,
+    templates,
+    saveTemplate,
+    deleteTemplate,
     queuedMessages,
     enqueueMessage,
     removeQueuedMessage,
@@ -429,9 +552,12 @@ export const ChatView: React.FC = () => {
     setShowDrawer,
     setShowSettings,
     pickWorkingDirectory,
+    saveSettings,
   } = useAnddyStore();
 
   const [input, setInput] = useState('');
+  const [showTemplates, setShowTemplates] = useState(false);
+  const [newTplTitle, setNewTplTitle] = useState('');
   const [copiedUserMsgId, setCopiedUserMsgId] = useState<string | null>(null);
   const [userScrolledUp, setUserScrolledUp] = useState(false);
   const userScrolledUpRef = useRef(false);
@@ -441,6 +567,12 @@ export const ChatView: React.FC = () => {
   const [handsFree, setHandsFree] = useState(false);
   const [speakingReply, setSpeakingReply] = useState(false);
   const handsFreeRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof settings?.handsFreeVoice === 'boolean') {
+      setHandsFree(settings.handsFreeVoice);
+    }
+  }, [settings?.handsFreeVoice]);
   const prevStreamingRef = useRef(false);
   const lastSpokenMsgIdRef = useRef<string | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -501,7 +633,14 @@ export const ChatView: React.FC = () => {
     }
     return Math.round(chars / 4);
   }, [activeChat?.messages]);
-  const contextPercent = Math.min(100, Math.round((estimatedContextTokens / 128000) * 100));
+  const activeProfileForCtx = settings?.profiles.find((p) => p.id === settings.activeProfileId);
+  const pooledMatch = settings?.modelPool?.find(
+    (e) => activeProfileForCtx && e.id.toLowerCase() === activeProfileForCtx.model.toLowerCase(),
+  );
+  const maxContextTokens = pooledMatch?.contextWindow || 128000;
+  const maxContextLabel =
+    maxContextTokens >= 1_000_000 ? `${Math.round(maxContextTokens / 1_000_000)}M` : `${Math.round(maxContextTokens / 1000)}k`;
+  const contextPercent = Math.min(100, Math.round((estimatedContextTokens / maxContextTokens) * 100));
 
   const toggleVoiceRef = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
@@ -707,7 +846,8 @@ export const ChatView: React.FC = () => {
 
   const applySlashCommand = async (cmd: string) => {
     setInput('');
-    if (cmd === '/goal') await setAgentMode('goal');
+    if (cmd === '/ask') await setAgentMode('ask');
+    else if (cmd === '/goal') await setAgentMode('goal');
     else if (cmd === '/plan') await setAgentMode('plan');
     else if (cmd === '/agent') await setAgentMode('agent');
     else if (cmd === '/learn') {
@@ -800,9 +940,13 @@ export const ChatView: React.FC = () => {
 
   const messages = activeChat?.messages ?? [];
   const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id;
+  const assistantName = settings?.assistantName?.trim() || 'Andy';
+  const chatWidthMode = settings?.chatWidthMode ?? 'full';
+  const thinkingSupport = getThinkingControlSupport(activeProfile);
+  const activeEffort = settings?.thinkingEffort ?? 'high';
 
   return (
-    <main className="chat-main">
+    <main className="chat-main" data-chat-width={chatWidthMode}>
       {isStreaming && activeChat?.focusText && (
         <div className="focus-pill">
           <Loader2 size={12} className="spin" color="var(--teal)" />
@@ -825,7 +969,7 @@ export const ChatView: React.FC = () => {
             <div className="anddy-orb" style={{ width: 48, height: 48, borderRadius: 15, marginBottom: 14 }}>
               <Sparkles size={24} color="#fff" />
             </div>
-            <h1 style={{ margin: '0 0 6px', fontSize: 22, fontWeight: 700 }}>Hey, I’m Andy</h1>
+            <h1 style={{ margin: '0 0 6px', fontSize: 22, fontWeight: 700 }}>Hey, I’m {assistantName}</h1>
             <p style={{ margin: 0, color: 'var(--text-secondary)', maxWidth: 460 }}>
               Your personal Windows AI assistant for conversations, tasks, notes, writing, and research — powered by{' '}
               <strong>{activeProfile?.model || 'any API model'}</strong>.
@@ -1077,7 +1221,7 @@ export const ChatView: React.FC = () => {
           <textarea
             ref={inputRef}
             className="composer-input"
-            placeholder="Ask Andy anything or paste/drop an image... (Enter to send, Shift+Enter for new line)"
+            placeholder={`Ask ${assistantName} anything or paste/drop an image... (Enter to send, Shift+Enter for new line)`}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onPaste={(e) => {
@@ -1101,7 +1245,7 @@ export const ChatView: React.FC = () => {
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <div className="thinking-group" title="Execution Mode: Agent / Plan / Continuous Goal">
+              <div className="thinking-group" title="Execution Mode: Ask (Read-Only) / Plan / Agent / Continuous Goal">
                 {AGENT_MODES.map((m) => (
                   <button
                     key={m.value}
@@ -1114,37 +1258,150 @@ export const ChatView: React.FC = () => {
                   </button>
                 ))}
               </div>
-              <button className="pill-btn" onClick={() => void pasteIntoInput()} title="Paste from clipboard (Ctrl+V)">
-                <ClipboardPaste size={13} /> Paste
-              </button>
               <button
-                className="pill-btn"
-                disabled={!hasUserMessages || isStreaming}
-                onClick={() => void handleUndo()}
-                title="Undo last turn (restores last prompt to input box & reverts file changes)"
+                type="button"
+                className="toolbar-icon-btn tip-left"
+                onClick={() => void pasteIntoInput()}
+                data-tooltip="Paste (Ctrl+V)"
+                aria-label="Paste"
               >
-                <RotateCcw size={12} /> Undo
-              </button>
-              <button className="pill-btn" onClick={() => void pickAttachment()} title="Attach an image, PDF, DOCX, or text file">
-                <Paperclip size={13} /> Attach
-              </button>
-              <button
-                className="pill-btn"
-                onClick={() => void captureScreen()}
-                title="Capture primary screen screenshot (Ctrl+Shift+S)"
-              >
-                <Camera size={12} /> Capture
-              </button>
-              <button
-                className="pill-btn"
-                onClick={() => void captureSnipScreen()}
-                title="Snip screen region & draw annotations (Ctrl+Shift+A)"
-              >
-                <Scissors size={12} /> Snip
+                <ClipboardPaste size={13} />
               </button>
               <button
                 type="button"
-                className={`pill-btn ${voiceState === 'recording' ? 'active' : ''}`}
+                className="toolbar-icon-btn"
+                disabled={!hasUserMessages || isStreaming}
+                onClick={() => void handleUndo()}
+                data-tooltip="Undo last turn"
+                aria-label="Undo"
+              >
+                <RotateCcw size={13} />
+              </button>
+              <button
+                type="button"
+                className="toolbar-icon-btn"
+                onClick={() => void pickAttachment()}
+                data-tooltip="Attach file or image"
+                aria-label="Attach"
+              >
+                <Paperclip size={13} />
+              </button>
+              <div style={{ position: 'relative' }}>
+                <button
+                  type="button"
+                  className={`toolbar-icon-btn ${showTemplates ? 'active' : ''}`}
+                  onClick={() => setShowTemplates((v) => !v)}
+                  data-tooltip="Prompt templates"
+                  aria-label="Prompt templates"
+                >
+                  <FileText size={13} color={showTemplates ? 'var(--teal)' : undefined} />
+                </button>
+                {showTemplates && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      bottom: 34,
+                      left: 0,
+                      width: 268,
+                      maxHeight: 280,
+                      overflowY: 'auto',
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border-subtle)',
+                      borderRadius: 10,
+                      padding: 8,
+                      zIndex: 50,
+                      boxShadow: '0 8px 24px rgba(0,0,0,0.4)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 5,
+                    }}
+                  >
+                    <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)', display: 'flex', justifyContent: 'space-between' }}>
+                      <span>Prompt Templates</span>
+                      <button type="button" className="icon-btn" onClick={() => setShowTemplates(false)}>
+                        <X size={11} />
+                      </button>
+                    </div>
+                    {templates.map((tpl) => (
+                      <div
+                        key={tpl.id}
+                        className="drawer-card"
+                        style={{ padding: '6px 8px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}
+                        onClick={() => {
+                          setInput(tpl.prompt);
+                          setShowTemplates(false);
+                          inputRef.current?.focus();
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 11.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {tpl.title}
+                          </div>
+                          <div style={{ fontSize: 10, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {tpl.prompt}
+                          </div>
+                        </div>
+                        {!tpl.builtIn && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void deleteTemplate(tpl.id);
+                            }}
+                          >
+                            <X size={11} />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    {input.trim() && (
+                      <div style={{ display: 'flex', gap: 4, borderTop: '1px solid var(--border-subtle)', paddingTop: 6 }}>
+                        <input
+                          className="input"
+                          style={{ flex: 1, height: 24, fontSize: 11 }}
+                          placeholder="Save current text as..."
+                          value={newTplTitle}
+                          onChange={(e) => setNewTplTitle(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          style={{ height: 24, fontSize: 10.5 }}
+                          onClick={async () => {
+                            if (!newTplTitle.trim()) return;
+                            await saveTemplate({ title: newTplTitle.trim(), prompt: input.trim(), category: 'Custom' });
+                            setNewTplTitle('');
+                          }}
+                        >
+                          Save
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                className="toolbar-icon-btn"
+                onClick={() => void captureScreen()}
+                data-tooltip="Capture screen (Ctrl+Shift+S)"
+                aria-label="Capture screen"
+              >
+                <Camera size={13} />
+              </button>
+              <button
+                type="button"
+                className="toolbar-icon-btn"
+                onClick={() => void captureSnipScreen()}
+                data-tooltip="Snip & annotate (Ctrl+Shift+A)"
+                aria-label="Snip screen"
+              >
+                <Scissors size={13} />
+              </button>
+              <button
+                type="button"
+                className={`toolbar-icon-btn ${voiceState === 'recording' ? 'active' : ''}`}
                 style={
                   voiceState === 'recording'
                     ? { borderColor: '#ef4444', color: '#fca5a5', background: 'rgba(239,68,68,0.16)' }
@@ -1152,82 +1409,115 @@ export const ChatView: React.FC = () => {
                 }
                 disabled={voiceState === 'transcribing' || isStreaming}
                 onClick={() => void toggleVoiceTyping()}
-                title="Voice Type (Auto-detects Bangla & English — click to start, click again to transcribe)"
+                data-tooltip={
+                  voiceState === 'recording'
+                    ? 'Stop voice recording'
+                    : voiceState === 'transcribing'
+                      ? 'Transcribing...'
+                      : 'Voice type (Ctrl+Shift+M)'
+                }
+                aria-label="Voice type"
               >
                 {voiceState === 'transcribing' ? (
-                  <>
-                    <Loader2 size={12} className="spin" /> Transcribing...
-                  </>
+                  <Loader2 size={13} className="spin" />
                 ) : voiceState === 'recording' ? (
                   <>
-                    <MicOff size={12} color="#ef4444" /> Stop ({Math.floor(voiceSeconds / 60)}:
-                    {String(voiceSeconds % 60).padStart(2, '0')})
+                    <MicOff size={13} color="#ef4444" />
+                    <span>
+                      {Math.floor(voiceSeconds / 60)}:{String(voiceSeconds % 60).padStart(2, '0')}
+                    </span>
                   </>
                 ) : (
-                  <>
-                    <Mic size={12} color="var(--teal)" /> Voice
-                  </>
+                  <Mic size={13} color="var(--teal)" />
                 )}
               </button>
               <button
                 type="button"
-                className={`pill-btn ${handsFree ? 'active' : ''}`}
+                className={`toolbar-icon-btn ${handsFree ? 'active' : ''}`}
                 onClick={() => {
                   const next = !handsFree;
                   setHandsFree(next);
+                  if (settings) void saveSettings({ ...settings, handsFreeVoice: next });
                   if (next && voiceState === 'idle' && !isStreaming) {
                     setTimeout(() => void toggleVoiceTyping(), 80);
                   }
                 }}
-                title="Hands-Free Voice Mode (auto-sends on silence + reads Andy replies aloud in Bangla/English)"
+                data-tooltip={handsFree ? 'Hands-Free Voice: ON' : 'Hands-Free Voice: OFF'}
+                aria-label="Hands-Free Voice"
               >
-                <Volume2 size={12} color={handsFree ? 'var(--teal)' : undefined} />{' '}
-                {handsFree ? 'Hands-Free ON' : 'Hands-Free'}
+                <Volume2 size={13} color={handsFree ? 'var(--teal)' : undefined} />
               </button>
               {speakingReply && (
                 <button
                   type="button"
-                  className="pill-btn"
+                  className="toolbar-icon-btn"
                   style={{ borderColor: '#f59e0b', color: '#fcd34d' }}
                   onClick={() => {
                     window.speechSynthesis?.cancel();
                     setSpeakingReply(false);
                   }}
+                  data-tooltip="Mute reply"
+                  aria-label="Mute reply"
                 >
-                  <Square size={10} /> Mute Reply
+                  <Square size={11} />
                 </button>
               )}
               <button
-                className={`pill-btn ${settings?.enableAssistantTools ? 'active' : ''}`}
+                type="button"
+                className={`toolbar-icon-btn ${settings?.enableAssistantTools ? 'active' : ''}`}
                 onClick={() => void toggleAssistantTools()}
-                title="Enable Agent tools (commands, files, browser, tasks, notes)"
+                data-tooltip={`Agent Tools: ${settings?.enableAssistantTools ? 'ON' : 'OFF'}`}
+                aria-label="Toggle Agent Tools"
               >
-                <Wrench size={12} /> Agent {settings?.enableAssistantTools ? 'On' : 'Off'}
+                <Wrench size={13} />
               </button>
-              <button
-                className={`pill-btn ${settings?.autoApproveActions ? 'active' : ''}`}
-                onClick={() => void toggleAutoApprove()}
-                title="Run commands automatically without asking approval"
-              >
-                <ShieldCheck size={12} /> {settings?.autoApproveActions ? 'Auto-Run' : 'Ask First'}
-              </button>
-              <div className="thinking-group" title="Adjust model thinking effort (Off / Low / Med / High)">
-                <Brain size={12} color="var(--violet)" style={{ margin: '0 4px 0 5px' }} />
-                {THINKING_LEVELS.map((lvl) => (
-                  <button
-                    key={lvl.value}
-                    type="button"
-                    className={`thinking-chip ${(settings?.thinkingEffort ?? 'high') === lvl.value ? 'active' : ''}`}
-                    onClick={() => void setThinkingEffort(lvl.value)}
-                  >
-                    {lvl.label}
-                  </button>
-                ))}
-              </div>
               <button
                 type="button"
-                className="pill-btn"
-                title={`Estimated Context: ${estimatedContextTokens.toLocaleString()} / 128,000 tokens (${contextPercent}%). Auto-compacts around 80k tokens. Click to compact now.`}
+                className={`toolbar-icon-btn ${settings?.autoApproveActions ? 'active' : ''}`}
+                onClick={() => void toggleAutoApprove()}
+                data-tooltip={settings?.autoApproveActions ? 'Approval: Auto-Run' : 'Approval: Ask First'}
+                aria-label="Toggle Approval Mode"
+              >
+                <ShieldCheck size={13} />
+              </button>
+              {thinkingSupport.mode === 'toggle' && (
+                <div className="thinking-group" title="This model only supports Thinking Off or On (no Low/Med budget)">
+                  <Brain size={12} color="var(--violet)" style={{ margin: '0 4px 0 5px' }} />
+                  <button
+                    type="button"
+                    className={`thinking-chip ${activeEffort === 'off' ? 'active' : ''}`}
+                    onClick={() => void setThinkingEffort('off')}
+                  >
+                    Off
+                  </button>
+                  <button
+                    type="button"
+                    className={`thinking-chip ${activeEffort !== 'off' ? 'active' : ''}`}
+                    onClick={() => void setThinkingEffort('high')}
+                  >
+                    On
+                  </button>
+                </div>
+              )}
+              {thinkingSupport.mode === 'levels' && (
+                <div className="thinking-group" title="Adjust model reasoning budget">
+                  <Brain size={12} color="var(--violet)" style={{ margin: '0 4px 0 5px' }} />
+                  {THINKING_LEVELS.filter((lvl) => thinkingSupport.allowOff || lvl.value !== 'off').map((lvl) => (
+                    <button
+                      key={lvl.value}
+                      type="button"
+                      className={`thinking-chip ${activeEffort === lvl.value ? 'active' : ''}`}
+                      onClick={() => void setThinkingEffort(lvl.value)}
+                    >
+                      {lvl.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <button
+                type="button"
+                className="toolbar-icon-btn tip-right"
+                data-tooltip={`Context: ${Math.round(estimatedContextTokens / 1000)}k/${maxContextLabel} (${contextPercent}%) — click to compact`}
                 style={
                   contextPercent >= 70
                     ? { borderColor: '#f59e0b', color: '#fcd34d' }
@@ -1235,17 +1525,48 @@ export const ChatView: React.FC = () => {
                 }
                 onClick={() => void compactActiveChat()}
               >
-                <span>
-                  {estimatedContextTokens >= 1000
-                    ? `${Math.round(estimatedContextTokens / 1000)}k`
-                    : estimatedContextTokens}
-                  /128k ({contextPercent}%)
-                </span>
+                <span>{contextPercent}%</span>
               </button>
             </div>
 
             {isStreaming ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {(() => {
+                  const steps = activeChat?.steps ?? [];
+                  const doneSteps = steps.filter((s) => s.status === 'done').length;
+                  const hasSteps = steps.length > 0;
+                  const pct = hasSteps ? Math.round((doneSteps / steps.length) * 100) : null;
+                  const activeTools = [...(activeChat?.messages ?? [])].reverse().find((m) => m.role === 'assistant')?.toolActivities ?? [];
+                  const doneTools = activeTools.filter((t) => t.status === 'completed').length;
+                  return (
+                    <span
+                      className="badge"
+                      title={
+                        hasSteps
+                          ? `Progress: ${doneSteps} of ${steps.length} steps completed (${pct}%)`
+                          : `Working (${doneTools} tool step(s) done so far)`
+                      }
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        height: 28,
+                        padding: '0 8px',
+                        fontFamily: 'var(--font-mono)',
+                        fontSize: 11,
+                        color: 'var(--teal)',
+                        border: '1px solid rgba(20, 184, 166, 0.35)',
+                        background:
+                          pct !== null
+                            ? `linear-gradient(90deg, rgba(20, 184, 166, 0.22) ${pct}%, var(--bg-elevated) ${pct}%)`
+                            : 'var(--bg-elevated)',
+                      }}
+                    >
+                      <Loader2 size={11} className="spin" />
+                      <span>{pct !== null ? `${pct}% (${doneSteps}/${steps.length})` : doneTools > 0 ? `${doneTools} done` : '...'}</span>
+                    </span>
+                  );
+                })()}
                 <button
                   className="btn btn-sm"
                   disabled={!input.trim() && attachments.length === 0}

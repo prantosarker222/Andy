@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowUpCircle, FolderOpen, ListTodo, Minus, PanelLeft, PanelLeftClose, Settings, Sparkles, Square, X } from 'lucide-react';
+import { ArrowUpCircle, FolderOpen, ListTodo, Maximize2, Minus, PanelLeft, PanelLeftClose, Settings, Sparkles, Square, X } from 'lucide-react';
 import { isMobileRuntime } from '../mobile/androidBridge';
 import { useAnddyStore } from '../state/useAnddyStore';
 
@@ -13,6 +13,7 @@ export const TitleBar: React.FC = () => {
     setShowDrawer,
     setShowSettings,
     setActiveModelProfile,
+    setChatWidthMode,
     connectionStatus,
     recheckConnection,
     pickWorkingDirectory,
@@ -26,6 +27,7 @@ export const TitleBar: React.FC = () => {
     isExe: boolean;
   } | null>(null);
   const [updateProgress, setUpdateProgress] = useState<{ percent: number; status: string } | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
 
   useEffect(() => {
     void window.anddy.window.isMaximized().then(setIsMaximized);
@@ -52,9 +54,17 @@ export const TitleBar: React.FC = () => {
   }, []);
 
   const pendingTasks = tasks.filter((t) => !t.completed).length;
-  const folderName = settings?.workingDirectory
-    ? settings.workingDirectory.split(/[\\/]/).filter(Boolean).pop() || settings.workingDirectory
-    : 'Home';
+  const assistantName = settings?.assistantName?.trim() || 'Andy';
+  const folderName = settings?.projectDisplayName?.trim()
+    ? settings.projectDisplayName.trim()
+    : settings?.workingDirectory
+      ? settings.workingDirectory.split(/[\\/]/).filter(Boolean).pop() || settings.workingDirectory
+      : 'Home';
+  const widthMode = settings?.chatWidthMode ?? 'full';
+  const cycleWidthMode = () => {
+    const next = widthMode === 'compact' ? 'wide' : widthMode === 'wide' ? 'full' : 'compact';
+    void setChatWidthMode(next);
+  };
 
   return (
     <header className="titlebar">
@@ -71,7 +81,7 @@ export const TitleBar: React.FC = () => {
           <div className="anddy-orb">
             <Sparkles size={12} color="#fff" />
           </div>
-          <span>Andy</span>
+          <span>{assistantName}</span>
         </div>
 
         <button
@@ -140,6 +150,7 @@ export const TitleBar: React.FC = () => {
             className="pill-btn active"
             disabled={Boolean(updateProgress)}
             onClick={async () => {
+              setUpdateError(null);
               if (updateInfo.isExe) {
                 const res = await window.anddy.app.downloadAndInstallUpdate(
                   updateInfo.url,
@@ -147,18 +158,41 @@ export const TitleBar: React.FC = () => {
                 );
                 if (!res.ok) {
                   setUpdateProgress(null);
-                  void window.anddy.app.openExternal(updateInfo.url);
+                  setUpdateError(res.error || 'Update failed.');
                 }
               } else {
                 void window.anddy.app.openExternal(updateInfo.url);
               }
             }}
-            title={updateProgress ? updateProgress.status : `Install Andy v${updateInfo.latestVersion} automatically`}
+            title={
+              updateError
+                ? `Update error: ${updateError} (click to retry)`
+                : updateProgress
+                  ? updateProgress.status
+                  : `Install ${assistantName} v${updateInfo.latestVersion} automatically`
+            }
           >
             <ArrowUpCircle size={13} />{' '}
-            {updateProgress ? `${updateProgress.percent}%` : `Update v${updateInfo.latestVersion}`}
+            {updateProgress ? (
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {updateProgress.status.includes('[') ? updateProgress.status : `${updateProgress.percent}%`}
+              </span>
+            ) : updateError ? (
+              'Retry Update'
+            ) : (
+              `Update v${updateInfo.latestVersion}`
+            )}
           </button>
         )}
+
+        <button
+          className="pill-btn"
+          onClick={cycleWidthMode}
+          title={`Workspace width: ${widthMode.toUpperCase()} (click to switch Compact / Wide / Full)`}
+        >
+          <Maximize2 size={12} />
+          <span style={{ textTransform: 'capitalize' }}>{widthMode}</span>
+        </button>
 
         <button
           className={`pill-btn ${showDrawer ? 'active' : ''}`}

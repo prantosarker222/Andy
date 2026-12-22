@@ -16,7 +16,8 @@ import {
 import { useAnddyStore } from '../state/useAnddyStore';
 
 export const SpotlightHud: React.FC = () => {
-  const { activeChat, isStreaming, sendMessage, createChat, captureScreen, attachments } = useAnddyStore();
+  const { settings, activeChat, isStreaming, sendMessage, createChat, captureScreen, attachments } = useAnddyStore();
+  const assistantName = settings?.assistantName?.trim() || 'Andy';
   const [prompt, setPrompt] = useState('');
   const [copied, setCopied] = useState(false);
 
@@ -90,7 +91,7 @@ export const SpotlightHud: React.FC = () => {
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700 }}>
           <Sparkles size={13} color="var(--teal)" />
-          <span>Andy Quick Spotlight</span>
+          <span>{assistantName} Quick Spotlight</span>
           <span style={{ fontSize: 10.5, color: 'var(--text-muted)', fontWeight: 400 }}>(Ctrl+Shift+H)</span>
         </div>
         <div style={{ display: 'flex', gap: 4, WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
@@ -106,7 +107,7 @@ export const SpotlightHud: React.FC = () => {
             className="btn btn-sm"
             style={{ height: 24, fontSize: 11 }}
             onClick={() => void window.anddy.hud.openMain()}
-            title="Open full Andy window"
+            title={`Open full ${assistantName} window`}
           >
             <Maximize2 size={11} /> Full App
           </button>
@@ -122,7 +123,7 @@ export const SpotlightHud: React.FC = () => {
             autoFocus
             className="input"
             style={{ flex: 1, height: 34, fontSize: 13 }}
-            placeholder="Ask Andy anything instantly... (Enter to send)"
+            placeholder={`Ask ${assistantName} anything instantly... (Enter to send)`}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             onKeyDown={(e) => {

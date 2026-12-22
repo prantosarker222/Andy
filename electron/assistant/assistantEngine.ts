@@ -13,10 +13,12 @@ import type {
   ChatMessage,
   ChatSession,
   ChatStreamEvent,
+  ClarificationPolicy,
   FileChangeRecord,
   MemoryCategory,
   MemoryFact,
   ModelProfile,
+  ReplyLanguage,
   SkillItem,
   ThinkingEffort,
   ToolActivity,
@@ -25,12 +27,19 @@ import type {
 import type { AutomationSchedulerService } from '../automation/schedulerService';
 import type { WebBrowserController } from '../browser/webAgent';
 import { webSearch } from '../browser/webAgent';
+import { clipWebOrYouTubeUrl } from '../browser/webClipper';
 import {
   downloadAndExtractGitHubRepo,
   importSkillsFromGitHub,
   inspectGitHubRepo,
 } from '../github/githubInspector';
+import { getGitSandboxStatus, startGitSandbox } from '../github/gitSandbox';
 import { streamCompletion } from '../llm/client';
+import {
+  buildProfileFromPoolEntry,
+  isChatCompatibleRole,
+  pickRoutedProfile,
+} from '../llm/modelPool';
 import { generateImageWithProfile, generateVideoWithProfile } from '../llm/mediaGenerator';
 import type { LlmMessage, LlmToolDefinition } from '../llm/types';
 import { McpManager } from '../mcp/mcpManager';
@@ -40,11 +49,12 @@ import { RagKnowledgeBase } from '../rag/knowledgeBase';
 import { AnddyStore } from '../storage/store';
 import { analyzeImageWithNemotronPipeline, isNativelyMultimodalProfile } from '../vision/visionAnalyzer';
 import { computeLineDiff } from './diffUtil';
+import { downloadResponseWithProgress } from '../utils/downloadProgress';
 import { semanticSearchProject } from './semanticIndex';
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', '.andy', 'dist', 'dist-electron', 'release', '__pycache__', '.venv']);
 
-const PLAN_MODE_BLOCKED_TOOLS = new Set([
+const MUTATING_TOOLS = new Set([
   'write_file',
   'edit_file',
   'delete_path',
@@ -53,8 +63,23 @@ const PLAN_MODE_BLOCKED_TOOLS = new Set([
   'install_github_repo',
 ]);
 
+const PLAN_MODE_BLOCKED_TOOLS = MUTATING_TOOLS;
+const ASK_MODE_BLOCKED_TOOLS = MUTATING_TOOLS;
+
+const SUBAGENT_IMPLEMENTED_TOOLS = new Set([
+  'list_dir',
+  'read_file',
+  'search_files',
+  'write_file',
+  'edit_file',
+  'web_search',
+  'search_knowledge_base',
+]);
+
 const MID_TASK_NARRATION_REGEX =
   /\b(next[,]?\s+i\s+will|now\s+i\s+will|let\s+me\s+now|proceeding\s+to|i'll\s+now|now\s+let's|going\s+to\s+run|next\s+step\s+is|i\s+will\s+now)\b/i;
+
+const QUESTION_END_REGEX = /[?？]\s*$/;
 
 export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
   {
@@ -625,6 +650,35 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
     },
   },
   {
+    name: 'ask_user',
+    description:
+      'Ask the user 1–3 concise clarifying questions BEFORE starting implementation when a request is ambiguous, underspecified, or when you need to confirm whether they want changes made vs just an explanation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'The concise question for the user.' },
+        options: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional 2–4 short clickable answer choices.',
+        },
+      },
+      required: ['question'],
+    },
+  },
+  {
+    name: 'clip_url',
+    description: 'Extract readable text from a webpage or YouTube video captions/description, optionally summarizing it.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Webpage or YouTube URL.' },
+        summarize: { type: 'boolean', description: 'Whether to generate a concise summary.' },
+      },
+      required: ['url'],
+    },
+  },
+  {
     name: 'get_current_time',
     description: 'Get the current local date, time, and timezone.',
     parameters: { type: 'object', properties: {} },
@@ -859,35 +913,73 @@ export async function buildProjectSnapshot(workingDir: string): Promise<string> 
 
 function buildSystemPrompt(params: {
   basePrompt: string;
+  assistantName?: string;
   workingDirectory: string;
   toolsEnabled: boolean;
   thinkingEffort: ThinkingEffort;
   autoLearnBrain: boolean;
   mode: AgentMode;
+  clarificationPolicy?: ClarificationPolicy;
+  replyLanguage?: ReplyLanguage;
+  globalInstructions?: string;
   memories: MemoryFact[];
   skills: SkillItem[];
   projectSnapshot?: string;
+  projectRulesMd?: string;
   configuredModelsSummary?: string;
 }): string {
-  if (!params.toolsEnabled) return params.basePrompt;
+  const name = params.assistantName?.trim() || 'Andy';
+  const langRule =
+    params.replyLanguage === 'bn'
+      ? '- LANGUAGE: Always reply in natural Bangla (বাংলা) unless code/paths require English.'
+      : params.replyLanguage === 'en'
+        ? '- LANGUAGE: Always reply in clear English.'
+        : '- LANGUAGE: Match the user’s language (Bangla or English).';
+  const customRules = params.globalInstructions?.trim()
+    ? `\n<user_global_instructions>\n${params.globalInstructions.trim()}\n</user_global_instructions>`
+    : '';
+  const baseWithName = `${params.basePrompt.replace(/\bAndy\b/g, name)}\n${langRule}${customRules}`;
+  if (!params.toolsEnabled) return baseWithName;
+
+  const clarificationRule =
+    params.clarificationPolicy === 'always_ask'
+      ? '- CLARIFICATION POLICY (ALWAYS ASK): Before making ANY file edit, project creation, or mutating command, confirm requirements with `ask_user` unless the user just approved a plan or answered your question.'
+      : params.clarificationPolicy === 'autonomous'
+        ? '- CLARIFICATION POLICY (AUTONOMOUS): Only call `ask_user` when critical information is completely missing or an action is irreversible.'
+        : '- CLARIFICATION POLICY (ASK WHEN AMBIGUOUS): If the user’s request lacks key details, has multiple valid approaches, or might just be a question, call `ask_user` with 2–4 crisp options BEFORE editing files or building anything.';
+
+  const intentRule = `STRICT INTENT CLASSIFICATION (READ THIS FIRST):
+1. QUESTION / FEASIBILITY / DISCUSSION ("করা যাবে কি?", "can we", "is it possible", "how", "why", "explain", "what do you think"):
+   - Answer clearly and honestly! You may read files/search read-only to give an accurate answer, but DO NOT create files, DO NOT edit code, and DO NOT run mutating commands.
+2. AMBIGUOUS / SHORT / UNDERSPECIFIED PROMPT:
+   - Do NOT assume you know everything and start building. Ask 1–3 concise questions using \`ask_user\` first.
+3. "bug" / "error" / "continue" / FIXING EXISTING WORK:
+   - Inspect the existing files and conversation history first. Diagnose the root cause and fix in-place. NEVER restart or re-scaffold an existing project from scratch!
+4. EXPLICIT ACTION REQUEST ("তৈরি করো", "ফিক্স করো", "build", "create", "implement", "fix", "add"):
+   - Execute carefully step-by-step and verify before finishing.`;
 
   const modeBlock =
-    params.mode === 'plan'
-      ? `CURRENT MODE: PLANNING MODE
+    params.mode === 'ask'
+      ? `CURRENT MODE: ASK MODE (READ-ONLY Q&A)
+- You are strictly in READ-ONLY discussion mode.
+- Mutating tools (\`write_file\`, \`edit_file\`, \`delete_path\`, \`run_command\`, \`install_windows_app\`, \`install_github_repo\`) are BLOCKED.
+- Answer questions accurately, inspect files read-only if helpful, and discuss trade-offs without modifying anything.`
+      : params.mode === 'plan'
+        ? `CURRENT MODE: PLANNING MODE
 - Inspect the environment/files read-only first (\`list_dir\`, \`read_file\`, \`search_files\`, \`inspect_github_repo\`, \`web_search\`).
 - Mutating tools (\`write_file\`, \`edit_file\`, \`delete_path\`, \`run_command\`, \`install_windows_app\`, \`install_github_repo\`) are LOCKED until the user clicks Approve.
 - Call \`update_steps\` and \`create_artifact\` with \`kind="plan"\`, then summarize the plan clearly and stop so the user can approve it.`
-      : params.mode === 'goal'
-        ? `CURRENT MODE: AUTONOMOUS GOAL MODE (END-TO-END CONTINUOUS EXECUTION)
+        : params.mode === 'goal'
+          ? `CURRENT MODE: AUTONOMOUS GOAL MODE (END-TO-END CONTINUOUS EXECUTION)
 - Plan the full task with \`update_steps\`, update \`update_focus\` at each phase, and DO NOT STOP until EVERY step is marked "done" and verified by running tests/builds/checks.
-- Never stop after narrating what you will do next — always emit the next tool call directly until the entire goal is finished.`
-        : `CURRENT MODE: AUTONOMOUS AGENT MODE
-- Execute the user's request completely end-to-end without stopping mid-task to narrate.
-- For multi-step builds, call \`update_steps\` early and update step statuses to "done" as you complete and verify each one.`;
+- If a command fails, diagnose the error, fix it, and continue — do NOT restart from scratch.`
+          : `CURRENT MODE: SMART AGENT MODE
+- Apply Strict Intent Classification above: answer questions without editing, clarify ambiguous requests via \`ask_user\`, and execute explicit action requests end-to-end.
+- When a command fails during an approved task, read the error, fix the root cause, and continue from where you stopped.`;
 
   const reasoningInstruction =
     params.thinkingEffort === 'high'
-      ? '- Think deeply before each phase: inspect prerequisites, handle Windows edge cases, and verify every build/test output.'
+      ? '- Think deeply before each phase: verify intent, inspect prerequisites, handle Windows edge cases, and verify every build/test output.'
       : '- Reason clearly and verify tool outputs.';
 
   const memoryBlock =
@@ -915,25 +1007,30 @@ function buildSystemPrompt(params: {
     ? `\n<project_workspace>\n${params.projectSnapshot}\n</project_workspace>`
     : '';
 
+  const projectRulesBlock = params.projectRulesMd?.trim()
+    ? `\n<project_andy_md>\nFollow these project-specific rules from ANDY.md:\n${params.projectRulesMd.trim().slice(0, 8000)}\n</project_andy_md>`
+    : '';
+
   const modelsBlock = params.configuredModelsSummary
     ? `\n<configured_models>\n${params.configuredModelsSummary}\nYou can orchestrate multiple models from one prompt using generate_image, generate_video, analyze_image, and call_model_profile.\n</configured_models>`
     : '';
 
-  return `${params.basePrompt}
+  return `${baseWithName}
 
-ANTIGRAVITY + HERMES WINDOWS AGENT CAPABILITIES (TOOLS ENABLED):
+YOUR NAME: ${name} (Windows Autonomous AI Assistant)
 - Project Folder (Working Directory): ${params.workingDirectory}
 - PROJECT FOLDER RULE: Save ALL created/edited files, downloads, cloned repos, artifacts, and screenshots inside "${params.workingDirectory}" unless the user explicitly specifies another path.
+${intentRule}
+${clarificationRule}
 ${modeBlock}
-- ANTIGRAVITY CODEBASE & CLEAN ORGANIZATION RULES:
-  1. INSPECT EXISTING FILES FIRST: Before creating or changing anything, review <project_workspace> and use \`list_files\`, \`search_files\`, and \`read_file\` to understand the existing files, architecture, dependencies, and conventions. Continue and build directly on top of the existing project!
-  2. NO CLUTTER OR DUPLICATE FILES: Prefer \`edit_file\` on existing files rather than creating new files or duplicate versions. NEVER dump random scripts, notes, or temp files in the project root.
-  3. CLEAN FOLDER STRUCTURE: Keep files neatly organized by role (e.g., \`src/\`, \`components/\`, \`utils/\`, \`tests/\`, \`scripts/\`, \`assets/\`) matching the project's existing layout. Keep functions small, modular, and well-structured.
-  4. CLEANUP & VERIFY: Remove any temporary files you created, and run the project's typecheck/test/build commands via \`run_command\` to verify everything works before finishing.
-- Available capabilities: live Chromium browsing (\`web_search\`, \`browse_url\`, \`browser_interact\`), background site monitoring (\`add_site_monitor\`), scheduled automations (\`schedule_automation\`), GitHub analysis/skill import/install (\`inspect_github_repo\`, \`import_github_skills\`, \`install_github_repo\`), subagent delegation (\`invoke_subagent\`), artifacts (\`create_artifact\`), Windows software installation (\`install_windows_app\`, \`download_file\`), PowerShell (\`run_command\`), and file editing (\`list_files\`, \`search_files\`, \`read_file\`, \`write_file\`, \`edit_file\`).
+- CODEBASE & CLEAN ORGANIZATION RULES:
+  1. INSPECT EXISTING FILES FIRST: Before changing anything, review <project_workspace> and use \`list_dir\`, \`search_files\`, and \`read_file\`. Continue directly on top of the existing project!
+  2. NO CLUTTER OR DUPLICATE FILES: Prefer \`edit_file\` on existing files rather than creating duplicate versions.
+  3. CLEANUP & VERIFY: Remove temporary files and run relevant checks via \`run_command\` before finishing an implementation task.
+- Available capabilities: clarifying questions (\`ask_user\`), live Chromium browsing (\`web_search\`, \`browse_url\`, \`browser_interact\`), site monitoring, scheduled automations, GitHub tools, subagents, artifacts, Windows installs, PowerShell (\`run_command\`), and file editing.
 ${autoLearnNote}
 ${reasoningInstruction}
-- Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${projectBlock}${modelsBlock}${memoryBlock}${skillsBlock}`;
+- Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${projectRulesBlock}${projectBlock}${modelsBlock}${memoryBlock}${skillsBlock}`;
 }
 
 function buildLlmMessages(
@@ -1013,6 +1110,7 @@ export class AssistantEngine {
   private activeControllers = new Map<string, AbortController>();
   private pendingApprovals = new Map<string, PendingApproval>();
   private sessionAutoApprove = new Set<string>();
+  private modelCooldowns = new Map<string, number>();
   private schedulerService?: AutomationSchedulerService;
   private mcpManager: McpManager;
   private ragKb: RagKnowledgeBase;
@@ -1109,6 +1207,25 @@ export class AssistantEngine {
       id: `msg_${crypto.randomUUID().slice(0, 8)}`,
       role: 'user',
       content: 'Plan approved. Execute every step completely until verified and finished.',
+      timestamp: Date.now(),
+    });
+    await this.deps.store.saveChat(chat);
+    await this.runTurn(chat);
+  }
+
+  async resume(chatId: string): Promise<void> {
+    const chat = await this.deps.store.getChat(chatId);
+    if (!chat) throw new Error('Chat not found.');
+    for (const m of chat.messages) {
+      if (m.interrupted) m.interrupted = false;
+      if (m.awaitingClarification) m.awaitingClarification = false;
+    }
+    const pendingSteps = (chat.steps ?? []).filter((s) => s.status !== 'done').map((s) => `- [${s.status}] ${s.title}`);
+    const stepSummary = pendingSteps.length > 0 ? `\nRemaining steps:\n${pendingSteps.join('\n')}` : '';
+    chat.messages.push({
+      id: `msg_${crypto.randomUUID().slice(0, 8)}`,
+      role: 'user',
+      content: `Continue right from where you stopped. Do NOT restart or recreate already completed work — inspect the last error/state, fix it, and finish the remaining task.${stepSummary}`,
       timestamp: Date.now(),
     });
     await this.deps.store.saveChat(chat);
@@ -1377,10 +1494,11 @@ ${transcript}`;
     const controller = new AbortController();
     this.activeControllers.set(chat.id, controller);
 
-    const [settings, memories, skills] = await Promise.all([
+    const [settings, memories, skills, projectRules] = await Promise.all([
       this.deps.store.getSettings(),
       this.deps.store.listMemories(),
       this.deps.store.listSkills(),
+      this.deps.store.readProjectRules().catch(() => ({ exists: false, filePath: '', content: '' })),
     ]);
     const projectSnapshot = settings.enableAssistantTools
       ? await buildProjectSnapshot(settings.workingDirectory)
@@ -1407,14 +1525,19 @@ ${transcript}`;
     const tools = settings.enableAssistantTools ? [...ASSISTANT_TOOLS, ...mcpTools] : undefined;
     const systemPrompt = buildSystemPrompt({
       basePrompt: persona.systemPrompt,
+      assistantName: settings.assistantName,
       workingDirectory: settings.workingDirectory,
       toolsEnabled: settings.enableAssistantTools,
       thinkingEffort: settings.thinkingEffort,
       autoLearnBrain: settings.autoLearnBrain,
       mode,
+      clarificationPolicy: settings.clarificationPolicy,
+      replyLanguage: settings.replyLanguage,
+      globalInstructions: settings.globalInstructions,
       memories,
       skills,
       projectSnapshot,
+      projectRulesMd: projectRules.exists ? projectRules.content : '',
       configuredModelsSummary,
     });
 
@@ -1431,6 +1554,7 @@ ${transcript}`;
             userPrompt: lastUserMsg.content,
             activeProfile: profile,
             allProfiles: settings.profiles,
+            modelPool: settings.modelPool,
             signal: controller.signal,
           });
           att.content = visionRes.summaryReport;
@@ -1439,11 +1563,62 @@ ${transcript}`;
       await this.deps.store.saveChat(chat);
     }
 
+    let activeCallProfileBase = profile;
+    const poolEntries = settings.modelPool ?? [];
+    if (settings.autoRouteModels !== false && poolEntries.length > 0 && lastUserMsg) {
+      const hasImages = Boolean(lastUserMsg.attachments?.some((a) => a.kind === 'image'));
+      const routed = pickRoutedProfile({
+        prompt: lastUserMsg.content,
+        mode,
+        hasImages,
+        activeProfile: profile,
+        allProfiles: settings.profiles,
+        pool: poolEntries,
+        priorityIds: settings.modelPriorityIds,
+        cooldownMap: this.modelCooldowns,
+        roleAssignments: settings.roleAssignments,
+      });
+      if (routed.reason && routed.profile.model !== profile.model) {
+        activeCallProfileBase = routed.profile;
+        const focus = `Router: ${routed.reason}`;
+        chat.focusText = focus;
+        this.deps.emit({ type: 'focus_update', chatId: chat.id, focusText: focus });
+      }
+    }
+
     const maxSteps = mode === 'goal' ? 80 : 45;
     let consecutiveNudges = 0;
+    let commandFailuresInTurn = 0;
     let planArtifactCreatedInTurn: string | undefined;
+    let askedClarificationInTurn = false;
     let checkpointSavedInTurn = false;
+    let sandboxStartedInTurn = false;
+    let maxRetriesExceeded = false;
+    const editedFilesInTurn: string[] = [];
     const continuationTurns: LlmMessage[] = [];
+
+    const isTransientError = (err: unknown): boolean => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/\b(401|403|unauthorized|invalid api key|missing api key)\b/i.test(msg)) return false;
+      return /\b(429|500|502|503|504|timeout|timed out|overloaded|rate limit|fetch failed|econnreset|econnrefused|enotfound|etimedout|socket hang up|terminated|network|offline|dns)\b/i.test(msg);
+    };
+
+    const sleepWithAbort = (ms: number) =>
+      new Promise<void>((resolve, reject) => {
+        if (controller.signal.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        const t = setTimeout(() => {
+          controller.signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, ms);
+        const onAbort = () => {
+          clearTimeout(t);
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        controller.signal.addEventListener('abort', onAbort, { once: true });
+      });
 
     try {
       for (let step = 0; step < maxSteps; step++) {
@@ -1469,6 +1644,8 @@ ${transcript}`;
           }
         }
 
+        let llmMsgs = buildLlmMessages(chat, systemPrompt, continuationTurns, passNativeImages);
+
         const assistantMsg: ChatMessage = {
           id: `msg_${crypto.randomUUID().slice(0, 8)}`,
           role: 'assistant',
@@ -1479,30 +1656,71 @@ ${transcript}`;
         };
         chat.messages.push(assistantMsg);
 
-        const llmMsgs = buildLlmMessages(chat, systemPrompt, continuationTurns, passNativeImages);
-        // Remove the empty trailing assistant message just pushed; keep any prior continuationTurns
-        llmMsgs.splice(llmMsgs.length - continuationTurns.length - 1, 1);
-
-        let activeCallProfile = profile;
+        let activeCallProfile = activeCallProfileBase;
         let res;
         const callStart = Date.now();
         const promptChars = llmMsgs.reduce((acc, m) => acc + (m.content?.length || 0), 0);
         try {
-          res = await streamFn(
-            activeCallProfile,
-            { messages: llmMsgs, tools, thinkingEffort: latestBeforeTurn.thinkingEffort },
-            {
-              onTextDelta: (delta) => {
-                assistantMsg.content += delta;
-                this.deps.emit({ type: 'text_delta', chatId: chat.id, messageId: assistantMsg.id, delta });
-              },
-              onThinkingDelta: (delta) => {
-                assistantMsg.thinking = (assistantMsg.thinking || '') + delta;
-                this.deps.emit({ type: 'thinking_delta', chatId: chat.id, messageId: assistantMsg.id, delta });
-              },
-            },
-            controller.signal,
-          );
+          let attemptErr: unknown;
+          const maxTransientRetries = 4;
+          const retryDelays = [2000, 4000, 8000, 12000];
+          for (let attempt = 0; attempt <= maxTransientRetries; attempt++) {
+            try {
+              if (attempt > 0) {
+                assistantMsg.content = '';
+                assistantMsg.thinking = '';
+                this.deps.emit({ type: 'message_reset', chatId: chat.id, messageId: assistantMsg.id });
+                const delayMs = retryDelays[Math.min(attempt - 1, retryDelays.length - 1)];
+                this.deps.emit({
+                  type: 'focus_update',
+                  chatId: chat.id,
+                  focusText: `Connection/API dropped — auto-resuming in ${Math.round(delayMs / 1000)}s (${attempt}/${maxTransientRetries})...`,
+                });
+                await sleepWithAbort(delayMs);
+              }
+              res = await streamFn(
+                activeCallProfile,
+                { messages: llmMsgs, tools, thinkingEffort: latestBeforeTurn.thinkingEffort },
+                {
+                  onTextDelta: (delta) => {
+                    assistantMsg.content += delta;
+                    this.deps.emit({ type: 'text_delta', chatId: chat.id, messageId: assistantMsg.id, delta });
+                  },
+                  onThinkingDelta: (delta) => {
+                    assistantMsg.thinking = (assistantMsg.thinking || '') + delta;
+                    this.deps.emit({ type: 'thinking_delta', chatId: chat.id, messageId: assistantMsg.id, delta });
+                  },
+                },
+                controller.signal,
+              );
+              attemptErr = undefined;
+              break;
+            } catch (err) {
+              attemptErr = err;
+              const errMsg = err instanceof Error ? err.message : String(err);
+              const isProviderStatusErr = /\b(429|500|502|503|504|overloaded|rate limit)\b/i.test(errMsg);
+              const hasBackup =
+                latestBeforeTurn.autoFailover !== false &&
+                latestBeforeTurn.profiles.some(
+                  (p) =>
+                    p.id !== activeCallProfile.id &&
+                    (p.capability ?? 'text') === 'text' &&
+                    (p.apiKey?.trim() || p.baseUrl.includes('localhost') || p.baseUrl.includes('127.0.0.1')),
+                );
+              if (
+                controller.signal.aborted ||
+                (err instanceof DOMException && err.name === 'AbortError') ||
+                !isTransientError(err) ||
+                (isProviderStatusErr && hasBackup) ||
+                attempt === maxTransientRetries
+              ) {
+                break;
+              }
+            }
+          }
+          if (attemptErr || !res) {
+            throw attemptErr ?? new Error('Empty model response.');
+          }
           void this.deps.store
             .recordTelemetry({
               profileId: activeCallProfile.id,
@@ -1534,30 +1752,123 @@ ${transcript}`;
           ) {
             throw primaryErr;
           }
-          const seenCreds = new Set<string>([
-            `${activeCallProfile.baseUrl.trim().toLowerCase()}|${activeCallProfile.apiKey.trim()}`,
+          const primaryMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+          if (/\b429\b|rate limit/i.test(primaryMsg)) {
+            this.modelCooldowns.set(activeCallProfile.model.toLowerCase(), Date.now() + 60_000);
+          }
+          const isContextOverflow =
+            /(context length|maximum context|too many tokens|token limit|prompt is too long|exceeds the maximum|context_length_exceeded)/i.test(
+              primaryMsg,
+            );
+          if (isContextOverflow && chat.messages.length > 4) {
+            this.deps.emit({
+              type: 'focus_update',
+              chatId: chat.id,
+              focusText: 'Context full — auto-compacting & retrying in same chat...',
+            });
+            try {
+              // Remove empty trailing assistant msg before compacting
+              chat.messages.pop();
+              await this.deps.store.saveChat(chat);
+              const compacted = await this.compactChat(chat.id);
+              chat.messages = compacted.messages;
+              chat.messages.push(assistantMsg);
+              llmMsgs = buildLlmMessages(chat, systemPrompt, continuationTurns, passNativeImages);
+              assistantMsg.content = '';
+              assistantMsg.thinking = '';
+              this.deps.emit({ type: 'message_reset', chatId: chat.id, messageId: assistantMsg.id });
+              res = await streamFn(
+                activeCallProfile,
+                { messages: llmMsgs, tools, thinkingEffort: latestBeforeTurn.thinkingEffort },
+                {
+                  onTextDelta: (delta) => {
+                    assistantMsg.content += delta;
+                    this.deps.emit({ type: 'text_delta', chatId: chat.id, messageId: assistantMsg.id, delta });
+                  },
+                  onThinkingDelta: (delta) => {
+                    assistantMsg.thinking = (assistantMsg.thinking || '') + delta;
+                    this.deps.emit({ type: 'thinking_delta', chatId: chat.id, messageId: assistantMsg.id, delta });
+                  },
+                },
+                controller.signal,
+              );
+            } catch {
+              if (!chat.messages.includes(assistantMsg)) chat.messages.push(assistantMsg);
+            }
+          }
+
+          if (!res) {
+          const isAuthError = /\b(401|unauthorized|invalid api key|missing api key)\b/i.test(primaryMsg);
+          const seenKeys = new Set<string>([
+            `${activeCallProfile.baseUrl.trim().toLowerCase()}|${activeCallProfile.model.trim().toLowerCase()}`,
           ]);
-          const backupProfiles = latestBeforeTurn.profiles
+          const manualBackups = latestBeforeTurn.profiles
             .filter((p) => {
               if (p.id === activeCallProfile.id || (p.capability ?? 'text') !== 'text') return false;
               const isLocal = p.baseUrl.includes('127.0.0.1') || p.baseUrl.includes('localhost');
               if (!isLocal && !p.apiKey?.trim()) return false;
-              const credKey = `${p.baseUrl.trim().toLowerCase()}|${p.apiKey.trim()}`;
-              if (seenCreds.has(credKey)) return false;
-              seenCreds.add(credKey);
+              if (
+                isAuthError &&
+                p.baseUrl.trim().toLowerCase() === activeCallProfile.baseUrl.trim().toLowerCase() &&
+                p.apiKey.trim() === activeCallProfile.apiKey.trim()
+              ) {
+                return false;
+              }
+              const modelKey = `${p.baseUrl.trim().toLowerCase()}|${p.model.trim().toLowerCase()}`;
+              if (seenKeys.has(modelKey)) return false;
+              seenKeys.add(modelKey);
               return true;
             })
             .sort((a, b) => {
+              const aDiff = a.baseUrl.trim().toLowerCase() !== activeCallProfile.baseUrl.trim().toLowerCase() ? 0 : 1;
+              const bDiff = b.baseUrl.trim().toLowerCase() !== activeCallProfile.baseUrl.trim().toLowerCase() ? 0 : 1;
+              if (aDiff !== bDiff) return aDiff - bDiff;
               const aLocal = a.baseUrl.includes('127.0.0.1') || a.baseUrl.includes('localhost') ? 0 : 1;
               const bLocal = b.baseUrl.includes('127.0.0.1') || b.baseUrl.includes('localhost') ? 0 : 1;
               return aLocal - bLocal;
             });
+
+          const poolBackups: ModelProfile[] = [];
+          if (!isAuthError) {
+            const nowMs = Date.now();
+            const priorityOrder = latestBeforeTurn.modelPriorityIds ?? [];
+            const sortedPool = (latestBeforeTurn.modelPool ?? [])
+              .filter(
+                (entry) =>
+                  isChatCompatibleRole(entry.role) &&
+                  entry.healthStatus !== 'no_access' &&
+                  (this.modelCooldowns.get(entry.id.toLowerCase()) ?? 0) <= nowMs,
+              )
+              .sort((a, b) => {
+                const pa = priorityOrder.indexOf(a.id);
+                const pb = priorityOrder.indexOf(b.id);
+                if (pa !== -1 || pb !== -1) return (pa === -1 ? 999 : pa) - (pb === -1 ? 999 : pb);
+                const ha = a.healthStatus === 'live' ? 0 : 1;
+                const hb = b.healthStatus === 'live' ? 0 : 1;
+                if (ha !== hb) return ha - hb;
+                return (a.latencyMs ?? 99999) - (b.latencyMs ?? 99999);
+              });
+            for (const entry of sortedPool) {
+              const modelKey = `${entry.baseUrl.trim().toLowerCase()}|${entry.id.trim().toLowerCase()}`;
+              if (seenKeys.has(modelKey)) continue;
+              const built = buildProfileFromPoolEntry(entry, latestBeforeTurn.profiles, activeCallProfile);
+              if (!built.apiKey?.trim() && !built.baseUrl.includes('localhost') && !built.baseUrl.includes('127.0.0.1')) {
+                continue;
+              }
+              seenKeys.add(modelKey);
+              poolBackups.push(built);
+              if (poolBackups.length >= 6) break;
+            }
+          }
+
+          const backupProfiles = [...manualBackups, ...poolBackups];
           if (backupProfiles.length === 0) throw primaryErr;
 
           let recovered = false;
-          for (const backup of backupProfiles.slice(0, 2)) {
+          for (const backup of backupProfiles.slice(0, 4)) {
             assistantMsg.content = '';
             assistantMsg.thinking = '';
+            this.deps.emit({ type: 'message_reset', chatId: chat.id, messageId: assistantMsg.id });
             this.deps.emit({
               type: 'focus_update',
               chatId: chat.id,
@@ -1587,9 +1898,13 @@ ${transcript}`;
             }
           }
           if (!recovered || !res) throw primaryErr;
+          }
         }
 
         if (!res.toolCalls || res.toolCalls.length === 0) {
+          if (askedClarificationInTurn || mode === 'ask') {
+            break;
+          }
           if (mode === 'plan') {
             if (planArtifactCreatedInTurn) {
               assistantMsg.awaitingPlanApproval = true;
@@ -1600,6 +1915,12 @@ ${transcript}`;
                 artifactId: planArtifactCreatedInTurn,
               });
             }
+            break;
+          }
+
+          // Never nudge if the model is asking the user a question
+          const endingWithQuestion = QUESTION_END_REGEX.test(assistantMsg.content.trim());
+          if (endingWithQuestion) {
             break;
           }
 
@@ -1617,7 +1938,7 @@ ${transcript}`;
             continuationTurns.push({
               role: 'user',
               content:
-                'You still have unfinished work or pending steps. Do NOT stop to narrate — immediately call the next tool to complete and verify all remaining steps, and mark completed steps "done" via update_steps before giving your final summary.',
+                'You still have unfinished work or pending steps. Do NOT stop to narrate and do NOT restart from scratch — immediately call the next tool to continue, fix any error, and complete all remaining steps.',
             });
             await this.deps.store.saveChat(chat);
             continue;
@@ -1629,7 +1950,16 @@ ${transcript}`;
         continuationTurns.length = 0;
         const latestSettings = await this.deps.store.getSettings();
 
-        for (const tc of res.toolCalls) {
+        const batchHasAskUser = res.toolCalls.some((tc) => tc.name === 'ask_user');
+        const orderedToolCalls = batchHasAskUser
+          ? [
+              ...res.toolCalls.filter((tc) => tc.name === 'ask_user'),
+              ...res.toolCalls.filter((tc) => tc.name !== 'ask_user'),
+            ]
+          : res.toolCalls;
+
+        const batchFailures: Array<{ cmd: string; excerpt: string }> = [];
+        for (const tc of orderedToolCalls) {
           if (controller.signal.aborted) break;
 
           const activity: ToolActivity = {
@@ -1642,14 +1972,49 @@ ${transcript}`;
           this.deps.emit({ type: 'tool_start', chatId: chat.id, messageId: assistantMsg.id, tool: activity });
 
           try {
-            if (mode === 'plan' && PLAN_MODE_BLOCKED_TOOLS.has(tc.name)) {
+            if (batchHasAskUser && tc.name !== 'ask_user' && MUTATING_TOOLS.has(tc.name)) {
+              activity.status = 'rejected';
+              activity.result = `Skipped "${tc.name}": waiting for user clarification via ask_user before making changes.`;
+            } else if (mode === 'ask' && ASK_MODE_BLOCKED_TOOLS.has(tc.name)) {
+              activity.status = 'error';
+              activity.result = `Blocked in Ask Mode (Read-Only): "${tc.name}" is disabled. Switch to Agent or Plan mode if you want changes made.`;
+            } else if (mode === 'plan' && PLAN_MODE_BLOCKED_TOOLS.has(tc.name)) {
               activity.status = 'error';
               activity.result = `Blocked in Planning Mode: "${tc.name}" requires plan approval first. Create a plan with create_artifact(kind="plan") and update_steps, then let the user approve.`;
             } else {
-              if (!checkpointSavedInTurn && (tc.name === 'write_file' || tc.name === 'edit_file')) {
+              const isHomeDir =
+                path.resolve(latestSettings.workingDirectory).toLowerCase() === path.resolve(os.homedir()).toLowerCase();
+              if (!checkpointSavedInTurn && !isHomeDir && (tc.name === 'write_file' || tc.name === 'edit_file')) {
                 checkpointSavedInTurn = true;
                 const labelHint = (lastUserMsg?.content || 'Agent edit').replace(/\s+/g, ' ').slice(0, 36);
                 await this.deps.store.createCheckpoint(`Auto: ${labelHint}`).catch(() => {});
+              }
+              if (
+                latestSettings.gitSandboxEnabled &&
+                !sandboxStartedInTurn &&
+                !isHomeDir &&
+                (mode === 'agent' || mode === 'goal') &&
+                (tc.name === 'write_file' || tc.name === 'edit_file')
+              ) {
+                sandboxStartedInTurn = true;
+                try {
+                  const sb = await getGitSandboxStatus(latestSettings.workingDirectory);
+                  if (sb.hasGitCli && sb.isGitRepo && !sb.active) {
+                    const started = await startGitSandbox(latestSettings.workingDirectory, 'auto');
+                    if (started.ok) {
+                      this.deps.emit({
+                        type: 'focus_update',
+                        chatId: chat.id,
+                        focusText: `Safe Git Sandbox: ${started.status.sandboxBranch}`,
+                      });
+                    }
+                  }
+                } catch {
+                  // Sandbox auto-start is best-effort
+                }
+              }
+              if ((tc.name === 'write_file' || tc.name === 'edit_file') && typeof tc.arguments?.path === 'string') {
+                editedFilesInTurn.push(tc.arguments.path);
               }
               await this.executeTool({
                 chat,
@@ -1657,10 +2022,24 @@ ${transcript}`;
                 activity,
                 workingDir: latestSettings.workingDirectory,
                 autoApprove: latestSettings.autoApproveActions,
+                commandTimeoutMs: (latestSettings.commandTimeoutSec ?? 90) * 1000,
                 profile,
                 signal: controller.signal,
                 onPlanArtifact: (artifactId) => {
                   planArtifactCreatedInTurn = artifactId;
+                },
+                onClarification: (question, options) => {
+                  askedClarificationInTurn = true;
+                  assistantMsg.awaitingClarification = true;
+                  assistantMsg.clarificationQuestion = question;
+                  assistantMsg.clarificationOptions = options;
+                  this.deps.emit({
+                    type: 'clarification_required',
+                    chatId: chat.id,
+                    messageId: assistantMsg.id,
+                    question,
+                    options,
+                  });
                 },
               });
             }
@@ -1675,24 +2054,137 @@ ${transcript}`;
             activity.result = err instanceof Error ? err.message : String(err);
           }
 
+          if (tc.name === 'run_command' && activity.status === 'error') {
+            commandFailuresInTurn += 1;
+            batchFailures.push({
+              cmd: String(tc.arguments?.command ?? '').slice(0, 140),
+              excerpt: (activity.result || 'Command failed').slice(-600),
+            });
+          }
+
           this.deps.emit({ type: 'tool_result', chatId: chat.id, messageId: assistantMsg.id, tool: activity });
         }
 
+        if (batchFailures.length > 0 && mode !== 'ask' && mode !== 'plan') {
+          const maxRetries = latestSettings.maxCommandRetries ?? 3;
+          if (commandFailuresInTurn <= maxRetries) {
+            const pendingList = (chat.steps ?? [])
+              .filter((s) => s.status !== 'done')
+              .map((s) => `- [${s.status}] ${s.title}`)
+              .join('\n');
+            const detail = batchFailures
+              .map((f, i) => `(${i + 1}) Command: \`${f.cmd}\`\nError excerpt:\n${f.excerpt}`)
+              .join('\n\n');
+            continuationTurns.push({
+              role: 'user',
+              content:
+                `Command failed (retry ${commandFailuresInTurn}/${maxRetries}). Do NOT stop and do NOT restart/re-scaffold from scratch.\n` +
+                `Diagnose the exact root cause below, fix it in-place, re-run verification, and finish all remaining steps:\n\n${detail}` +
+                (pendingList ? `\n\nRemaining steps:\n${pendingList}` : ''),
+            });
+          } else {
+            assistantMsg.interrupted = true;
+            assistantMsg.lastError = `Command failed after ${maxRetries} automatic retry attempt(s). Click Continue to keep going.`;
+            maxRetriesExceeded = true;
+          }
+        }
+
+        if (askedClarificationInTurn || maxRetriesExceeded) {
+          await this.deps.store.saveChat(chat);
+          break;
+        }
         await this.deps.store.saveChat(chat);
+      }
+
+      // Optional Second-Opinion Reviewer pass when code files were edited
+      const postSettings = await this.deps.store.getSettings();
+      if (
+        postSettings.secondOpinionEnabled &&
+        editedFilesInTurn.length > 0 &&
+        !controller.signal.aborted &&
+        (mode === 'agent' || mode === 'goal')
+      ) {
+        const reviewerEntry = (postSettings.modelPool ?? []).find(
+          (e) =>
+            (e.role === 'reasoning' || e.role === 'coder') &&
+            e.id.toLowerCase() !== activeCallProfileBase.model.toLowerCase() &&
+            e.healthStatus !== 'no_access',
+        );
+        const reviewerProfile = reviewerEntry
+          ? buildProfileFromPoolEntry(reviewerEntry, postSettings.profiles, activeCallProfileBase)
+          : postSettings.profiles.find(
+              (p) =>
+                p.id !== activeCallProfileBase.id &&
+                (p.capability ?? 'text') === 'text' &&
+                (p.apiKey?.trim() || p.baseUrl.includes('localhost')),
+            );
+        if (reviewerProfile) {
+          this.deps.emit({
+            type: 'focus_update',
+            chatId: chat.id,
+            focusText: `Second-opinion review via ${reviewerProfile.model}...`,
+          });
+          try {
+            const uniqueFiles = Array.from(new Set(editedFilesInTurn)).slice(0, 5);
+            const lastAssistant = [...chat.messages].reverse().find((m) => m.role === 'assistant');
+            const recentDiffs = (chat.fileChanges ?? [])
+              .filter((fc) => uniqueFiles.some((uf) => fc.filePath.endsWith(uf) || uf.endsWith(path.basename(fc.filePath))))
+              .slice(-4)
+              .map((fc) => `File: ${fc.filePath} (+${fc.additions}/-${fc.deletions})\nDiff:\n${fc.afterContent.slice(0, 900)}`)
+              .join('\n\n');
+            const revRes = await streamFn(
+              reviewerProfile,
+              {
+                messages: [
+                  {
+                    role: 'user',
+                    content:
+                      `Review this agent turn concisely for any bugs, missed edge cases, or risks. Reply in 2–5 short bullets (say "Looks clean" if none).\n\n` +
+                      `Edited files: ${uniqueFiles.join(', ')}\n` +
+                      (recentDiffs ? `Recent file excerpts:\n${recentDiffs.slice(0, 3800)}\n\n` : '') +
+                      `Final summary:\n${(lastAssistant?.content || '').slice(0, 1800)}`,
+                  },
+                ],
+                thinkingEffort: 'off',
+              },
+              {},
+              AbortSignal.timeout(25000),
+            );
+            const note = revRes.text.trim();
+            if (note && lastAssistant) {
+              const block = `\n\n---\n**Second-Opinion Review (${reviewerProfile.model}):**\n${note}`;
+              lastAssistant.content += block;
+              this.deps.emit({ type: 'text_delta', chatId: chat.id, messageId: lastAssistant.id, delta: block });
+            }
+          } catch {
+            // Non-fatal: reviewer pass is optional
+          }
+        }
       }
 
       const saved = await this.deps.store.saveChat(chat);
       this.deps.emit({ type: 'done', chatId: chat.id, chat: saved });
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
+        const lastMsg = chat.messages[chat.messages.length - 1];
+        if (lastMsg && lastMsg.role === 'assistant') {
+          lastMsg.interrupted = true;
+          lastMsg.lastError = 'Stopped before completion.';
+        }
         const saved = await this.deps.store.saveChat(chat);
         this.deps.emit({ type: 'done', chatId: chat.id, chat: saved });
       } else {
+        const errText = err instanceof Error ? err.message : String(err);
+        const lastMsg = chat.messages[chat.messages.length - 1];
+        if (lastMsg && lastMsg.role === 'assistant') {
+          lastMsg.interrupted = true;
+          lastMsg.lastError = errText;
+        }
         await this.deps.store.saveChat(chat);
         this.deps.emit({
           type: 'error',
           chatId: chat.id,
-          error: err instanceof Error ? err.message : String(err),
+          error: errText,
         });
       }
     } finally {
@@ -1753,12 +2245,8 @@ ${transcript}`;
     signal: AbortSignal;
   }): Promise<string> {
     const allowedTools = ASSISTANT_TOOLS.filter((t) => {
-      if (t.name === 'invoke_subagent' || t.name === 'schedule_automation' || t.name === 'delete_automation') {
-        return false;
-      }
-      if (!params.allowWrites && PLAN_MODE_BLOCKED_TOOLS.has(t.name)) {
-        return false;
-      }
+      if (!SUBAGENT_IMPLEMENTED_TOOLS.has(t.name)) return false;
+      if (!params.allowWrites && MUTATING_TOOLS.has(t.name)) return false;
       return true;
     });
 
@@ -1794,15 +2282,60 @@ ${transcript}`;
           } else if (tc.name === 'read_file') {
             const f = resolveTargetPath(params.workingDir, String(tc.arguments.path ?? ''));
             output = (await fs.readFile(f, 'utf8')).slice(0, 12000);
+          } else if (tc.name === 'search_files') {
+            const query = String(tc.arguments.query ?? '').trim().toLowerCase();
+            const root = resolveTargetPath(params.workingDir, String(tc.arguments.path ?? '.'));
+            const hits: Array<{ file: string; line: number; preview: string }> = [];
+            const walk = async (dir: string) => {
+              if (hits.length >= 30 || !query) return;
+              const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+              for (const e of entries) {
+                if (hits.length >= 30 || IGNORED_DIRS.has(e.name)) continue;
+                const full = path.join(dir, e.name);
+                if (e.isDirectory()) await walk(full);
+                else if (e.isFile()) {
+                  const st = await fs.stat(full).catch(() => null);
+                  if (!st || st.size > 256 * 1024) continue;
+                  const buf = await fs.readFile(full).catch(() => null);
+                  if (!buf || looksBinary(buf)) continue;
+                  const lines = buf.toString('utf8').split(/\r?\n/);
+                  for (let idx = 0; idx < lines.length; idx++) {
+                    if (lines[idx].toLowerCase().includes(query)) {
+                      hits.push({ file: path.relative(root, full), line: idx + 1, preview: lines[idx].trim().slice(0, 140) });
+                      if (hits.length >= 30) break;
+                    }
+                  }
+                }
+              }
+            };
+            await walk(root);
+            output = hits.length === 0 ? 'No matches found.' : JSON.stringify(hits, null, 2);
           } else if (tc.name === 'write_file' && params.allowWrites) {
             const f = resolveTargetPath(params.workingDir, String(tc.arguments.path ?? ''));
             await fs.mkdir(path.dirname(f), { recursive: true });
             await fs.writeFile(f, String(tc.arguments.content ?? ''), 'utf8');
             output = `Wrote ${f}`;
+          } else if (tc.name === 'edit_file' && params.allowWrites) {
+            const f = resolveTargetPath(params.workingDir, String(tc.arguments.path ?? ''));
+            const target = String(tc.arguments.target ?? '');
+            const replacement = String(tc.arguments.replacement ?? '');
+            const orig = await fs.readFile(f, 'utf8');
+            const normOrig = orig.replace(/\r\n/g, '\n');
+            const normTarget = target.replace(/\r\n/g, '\n');
+            const idx = normOrig.indexOf(normTarget);
+            if (idx === -1) throw new Error(`Target snippet not found in "${f}".`);
+            let next = normOrig.slice(0, idx) + replacement.replace(/\r\n/g, '\n') + normOrig.slice(idx + normTarget.length);
+            if (orig.includes('\r\n')) next = next.replace(/\n/g, '\r\n');
+            await fs.writeFile(f, next, 'utf8');
+            output = `Edited ${f}`;
           } else if (tc.name === 'web_search') {
             output = JSON.stringify(await webSearch(String(tc.arguments.query ?? ''), 5));
+          } else if (tc.name === 'search_knowledge_base') {
+            const q = String(tc.arguments.query ?? '').trim();
+            const hits = await this.ragKb.query(this.deps.store, q, 5);
+            output = hits.length === 0 ? 'No matches.' : JSON.stringify(hits, null, 2);
           } else {
-            output = `Subagent executed ${tc.name}.`;
+            output = `Error: Tool "${tc.name}" is not available inside subagents.`;
           }
         } catch (err) {
           output = `Error: ${err instanceof Error ? err.message : String(err)}`;
@@ -1819,13 +2352,18 @@ ${transcript}`;
     activity: ToolActivity;
     workingDir: string;
     autoApprove: boolean;
+    commandTimeoutMs?: number;
     profile: ModelProfile;
     signal: AbortSignal;
     onPlanArtifact: (artifactId: string) => void;
+    onClarification?: (question: string, options?: string[]) => void;
   }): Promise<void> {
-    const { chat, messageId, activity, workingDir, autoApprove, profile, signal, onPlanArtifact } = ctx;
+    const { chat, messageId, activity, workingDir, autoApprove, commandTimeoutMs, profile, signal, onPlanArtifact, onClarification } = ctx;
     const args = activity.args || {};
-    const cmdFn = this.deps.commandRunnerFn ?? runPowerShellCommand;
+    const cmdFn =
+      this.deps.commandRunnerFn ??
+      ((command: string, cwd: string, sig: AbortSignal, onOut?: (chunk: string) => void) =>
+        runPowerShellCommand(command, cwd, sig, onOut, commandTimeoutMs ?? 90000));
 
     const streamOutput = (chunk: string) => {
       this.deps.emit({
@@ -1856,6 +2394,17 @@ ${transcript}`;
     };
 
     switch (activity.name) {
+      case 'ask_user': {
+        const question = String(args.question ?? '').trim() || 'Could you clarify what you want me to do?';
+        const options = Array.isArray(args.options)
+          ? args.options.map((o) => String(o).trim()).filter(Boolean).slice(0, 4)
+          : undefined;
+        activity.status = 'completed';
+        activity.result = `Asked user: ${question}`;
+        onClarification?.(question, options && options.length > 0 ? options : undefined);
+        return;
+      }
+
       case 'update_focus': {
         const focusText = String(args.focusText ?? '').trim();
         chat.focusText = focusText;
@@ -2169,7 +2718,11 @@ ${transcript}`;
         const summary = `Download & extract ${repoOrUrl} into ${workingDir}${installCommand ? ` && ${installCommand}` : ''}`;
         const allowed = await this.requestApproval(chat.id, messageId, activity, summary, workingDir, autoApprove);
         if (!allowed) return;
-        const { installedDir, inspection } = await downloadAndExtractGitHubRepo(repoOrUrl, workingDir);
+        const { installedDir, inspection } = await downloadAndExtractGitHubRepo(
+          repoOrUrl,
+          workingDir,
+          (barLine) => streamOutput(`${barLine}\n`),
+        );
         streamOutput(`Extracted ${inspection.fullName} to ${installedDir}\n`);
         let cmdOutput = '';
         if (installCommand) {
@@ -2306,11 +2859,17 @@ ${transcript}`;
         const destPath = resolveTargetPath(workingDir, dest);
         const res = await fetch(url, { signal });
         if (!res.ok) throw new Error(`Download failed (${res.status}): ${res.statusText}`);
-        const buf = Buffer.from(await res.arrayBuffer());
+        const label = path.basename(destPath) || 'download';
+        const { buffer: buf, finalLine } = await downloadResponseWithProgress({
+          response: res,
+          label,
+          intervalMs: 1000,
+          onProgress: (snap) => streamOutput(`${snap.barLine}\n`),
+        });
         await fs.mkdir(path.dirname(destPath), { recursive: true });
         await fs.writeFile(destPath, buf);
         activity.status = 'completed';
-        activity.result = `Downloaded ${buf.byteLength} bytes to ${destPath}`;
+        activity.result = `${finalLine}\nSaved to: ${destPath}`;
         return;
       }
 
@@ -2736,6 +3295,23 @@ ${transcript}`;
         });
         activity.status = 'completed';
         activity.result = visionRes.summaryReport;
+        return;
+      }
+
+      case 'clip_url': {
+        const url = String(args.url ?? '').trim();
+        const summarize = Boolean(args.summarize);
+        const clipped = await clipWebOrYouTubeUrl(url, { summarize, profile });
+        activity.status = clipped.ok ? 'completed' : 'error';
+        activity.result = clipped.ok
+          ? JSON.stringify({
+              sourceType: clipped.sourceType,
+              title: clipped.title,
+              url: clipped.url,
+              summary: clipped.summary,
+              content: clipped.content.slice(0, 12000),
+            })
+          : clipped.error || 'Failed to clip URL.';
         return;
       }
 

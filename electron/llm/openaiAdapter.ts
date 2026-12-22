@@ -114,7 +114,6 @@ export async function streamOpenAiCompletion(
     Object.assign(body, profile.extraBody);
   }
 
-  let addedEffortFlag = false;
   if (request.thinkingEffort) {
     const lowerUrl = profile.baseUrl.toLowerCase();
     const lowerModel = profile.model.toLowerCase();
@@ -133,14 +132,6 @@ export async function streamOpenAiCompletion(
 
       if (request.thinkingEffort === 'off') {
         existingKwargs.enable_thinking = false;
-      } else if (request.thinkingEffort === 'low') {
-        existingKwargs.enable_thinking = true;
-        existingKwargs.low_effort = true;
-        addedEffortFlag = true;
-      } else if (request.thinkingEffort === 'medium') {
-        existingKwargs.enable_thinking = true;
-        existingKwargs.medium_effort = true;
-        addedEffortFlag = true;
       } else {
         existingKwargs.enable_thinking = true;
         body.max_tokens = Math.max(Number(body.max_tokens || 0), 16384);
@@ -155,26 +146,12 @@ export async function streamOpenAiCompletion(
     }
   }
 
-  let res = await fetch(url, {
+  const res = await fetch(url, {
     method: 'POST',
     headers: buildHeaders(profile),
     body: JSON.stringify(body),
     signal,
   });
-
-  if (res.status === 400 && addedEffortFlag) {
-    const kwargs = { ...(body.chat_template_kwargs as Record<string, unknown>) };
-    delete kwargs.low_effort;
-    delete kwargs.medium_effort;
-    kwargs.enable_thinking = true;
-    body.chat_template_kwargs = kwargs;
-    res = await fetch(url, {
-      method: 'POST',
-      headers: buildHeaders(profile),
-      body: JSON.stringify(body),
-      signal,
-    });
-  }
 
   if (!res.ok) {
     const errText = await res.text().catch(() => res.statusText);

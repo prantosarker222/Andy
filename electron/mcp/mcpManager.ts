@@ -43,9 +43,17 @@ class StdioMcpSession {
     if (!this.config.command?.trim()) {
       throw new Error(`MCP server "${this.config.name}" is missing a command.`);
     }
-    this.proc = spawn(this.config.command.trim(), this.config.args ?? [], {
+    const safeArgs =
+      process.platform === 'win32'
+        ? (this.config.args ?? []).map((a) => (/\s/.test(a) && !a.startsWith('"') ? `"${a}"` : a))
+        : (this.config.args ?? []);
+    this.proc = spawn(this.config.command.trim(), safeArgs, {
       windowsHide: true,
       shell: process.platform === 'win32',
+    });
+
+    this.proc.stderr.on('data', () => {
+      // Drain stderr so verbose MCP servers never deadlock on a full pipe buffer
     });
 
     this.proc.stdout.on('data', (chunk: Buffer) => {
@@ -89,12 +97,12 @@ class StdioMcpSession {
     this.ensureStarted();
     const proc = this.proc!;
     if (!this.initialized && method !== 'initialize') {
-      this.initialized = true;
       await this.request('initialize', {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'Andy', version: '1.1.0' },
+        clientInfo: { name: 'Andy', version: '1.2.0' },
       });
+      this.initialized = true;
       proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
     }
 

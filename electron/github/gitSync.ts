@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { GitChangedFile, GitWorkspaceStatus } from '../../shared/types';
@@ -15,19 +16,54 @@ const SKIP_DIRS = new Set([
   'release',
   '__pycache__',
   '.venv',
-  'build',
 ]);
 
 const SKIP_FILES = new Set(['.env', '.env.local', '.env.production']);
-const SECRET_PATTERN = /(github_pat_[A-Za-z0-9_]{20,}|ghp_[A-Za-z0-9]{20,}|nvapi-[A-Za-z0-9_-]{20,})/;
+const SECRET_PATTERN =
+  /(github_pat_[A-Za-z0-9_]{20,}|ghp_[A-Za-z0-9]{20,}|nvapi-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{25,}|xoxb-[A-Za-z0-9-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
+
+async function loadGitignoreRules(rootDir: string): Promise<string[]> {
+  try {
+    const raw = await fs.readFile(path.join(rootDir, '.gitignore'), 'utf8');
+    return raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#') && !l.startsWith('!'));
+  } catch {
+    return [];
+  }
+}
+
+function isIgnoredByRules(relPath: string, name: string, isDir: boolean, rules: string[]): boolean {
+  const norm = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  for (const rawRule of rules) {
+    const dirOnly = rawRule.endsWith('/');
+    const rule = rawRule.replace(/^\/+/, '').replace(/\/+$/, '');
+    if (!rule) continue;
+    if (dirOnly && !isDir) {
+      if (norm.startsWith(`${rule}/`)) return true;
+      continue;
+    }
+    if (rule.startsWith('*.')) {
+      if (name.endsWith(rule.slice(1))) return true;
+      continue;
+    }
+    if (norm === rule || name === rule || norm.startsWith(`${rule}/`)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 async function collectWorkspaceFiles(
   rootDir: string,
   curDir: string,
   out: string[],
   limit = 200,
+  ignoreRules?: string[],
 ): Promise<void> {
   if (out.length >= limit) return;
+  const rules = ignoreRules ?? (await loadGitignoreRules(rootDir));
   let entries;
   try {
     entries = await fs.readdir(curDir, { withFileTypes: true });
@@ -38,10 +74,11 @@ async function collectWorkspaceFiles(
     if (out.length >= limit) break;
     if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.DS_Store')) continue;
     const full = path.join(curDir, entry.name);
+    const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+    if (isIgnoredByRules(rel, entry.name, entry.isDirectory(), rules)) continue;
     if (entry.isDirectory()) {
-      await collectWorkspaceFiles(rootDir, full, out, limit);
+      await collectWorkspaceFiles(rootDir, full, out, limit, rules);
     } else if (entry.isFile() && !SKIP_FILES.has(entry.name)) {
-      const rel = path.relative(rootDir, full).replace(/\\/g, '/');
       out.push(rel);
     }
   }
@@ -150,6 +187,13 @@ export async function syncWorkspaceToGitHub(params: {
   }
 
   const rootDir = path.resolve(params.workingDirectory);
+  if (rootDir.toLowerCase() === path.resolve(os.homedir()).toLowerCase()) {
+    return {
+      ok: false,
+      committedFiles: 0,
+      message: 'Refusing to sync your entire home directory to GitHub. Select a dedicated project folder first.',
+    };
+  }
   const relFiles: string[] = [];
   await collectWorkspaceFiles(rootDir, rootDir, relFiles, 250);
   if (relFiles.length === 0) {
