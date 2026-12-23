@@ -602,6 +602,41 @@ export interface AnddySettings {
   telegramBotToken?: string;
   telegramChatId?: string;
   promptTemplates?: PromptTemplate[];
+  autoUpdateEnabled?: boolean;
+  autoInstallOnQuit?: boolean;
+}
+
+export type UpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'downloaded'
+  | 'installing'
+  | 'error';
+
+export interface UpdateStatus {
+  phase: UpdatePhase;
+  currentVersion: string;
+  latestVersion?: string;
+  releaseUrl?: string;
+  downloadUrl?: string;
+  expectedSha256?: string;
+  downloadedPath?: string;
+  progressPercent?: number;
+  progressStatus?: string;
+  error?: string;
+  checkedAt?: number;
+}
+
+export interface UpdateCheckResult {
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  releaseUrl: string;
+  downloadUrl?: string;
+  expectedSha256?: string;
+  error?: string;
 }
 
 export interface GitSandboxStatus {
@@ -1023,17 +1058,12 @@ export interface AnddyApi {
   };
   app: {
     getVersion: () => Promise<string>;
-    checkForUpdate: () => Promise<{
-      hasUpdate: boolean;
-      currentVersion: string;
-      latestVersion: string;
-      releaseUrl: string;
-      downloadUrl?: string;
-      expectedSha256?: string;
-      error?: string;
-    }>;
+    checkForUpdate: () => Promise<UpdateCheckResult>;
+    getUpdateStatus: () => Promise<UpdateStatus>;
     downloadAndInstallUpdate: (downloadUrl: string, expectedSha256?: string) => Promise<{ ok: boolean; error?: string }>;
+    installDownloadedUpdate: () => Promise<{ ok: boolean; error?: string }>;
     onUpdateProgress: (cb: (progress: { percent: number; status: string }) => void) => () => void;
+    onUpdateStatus: (cb: (status: UpdateStatus) => void) => () => void;
     onVoiceToggle: (cb: () => void) => () => void;
     onContextOpen: (cb: (payload: { path: string; kind: 'file' | 'directory' }) => void) => () => void;
     setContextMenuEnabled: (enabled: boolean) => Promise<{ ok: boolean; enabled: boolean; error?: string }>;

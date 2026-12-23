@@ -204,9 +204,12 @@ const api: AnddyApi = {
   app: {
     getVersion: () => ipcRenderer.invoke('app:getVersion'),
     checkForUpdate: () => ipcRenderer.invoke('app:checkForUpdate'),
+    getUpdateStatus: () => ipcRenderer.invoke('app:getUpdateStatus'),
     downloadAndInstallUpdate: (downloadUrl: string, expectedSha256?: string) =>
       ipcRenderer.invoke('app:downloadAndInstallUpdate', downloadUrl, expectedSha256),
+    installDownloadedUpdate: () => ipcRenderer.invoke('app:installDownloadedUpdate'),
     onUpdateProgress: (cb) => subscribe<{ percent: number; status: string }>('app:updateProgress', cb),
+    onUpdateStatus: (cb) => subscribe('app:updateStatus', cb),
     onVoiceToggle: (cb) => subscribe<void>('voice:toggle', cb),
     onContextOpen: (cb) => subscribe<{ path: string; kind: 'file' | 'directory' }>('app:contextOpen', cb),
     setContextMenuEnabled: (enabled: boolean) => ipcRenderer.invoke('app:setContextMenuEnabled', enabled),

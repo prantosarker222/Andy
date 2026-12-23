@@ -1,0 +1,90 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  AutoUpdaterService,
+  buildWindowsUpdateScript,
+  compareSemver,
+  extractSha256FromRelease,
+} from '../electron/system/autoUpdater';
+
+describe('autoUpdater helpers & service', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('compares semantic versions accurately with optional v prefix', () => {
+    expect(compareSemver('1.2.1', '1.2.0')).toBe(1);
+    expect(compareSemver('v1.3.0', '1.2.9')).toBe(1);
+    expect(compareSemver('v2.0.0', 'v1.99.99')).toBe(1);
+    expect(compareSemver('1.2.1', 'v1.2.1')).toBe(0);
+    expect(compareSemver('1.2.0', '1.2.1')).toBe(-1);
+  });
+
+  it('extracts SHA-256 digest from asset digest or release body fallback', () => {
+    const hash = '78ee60e4f4a3b15908f9c1dd5140e3347aeb5cfb6ad473f84b6f3312df01460e';
+    expect(extractSha256FromRelease(`sha256:${hash.toUpperCase()}`, '')).toBe(hash);
+    expect(extractSha256FromRelease(undefined, `#### Checksum\n- **SHA-256:** ${hash}`)).toBe(hash);
+    expect(extractSha256FromRelease('sha256:bad', 'no hash here')).toBeUndefined();
+  });
+
+  it('generates safe detached Windows installer script with relaunch control', () => {
+    const scriptWithRelaunch = buildWindowsUpdateScript({
+      pid: 1234,
+      installerPath: "C:\\Temp\\User's Dir\\Andy-Setup.exe",
+      appExePath: 'C:\\Apps\\Andy\\Andy.exe',
+      relaunch: true,
+    });
+    expect(scriptWithRelaunch).toContain('$targetPid = 1234');
+    expect(scriptWithRelaunch).toContain("C:\\Temp\\User''s Dir\\Andy-Setup.exe");
+    expect(scriptWithRelaunch).toContain("ArgumentList '/S'");
+    expect(scriptWithRelaunch).toContain('Start-Process -FilePath $appExe');
+    expect(scriptWithRelaunch).toContain('if ($PSCommandPath)');
+
+    const scriptQuit = buildWindowsUpdateScript({
+      pid: 5678,
+      installerPath: 'C:\\Temp\\Andy-Setup.exe',
+      appExePath: 'C:\\Apps\\Andy\\Andy.exe',
+      relaunch: false,
+    });
+    expect(scriptQuit).not.toContain('Start-Process -FilePath $appExe');
+  });
+
+  it('detects newer GitHub release via checkForUpdate', async () => {
+    const hash = '78ee60e4f4a3b15908f9c1dd5140e3347aeb5cfb6ad473f84b6f3312df01460e';
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          tag_name: 'v1.3.0',
+          html_url: 'https://github.com/prantosarker222/Andy/releases/tag/v1.3.0',
+          body: `SHA-256: ${hash}`,
+          assets: [
+            {
+              name: 'Andy-Setup.exe',
+              browser_download_url: 'https://github.com/prantosarker222/Andy/releases/download/v1.3.0/Andy-Setup.exe',
+              digest: `sha256:${hash}`,
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+
+    const phases: string[] = [];
+    const svc = new AutoUpdaterService({
+      currentVersion: '1.2.1',
+      appExePath: 'C:\\Apps\\Andy\\Andy.exe',
+      isPackaged: false,
+      getPrefs: async () => ({ autoUpdateEnabled: true, autoInstallOnQuit: true, assistantName: 'Andy' }),
+      onStatus: (s) => phases.push(s.phase),
+      onProgress: () => {},
+      onNotify: () => {},
+      onQuitForUpdate: () => {},
+    });
+
+    const res = await svc.checkForUpdate({ autoDownload: false });
+    expect(res.hasUpdate).toBe(true);
+    expect(res.latestVersion).toBe('1.3.0');
+    expect(res.expectedSha256).toBe(hash);
+    expect(phases).toContain('checking');
+    expect(phases).toContain('available');
+  });
+});

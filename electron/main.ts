@@ -16,11 +16,10 @@ import {
   Tray,
 } from 'electron';
 import QRCode from 'qrcode';
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
@@ -59,8 +58,8 @@ import { extractDocumentText } from './parsers/docReader';
 import { migrateLegacyLocalStateSync } from './storage/legacyMigration';
 import { AnddyStore } from './storage/store';
 import { InteractiveShellManager } from './terminal/interactiveShell';
-import { downloadResponseWithProgress } from './utils/downloadProgress';
 import { checkSystemDoctor, installDoctorTool } from './system/doctor';
+import { AutoUpdaterService } from './system/autoUpdater';
 import { searchProjectText } from './workspace/projectSearch';
 
 const execFileAsync = promisify(execFile);
@@ -85,6 +84,7 @@ let interactiveShell: InteractiveShellManager;
 let companionServer: CompanionBridgeServer;
 let telegramBot: TelegramBotService;
 let workflowService: WorkflowChainService;
+let autoUpdater: AutoUpdaterService;
 let pendingContextArg: { path: string; kind: 'file' | 'directory' } | null = null;
 
 async function extractContextArgFromArgv(argv: string[]): Promise<{ path: string; kind: 'file' | 'directory' } | null> {
@@ -805,6 +805,7 @@ function registerIpc() {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setTitle(label);
     applyTrayBranding(label);
     void watcherService?.refreshWatchers();
+    autoUpdater?.syncPrefs({ autoInstallOnQuit: saved.autoInstallOnQuit ?? true });
     return saved;
   });
   ipcMain.handle('llm:testConnection', (_e, profile: ModelProfile) => testConnection(profile));
@@ -1170,99 +1171,14 @@ function registerIpc() {
 
   ipcMain.handle('app:getVersion', () => app.getVersion());
   ipcMain.handle('app:openExternal', (_e, url: string) => shell.openExternal(url));
+  ipcMain.handle('app:getUpdateStatus', () => autoUpdater.getStatus());
+  ipcMain.handle('app:checkForUpdate', () => autoUpdater.checkForUpdate({ autoDownload: false }));
   ipcMain.handle('app:downloadAndInstallUpdate', async (_e, downloadUrl: string, expectedSha256?: string) => {
-    try {
-      if (!/^https:\/\/github\.com\//i.test(downloadUrl)) {
-        return { ok: false, error: 'Invalid update URL.' };
-      }
-      sendToRenderer('app:updateProgress', { percent: 0, status: 'Connecting to GitHub...' });
-      const res = await fetch(downloadUrl, { signal: AbortSignal.timeout(120000) });
-      if (!res.ok || !res.body) {
-        return { ok: false, error: `Download failed (HTTP ${res.status})` };
-      }
-      const dlLabel = path.basename(new URL(downloadUrl).pathname) || 'Andy-Setup.exe';
-      const { buffer: buf } = await downloadResponseWithProgress({
-        response: res,
-        label: dlLabel,
-        intervalMs: 1000,
-        onProgress: (snap) => {
-          const pct = snap.percent >= 0 ? Math.min(99, snap.percent) : 50;
-          sendToRenderer('app:updateProgress', { percent: pct, status: snap.barLine });
-        },
-      });
-      if (buf.byteLength < 5 * 1024 * 1024) {
-        return { ok: false, error: 'Downloaded installer looks incomplete.' };
-      }
-      if (expectedSha256?.trim()) {
-        sendToRenderer('app:updateProgress', { percent: 95, status: 'Verifying SHA-256 checksum...' });
-        const actualSha = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
-        const wantSha = expectedSha256.replace(/^sha256:/i, '').trim().toLowerCase();
-        if (actualSha !== wantSha) {
-          return { ok: false, error: `SHA-256 verification failed! Expected ${wantSha.slice(0, 12)}..., got ${actualSha.slice(0, 12)}...` };
-        }
-      }
-      const destPath = path.join(os.tmpdir(), `Andy-Setup-Update-${Date.now()}.exe`);
-      await fs.writeFile(destPath, buf);
-      sendToRenderer('app:updateProgress', { percent: 100, status: 'SHA-256 verified. Installing & restarting...' });
-      spawn(destPath, ['/S'], { detached: true, stdio: 'ignore' }).unref();
-      setTimeout(() => {
-        isQuitting = true;
-        app.quit();
-      }, 600);
-      return { ok: true };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
-    }
+    const dl = await autoUpdater.downloadUpdate(downloadUrl, expectedSha256);
+    if (!dl.ok) return { ok: false, error: dl.error };
+    return autoUpdater.installDownloadedAndRestart();
   });
-  ipcMain.handle('app:checkForUpdate', async () => {
-    const currentVersion = app.getVersion();
-    try {
-      const res = await fetch('https://api.github.com/repos/prantosarker222/Andy/releases/latest', {
-        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Andy-Desktop' },
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!res.ok) {
-        return {
-          hasUpdate: false,
-          currentVersion,
-          latestVersion: currentVersion,
-          releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
-          error: `GitHub API HTTP ${res.status}`,
-        };
-      }
-      const json = (await res.json()) as {
-        tag_name?: string;
-        html_url?: string;
-        assets?: Array<{ name?: string; browser_download_url?: string; digest?: string }>;
-      };
-      const latestVersion = (json.tag_name || currentVersion).replace(/^v/i, '');
-      const toNums = (v: string) => v.split('.').map((n) => parseInt(n, 10) || 0);
-      const curParts = toNums(currentVersion);
-      const latParts = toNums(latestVersion);
-      let hasUpdate = false;
-      for (let i = 0; i < 3; i++) {
-        if ((latParts[i] || 0) > (curParts[i] || 0)) { hasUpdate = true; break; }
-        if ((latParts[i] || 0) < (curParts[i] || 0)) break;
-      }
-      const setupAsset = (json.assets ?? []).find((a) => a.name === 'Andy-Setup.exe' || a.name === 'Andy.exe');
-      return {
-        hasUpdate,
-        currentVersion,
-        latestVersion,
-        releaseUrl: json.html_url || 'https://github.com/prantosarker222/Andy/releases',
-        downloadUrl: setupAsset?.browser_download_url,
-        expectedSha256: setupAsset?.digest,
-      };
-    } catch (err) {
-      return {
-        hasUpdate: false,
-        currentVersion,
-        latestVersion: currentVersion,
-        releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
-        error: err instanceof Error ? err.message : String(err),
-      };
-    }
-  });
+  ipcMain.handle('app:installDownloadedUpdate', () => autoUpdater.installDownloadedAndRestart());
 
   ipcMain.handle(
     'assistant:send',
@@ -1321,6 +1237,7 @@ if (!isSmokeEnv && !app.requestSingleInstanceLock()) {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  autoUpdater?.installOnQuitIfReady();
 });
 
 void app.whenReady().then(async () => {
@@ -1474,6 +1391,32 @@ void app.whenReady().then(async () => {
       }
     },
   });
+  autoUpdater = new AutoUpdaterService({
+    currentVersion: app.getVersion(),
+    appExePath: process.execPath,
+    isPackaged: app.isPackaged,
+    getPrefs: async () => {
+      const s = await store.getSettings();
+      return {
+        autoUpdateEnabled: s.autoUpdateEnabled ?? true,
+        autoInstallOnQuit: s.autoInstallOnQuit ?? true,
+        assistantName: s.assistantName?.trim() || 'Andy',
+      };
+    },
+    onStatus: (status) => sendToRenderer('app:updateStatus', status),
+    onProgress: (progress) => sendToRenderer('app:updateProgress', progress),
+    onNotify: (title, body) => {
+      try {
+        if (Notification.isSupported()) new Notification({ title, body }).show();
+      } catch {
+        // Ignore if OS blocks notification
+      }
+    },
+    onQuitForUpdate: () => {
+      isQuitting = true;
+      app.quit();
+    },
+  });
   pendingContextArg = await extractContextArgFromArgv(process.argv);
   registerIpc();
   await createWindow();
@@ -1486,6 +1429,7 @@ void app.whenReady().then(async () => {
     void schedulerService.startAll();
     void workflowService.startAll();
     void watcherService.refreshWatchers();
+    autoUpdater.startScheduler();
     void store.getSettings().then((s) => {
       if (s.companionEnabled) void companionServer.start(47910).catch(() => {});
       if (s.telegramEnabled && s.telegramBotToken?.trim()) {
@@ -1507,6 +1451,7 @@ app.on('will-quit', () => {
   monitorService?.stopAll();
   schedulerService?.stopAll();
   workflowService?.stopAll();
+  autoUpdater?.stopScheduler();
   watcherService?.stopAll();
   interactiveShell?.dispose();
   companionServer?.stop();

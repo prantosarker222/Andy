@@ -270,6 +270,8 @@ const DEFAULT_SETTINGS: AnddySettings = {
   telegramBotToken: '',
   telegramChatId: '',
   promptTemplates: DEFAULT_PROMPT_TEMPLATES,
+  autoUpdateEnabled: true,
+  autoInstallOnQuit: true,
 };
 
 export class AnddyStore {
@@ -537,6 +539,8 @@ export class AnddyStore {
           Array.isArray(parsed.promptTemplates) && parsed.promptTemplates.length > 0
             ? parsed.promptTemplates
             : DEFAULT_PROMPT_TEMPLATES,
+        autoUpdateEnabled: parsed.autoUpdateEnabled ?? true,
+        autoInstallOnQuit: parsed.autoInstallOnQuit ?? true,
       };
     } catch {
       const initial = structuredClone(DEFAULT_SETTINGS);

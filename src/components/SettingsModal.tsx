@@ -114,6 +114,19 @@ export const SettingsModal: React.FC = () => {
       void window.anddy.telegram.getStatus().then(setTelegramStatus).catch(() => {});
       void window.anddy.doctor.check().then(setDoctorItems).catch(() => {});
       void window.anddy.voice.getOfflineStatus().then(setOfflineVoice).catch(() => {});
+      void window.anddy.app
+        .getUpdateStatus()
+        .then((st) => {
+          if (st.phase === 'downloaded' && st.latestVersion) {
+            setUpdateMsg({
+              text: `v${st.latestVersion} is downloaded & verified — click Restart & Update or close the app to install automatically.`,
+              url: st.downloadUrl || st.releaseUrl,
+              expectedSha256: st.expectedSha256,
+              isExe: true,
+            });
+          }
+        })
+        .catch(() => {});
       void window.anddy.app.getContextMenuEnabled().then(setContextMenuEnabled).catch(() => {});
     }
   }, [showSettings, settings]);
@@ -435,9 +448,25 @@ export const SettingsModal: React.FC = () => {
             </label>
 
             <div style={{ fontWeight: 600, fontSize: 14, marginTop: 4 }}>Updates</div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={draft.autoUpdateEnabled ?? true}
+                onChange={(e) => setDraft({ ...draft, autoUpdateEnabled: e.target.checked })}
+              />
+              Auto-check & download new updates in the background (every 30 min)
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={draft.autoInstallOnQuit ?? true}
+                onChange={(e) => setDraft({ ...draft, autoInstallOnQuit: e.target.checked })}
+              />
+              Auto-install verified updates when closing {draft.assistantName?.trim() || 'Andy'}
+            </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.1.0'}</strong>
+                Installed Version: <strong>v{appVersion || '1.2.1'}</strong>
               </span>
               <button
                 className="btn btn-sm"

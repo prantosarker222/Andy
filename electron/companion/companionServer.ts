@@ -118,7 +118,7 @@ export class CompanionBridgeServer {
       if (url.pathname === '/health') {
         const s = await this.store.getSettings().catch(() => null);
         const name = s?.assistantName?.trim() || 'Andy';
-        this.sendJson(res, 200, { ok: true, name: `${name} Companion`, version: '1.2.0' });
+        this.sendJson(res, 200, { ok: true, name: `${name} Companion`, version: '1.2.1' });
         return;
       }
 

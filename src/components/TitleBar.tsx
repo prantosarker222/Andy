@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowUpCircle, FolderOpen, ListTodo, Maximize2, Minus, PanelLeft, PanelLeftClose, Settings, Sparkles, Square, X } from 'lucide-react';
+import type { UpdateStatus } from '../../shared/types';
 import { isMobileRuntime } from '../mobile/androidBridge';
 import { useAnddyStore } from '../state/useAnddyStore';
 
@@ -20,12 +21,7 @@ export const TitleBar: React.FC = () => {
   } = useAnddyStore();
 
   const [isMaximized, setIsMaximized] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<{
-    latestVersion: string;
-    url: string;
-    expectedSha256?: string;
-    isExe: boolean;
-  } | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   const [updateProgress, setUpdateProgress] = useState<{ percent: number; status: string } | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
 
@@ -35,22 +31,26 @@ export const TitleBar: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const unsub = window.anddy.app.onUpdateProgress((p) => setUpdateProgress(p));
-    void window.anddy.app
-      .checkForUpdate()
-      .then((res) => {
-        if (res.hasUpdate) {
-          const url = res.downloadUrl || res.releaseUrl;
-          setUpdateInfo({
-            latestVersion: res.latestVersion,
-            url,
-            expectedSha256: res.expectedSha256,
-            isExe: Boolean(res.downloadUrl?.endsWith('.exe')),
-          });
-        }
-      })
-      .catch(() => {});
-    return unsub;
+    const unsubProg = window.anddy.app.onUpdateProgress((p) => {
+      if (p.status.includes('[') || /update|sha-256|installing|ready/i.test(p.status)) {
+        setUpdateProgress(p);
+      }
+    });
+    const unsubStatus = window.anddy.app.onUpdateStatus((st) => {
+      setUpdateStatus(st);
+      if (st.phase === 'error') {
+        setUpdateError(st.error || 'Update failed.');
+        setUpdateProgress(null);
+      } else if (st.phase === 'downloaded' || st.phase === 'idle') {
+        setUpdateError(null);
+        setUpdateProgress(null);
+      }
+    });
+    void window.anddy.app.getUpdateStatus().then(setUpdateStatus).catch(() => {});
+    return () => {
+      unsubProg();
+      unsubStatus();
+    };
   }, []);
 
   const pendingTasks = tasks.filter((t) => !t.completed).length;
@@ -145,42 +145,57 @@ export const TitleBar: React.FC = () => {
           </div>
         )}
 
-        {updateInfo && (
+        {updateStatus &&
+          (updateStatus.phase === 'available' ||
+            updateStatus.phase === 'downloading' ||
+            updateStatus.phase === 'downloaded' ||
+            updateStatus.phase === 'installing' ||
+            (updateStatus.phase === 'error' && Boolean(updateStatus.latestVersion))) && (
           <button
             className="pill-btn active"
-            disabled={Boolean(updateProgress)}
+            disabled={updateStatus.phase === 'downloading' || updateStatus.phase === 'installing'}
             onClick={async () => {
               setUpdateError(null);
-              if (updateInfo.isExe) {
+              if (updateStatus.phase === 'downloaded') {
+                const res = await window.anddy.app.installDownloadedUpdate();
+                if (!res.ok) setUpdateError(res.error || 'Install failed.');
+                return;
+              }
+              const targetUrl = updateStatus.downloadUrl || updateStatus.releaseUrl || '';
+              if (targetUrl && /\.exe(\?|$)/i.test(targetUrl)) {
                 const res = await window.anddy.app.downloadAndInstallUpdate(
-                  updateInfo.url,
-                  updateInfo.expectedSha256,
+                  targetUrl,
+                  updateStatus.expectedSha256,
                 );
                 if (!res.ok) {
                   setUpdateProgress(null);
                   setUpdateError(res.error || 'Update failed.');
                 }
-              } else {
-                void window.anddy.app.openExternal(updateInfo.url);
+              } else if (targetUrl) {
+                void window.anddy.app.openExternal(targetUrl);
               }
             }}
             title={
               updateError
                 ? `Update error: ${updateError} (click to retry)`
-                : updateProgress
-                  ? updateProgress.status
-                  : `Install ${assistantName} v${updateInfo.latestVersion} automatically`
+                : updateStatus.phase === 'downloaded'
+                  ? `v${updateStatus.latestVersion} verified & ready — click to restart & update now (also installs automatically on exit)`
+                  : updateStatus.progressStatus || updateProgress?.status || `Install ${assistantName} v${updateStatus.latestVersion}`
             }
           >
             <ArrowUpCircle size={13} />{' '}
-            {updateProgress ? (
+            {updateStatus.phase === 'downloading' ? (
               <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {updateProgress.status.includes('[') ? updateProgress.status : `${updateProgress.percent}%`}
+                {updateStatus.progressStatus || updateProgress?.status || `${updateStatus.progressPercent ?? 0}%`}
               </span>
+            ) : updateStatus.phase === 'installing' ? (
+              'Restarting...'
+            ) : updateStatus.phase === 'downloaded' ? (
+              `Restart & Update v${updateStatus.latestVersion}`
             ) : updateError ? (
               'Retry Update'
             ) : (
-              `Update v${updateInfo.latestVersion}`
+              `Update v${updateStatus.latestVersion}`
             )}
           </button>
         )}
