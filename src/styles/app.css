@@ -160,7 +160,10 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  background: radial-gradient(circle at 50% 0%, rgba(20, 184, 166, 0.06), transparent 45%), var(--bg-app);
+  background-color: var(--bg-app);
+  background-image: var(--chat-wallpaper, radial-gradient(circle at 50% 0%, rgba(20, 184, 166, 0.06), transparent 45%));
+  background-size: cover;
+  background-position: center;
 }
 
 .chat-scroll {

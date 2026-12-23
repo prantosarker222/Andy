@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   BookmarkPlus,
+  Bug,
   ExternalLink,
   Home,
   Loader2,
@@ -10,6 +11,8 @@ import {
   RefreshCw,
   Sparkles,
   Square,
+  Terminal,
+  Trash2,
 } from 'lucide-react';
 import type { ArtifactItem } from '../../shared/types';
 import { isMobileRuntime } from '../mobile/androidBridge';
@@ -59,8 +62,12 @@ export const InAppBrowserPane: React.FC<InAppBrowserPaneProps> = ({
   onSaveNote,
   onSendPrompt,
 }) => {
-  const [addressInput, setAddressInput] = useState(initialUrl || HOME_URL);
+  const [addressInput, setAddressInput] = useState(
+    initialUrl && initialUrl !== 'about:blank' ? initialUrl : HOME_URL,
+  );
   const [activeUrl, setActiveUrl] = useState(initialUrl || '');
+  const [webviewSrc, setWebviewSrc] = useState(initialUrl || '');
+  const lastSyncedUrlRef = useRef(initialUrl || '');
   const [previewHtml, setPreviewHtml] = useState('');
   const [previewKey, setPreviewKey] = useState(0);
   const [pageTitle, setPageTitle] = useState('');
@@ -70,21 +77,25 @@ export const InAppBrowserPane: React.FC<InAppBrowserPaneProps> = ({
   const [statusMsg, setStatusMsg] = useState('');
   const [recording, setRecording] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
+  const [consoleErrors, setConsoleErrors] = useState<
+    Array<{ id: string; level: 'warn' | 'error'; message: string; source?: string; line?: number; timestamp: number }>
+  >([]);
+  const [showConsole, setShowConsole] = useState(false);
   const webviewRef = useRef<ElectronWebviewEl | null>(null);
   const isDesktop = !isMobileRuntime();
 
   useEffect(() => {
-    if (initialUrl && initialUrl !== activeUrl) {
-      setPreviewHtml('');
-      setActiveUrl(initialUrl);
-      setAddressInput(initialUrl);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (!initialUrl || initialUrl === lastSyncedUrlRef.current) return;
+    lastSyncedUrlRef.current = initialUrl;
+    setPreviewHtml('');
+    setActiveUrl(initialUrl);
+    setWebviewSrc(initialUrl);
+    setAddressInput(initialUrl === 'about:blank' ? '' : initialUrl);
   }, [initialUrl]);
 
   useEffect(() => {
     const wv = webviewRef.current;
-    if (!wv || !isDesktop || previewHtml || !activeUrl) return;
+    if (!wv || !isDesktop || previewHtml || !webviewSrc) return;
 
     const syncNav = () => {
       try {
@@ -92,7 +103,9 @@ export const InAppBrowserPane: React.FC<InAppBrowserPaneProps> = ({
         setCanForward(wv.canGoForward());
         const current = wv.getURL();
         if (current) {
-          setAddressInput(current);
+          lastSyncedUrlRef.current = current;
+          setActiveUrl(current);
+          setAddressInput(current === 'about:blank' ? '' : current);
           onUrlChange(current);
         }
         const t = wv.getTitle();
@@ -113,7 +126,9 @@ export const InAppBrowserPane: React.FC<InAppBrowserPaneProps> = ({
     const onNavigate = (e: Event) => {
       const ev = e as Event & { url?: string };
       if (ev.url) {
-        setAddressInput(ev.url);
+        lastSyncedUrlRef.current = ev.url;
+        setActiveUrl(ev.url);
+        setAddressInput(ev.url === 'about:blank' ? '' : ev.url);
         onUrlChange(ev.url);
       }
       syncNav();
@@ -126,8 +141,31 @@ export const InAppBrowserPane: React.FC<InAppBrowserPaneProps> = ({
       const ev = e as Event & { errorCode?: number; errorDescription?: string; isMainFrame?: boolean };
       if (ev.isMainFrame && ev.errorCode && ev.errorCode !== -3) {
         setLoading(false);
-        setStatusMsg(`Load error (${ev.errorCode}): ${ev.errorDescription || 'Failed to load page'}`);
+        const msg = `Load error (${ev.errorCode}): ${ev.errorDescription || 'Failed to load page'}`;
+        setStatusMsg(msg);
+        setConsoleErrors((prev) => [
+          ...prev.slice(-39),
+          { id: `ce_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, level: 'error', message: msg, timestamp: Date.now() },
+        ]);
       }
+    };
+    const onConsoleMessage = (e: Event) => {
+      const ev = e as Event & { level?: number; message?: string; line?: number; sourceId?: string };
+      const lvl = Number(ev.level ?? 0);
+      if (lvl < 2) return;
+      const text = String(ev.message || '').trim();
+      if (!text) return;
+      setConsoleErrors((prev) => [
+        ...prev.slice(-39),
+        {
+          id: `ce_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          level: lvl >= 3 ? 'error' : 'warn',
+          message: text.slice(0, 600),
+          source: ev.sourceId ? String(ev.sourceId) : undefined,
+          line: typeof ev.line === 'number' && ev.line > 0 ? ev.line : undefined,
+          timestamp: Date.now(),
+        },
+      ]);
     };
 
     wv.addEventListener('did-start-loading', onStart);
@@ -136,6 +174,7 @@ export const InAppBrowserPane: React.FC<InAppBrowserPaneProps> = ({
     wv.addEventListener('did-navigate-in-page', onNavigate);
     wv.addEventListener('page-title-updated', onTitle);
     wv.addEventListener('did-fail-load', onFail);
+    wv.addEventListener('console-message', onConsoleMessage);
     return () => {
       wv.removeEventListener('did-start-loading', onStart);
       wv.removeEventListener('did-stop-loading', onStop);
@@ -143,16 +182,34 @@ export const InAppBrowserPane: React.FC<InAppBrowserPaneProps> = ({
       wv.removeEventListener('did-navigate-in-page', onNavigate);
       wv.removeEventListener('page-title-updated', onTitle);
       wv.removeEventListener('did-fail-load', onFail);
+      wv.removeEventListener('console-message', onConsoleMessage);
     };
-  }, [activeUrl, isDesktop, onUrlChange, previewHtml]);
+  }, [isDesktop, onUrlChange, previewHtml, webviewSrc]);
 
   const navigate = (rawTarget: string) => {
     const normalized = normalizeBrowserInput(rawTarget);
+    lastSyncedUrlRef.current = normalized;
     setPreviewHtml('');
     setStatusMsg('');
+    setConsoleErrors([]);
     setActiveUrl(normalized);
+    setWebviewSrc(normalized);
     setAddressInput(normalized);
     onUrlChange(normalized);
+  };
+
+  const sendConsoleErrorsToChat = async () => {
+    if (consoleErrors.length === 0) return;
+    const formatted = consoleErrors
+      .map(
+        (err, idx) =>
+          `${idx + 1}. [${err.level.toUpperCase()}] ${err.message}${err.source ? ` (${err.source}${err.line ? `:${err.line}` : ''})` : ''}`,
+      )
+      .join('\n');
+    await onSendPrompt(
+      `The In-App Browser captured these console errors/warnings on ${activeUrl || addressInput || 'the current page'}:\n\n\`\`\`\n${formatted}\n\`\`\`\n\nPlease diagnose the root cause in my project and fix the errors.`,
+    );
+    setStatusMsg('Sent console errors to chat for auto-fix.');
   };
 
   const extractCurrentPageText = async (): Promise<{ url: string; title: string; text: string }> => {
@@ -373,7 +430,102 @@ export const InAppBrowserPane: React.FC<InAppBrowserPaneProps> = ({
         >
           {recording ? <Loader2 size={10} className="spin" /> : <Play size={10} />} Record
         </button>
+        <button
+          type="button"
+          className="btn btn-sm"
+          style={{
+            height: 22,
+            fontSize: 10.5,
+            borderColor: consoleErrors.some((c) => c.level === 'error')
+              ? 'rgba(239,68,68,0.55)'
+              : undefined,
+            color: consoleErrors.some((c) => c.level === 'error') ? '#fca5a5' : undefined,
+          }}
+          title="Toggle captured browser console warnings & errors"
+          onClick={() => setShowConsole((v) => !v)}
+        >
+          <Terminal size={10} /> Console ({consoleErrors.length})
+        </button>
+        {consoleErrors.length > 0 && (
+          <button
+            type="button"
+            className="btn btn-danger btn-sm"
+            style={{ height: 22, fontSize: 10.5 }}
+            title={`Send captured console errors to ${assistantName} to fix`}
+            onClick={() => void sendConsoleErrorsToChat()}
+          >
+            <Bug size={10} /> Fix Errors
+          </button>
+        )}
       </div>
+
+      {showConsole && (
+        <div
+          style={{
+            maxHeight: 150,
+            overflowY: 'auto',
+            background: '#080b12',
+            borderBottom: '1px solid var(--border-subtle)',
+            padding: 6,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--text-muted)' }}>
+            <span>Captured Console ({consoleErrors.length})</span>
+            <div style={{ display: 'flex', gap: 4 }}>
+              {consoleErrors.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ height: 18, fontSize: 10, padding: '0 6px' }}
+                    onClick={() => void sendConsoleErrorsToChat()}
+                  >
+                    Send to Chat
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ height: 18, fontSize: 10, padding: '0 6px' }}
+                    onClick={() => setConsoleErrors([])}
+                  >
+                    <Trash2 size={9} /> Clear
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+          {consoleErrors.length === 0 ? (
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+              No console warnings or errors captured yet.
+            </div>
+          ) : (
+            consoleErrors.map((err) => (
+              <div
+                key={err.id}
+                style={{
+                  fontSize: 10.5,
+                  fontFamily: 'var(--font-mono)',
+                  color: err.level === 'error' ? '#fca5a5' : '#fcd34d',
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word',
+                  borderLeft: `2px solid ${err.level === 'error' ? '#ef4444' : '#f59e0b'}`,
+                  paddingLeft: 6,
+                }}
+              >
+                {err.message}
+                {err.source && (
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    {' '}({err.source.split('/').pop()}{err.line ? `:${err.line}` : ''})
+                  </span>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
 
       {loading && (
         <div
@@ -420,11 +572,11 @@ export const InAppBrowserPane: React.FC<InAppBrowserPaneProps> = ({
             srcDoc={previewHtml}
             style={{ width: '100%', height: '100%', border: 'none' }}
           />
-        ) : activeUrl.trim() ? (
+        ) : webviewSrc.trim() ? (
           isDesktop ? (
             <webview
               ref={webviewRef as React.RefObject<HTMLElement>}
-              src={activeUrl.trim()}
+              src={webviewSrc.trim()}
               partition="persist:andy-browser"
               allowpopups={false}
               style={{ width: '100%', height: '100%', border: 'none', flex: 1 }}
@@ -433,7 +585,7 @@ export const InAppBrowserPane: React.FC<InAppBrowserPaneProps> = ({
             <iframe
               key={previewKey}
               title={`${assistantName} Browser`}
-              src={activeUrl.trim()}
+              src={webviewSrc.trim()}
               style={{ width: '100%', height: '100%', border: 'none' }}
             />
           )

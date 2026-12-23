@@ -350,6 +350,9 @@ export interface ScheduledJob {
   name: string;
   prompt: string;
   intervalMinutes: number;
+  scheduleKind?: 'interval' | 'cron' | 'once';
+  cronExpression?: string;
+  runAt?: number;
   enabled: boolean;
   lastRunAt?: number;
   lastSummary?: string;
@@ -438,6 +441,10 @@ export interface McpServerConfig {
   command?: string;
   args?: string[];
   url?: string;
+  env?: Record<string, string>;
+  category?: string;
+  description?: string;
+  accountLabel?: string;
   enabled: boolean;
 }
 
@@ -540,6 +547,8 @@ export interface TelemetrySummaryItem {
   totalCompletionTokens: number;
   avgLatencyMs: number;
   lastUsedAt: number;
+  estimatedCostUsd?: number;
+  todayCostUsd?: number;
 }
 
 export interface RagHit {
@@ -606,6 +615,18 @@ export interface AnddySettings {
   autoUpdateEnabled?: boolean;
   autoInstallOnQuit?: boolean;
   linkOpenBehavior?: 'in_app' | 'external';
+  plannerProfileId?: string;
+  executorProfileId?: string;
+  guardrailsEnabled?: boolean;
+  blockedCommandPatterns?: string[];
+  postEditHookCommand?: string;
+  desktopControlEnabled?: boolean;
+  ttsProvider?: 'auto' | 'openai' | 'edge' | 'browser';
+  ttsVoice?: string;
+  accentColor?: string;
+  fontSizePx?: number;
+  chatWallpaper?: string;
+  dailyBudgetUsd?: number;
 }
 
 export type UpdatePhase =
@@ -842,6 +863,47 @@ export type ChatStreamEvent =
       error: string;
     };
 
+export type BackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'killed';
+
+export interface BackgroundTaskInfo {
+  id: string;
+  label: string;
+  command: string;
+  cwd: string;
+  status: BackgroundTaskStatus;
+  exitCode?: number;
+  startedAt: number;
+  finishedAt?: number;
+  outputTail: string;
+}
+
+export type SwarmWorkerStatus = 'running' | 'completed' | 'error';
+
+export interface SwarmWorkerInfo {
+  id: string;
+  name: string;
+  role: string;
+  task: string;
+  status: SwarmWorkerStatus;
+  workspacePath: string;
+  branchName?: string;
+  summary?: string;
+  startedAt: number;
+  finishedAt?: number;
+}
+
+export interface SwarmMessage {
+  id: string;
+  sender: string;
+  text: string;
+  timestamp: number;
+}
+
+export interface SwarmState {
+  workers: SwarmWorkerInfo[];
+  messages: SwarmMessage[];
+}
+
 export interface AnddyApi {
   window: {
     minimize: () => Promise<void>;
@@ -853,6 +915,8 @@ export interface AnddyApi {
   };
   dialog: {
     pickTextFile: () => Promise<ChatAttachment | null>;
+    readFileAttachment: (filePath: string) => Promise<ChatAttachment | null>;
+    getPathForFile: (file: File) => string;
     pickFolder: () => Promise<string | null>;
     exportMarkdown: (title: string, markdown: string) => Promise<boolean>;
     exportJson: (title: string, jsonText: string) => Promise<boolean>;
@@ -867,6 +931,10 @@ export interface AnddyApi {
   voice: {
     getOfflineStatus: () => Promise<OfflineVoiceStatus>;
     installOffline: () => Promise<OfflineVoiceStatus>;
+    synthesize: (
+      text: string,
+      opts?: { voice?: string; language?: 'bn' | 'en' | 'auto' },
+    ) => Promise<{ ok: boolean; audioBase64?: string; mimeType?: string; provider?: string; error?: string }>;
   };
   mcp: {
     listTools: (server: McpServerConfig) => Promise<{
@@ -927,6 +995,11 @@ export interface AnddyApi {
     rename: (id: string, title: string) => Promise<ChatSession | null>;
     togglePin: (id: string) => Promise<ChatSession | null>;
     delete: (id: string) => Promise<void>;
+    fork: (chatId: string, upToMessageId: string) => Promise<ChatSession | null>;
+    search: (
+      query: string,
+      limit?: number,
+    ) => Promise<Array<{ chatId: string; title: string; role: string; updatedAt: number; snippet: string }>>;
   };
   tasks: {
     list: () => Promise<TaskItem[]>;
@@ -973,7 +1046,14 @@ export interface AnddyApi {
   };
   automations: {
     list: () => Promise<ScheduledJob[]>;
-    add: (input: { name: string; prompt: string; intervalMinutes: number }) => Promise<ScheduledJob[]>;
+    add: (input: {
+      name: string;
+      prompt: string;
+      intervalMinutes: number;
+      scheduleKind?: 'interval' | 'cron' | 'once';
+      cronExpression?: string;
+      runAt?: number;
+    }) => Promise<ScheduledJob[]>;
     toggle: (id: string) => Promise<ScheduledJob[]>;
     runNow: (id: string) => Promise<ScheduledJob[]>;
     delete: (id: string) => Promise<ScheduledJob[]>;
@@ -1057,6 +1137,23 @@ export interface AnddyApi {
       summaryMarkdown: string;
       error?: string;
     }>;
+  };
+  bgTasks: {
+    list: () => Promise<BackgroundTaskInfo[]>;
+    start: (command: string, label?: string) => Promise<BackgroundTaskInfo>;
+    getOutput: (taskId: string) => Promise<{ ok: boolean; task?: BackgroundTaskInfo; output: string; error?: string }>;
+    sendInput: (taskId: string, input: string) => Promise<{ ok: boolean; error?: string }>;
+    kill: (taskId: string) => Promise<{ ok: boolean; task?: BackgroundTaskInfo; error?: string }>;
+    clearFinished: () => Promise<BackgroundTaskInfo[]>;
+    onUpdated: (cb: (tasks: BackgroundTaskInfo[]) => void) => () => void;
+  };
+  swarm: {
+    getState: () => Promise<SwarmState>;
+    postMessage: (sender: string, text: string) => Promise<SwarmState>;
+    mergeWorker: (workerId: string) => Promise<{ ok: boolean; message: string; state: SwarmState }>;
+    discardWorker: (workerId: string) => Promise<{ ok: boolean; message: string; state: SwarmState }>;
+    clear: () => Promise<SwarmState>;
+    onUpdated: (cb: (state: SwarmState) => void) => () => void;
   };
   app: {
     getVersion: () => Promise<string>;

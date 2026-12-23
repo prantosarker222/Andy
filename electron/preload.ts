@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type {
   AgentMode,
   AnddyApi,
@@ -30,6 +30,14 @@ const api: AnddyApi = {
   },
   dialog: {
     pickTextFile: () => ipcRenderer.invoke('dialog:pickTextFile'),
+    readFileAttachment: (filePath: string) => ipcRenderer.invoke('dialog:readFileAttachment', filePath),
+    getPathForFile: (file: File) => {
+      try {
+        return webUtils.getPathForFile(file);
+      } catch {
+        return '';
+      }
+    },
     pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
     exportMarkdown: (title, markdown) => ipcRenderer.invoke('dialog:exportMarkdown', title, markdown),
     exportJson: (title, jsonText) => ipcRenderer.invoke('dialog:exportJson', title, jsonText),
@@ -44,6 +52,8 @@ const api: AnddyApi = {
   voice: {
     getOfflineStatus: () => ipcRenderer.invoke('voice:getOfflineStatus'),
     installOffline: () => ipcRenderer.invoke('voice:installOffline'),
+    synthesize: (text: string, opts?: { voice?: string; language?: 'bn' | 'en' | 'auto' }) =>
+      ipcRenderer.invoke('voice:synthesize', text, opts),
   },
   mcp: {
     listTools: (server: McpServerConfig) => ipcRenderer.invoke('mcp:listTools', server),
@@ -81,6 +91,8 @@ const api: AnddyApi = {
     rename: (id: string, title: string) => ipcRenderer.invoke('chats:rename', id, title),
     togglePin: (id: string) => ipcRenderer.invoke('chats:togglePin', id),
     delete: (id: string) => ipcRenderer.invoke('chats:delete', id),
+    fork: (chatId: string, upToMessageId: string) => ipcRenderer.invoke('chats:fork', chatId, upToMessageId),
+    search: (query: string, limit?: number) => ipcRenderer.invoke('chats:search', query, limit),
   },
   tasks: {
     list: () => ipcRenderer.invoke('tasks:list'),
@@ -119,8 +131,14 @@ const api: AnddyApi = {
   },
   automations: {
     list: () => ipcRenderer.invoke('automations:list'),
-    add: (input: { name: string; prompt: string; intervalMinutes: number }) =>
-      ipcRenderer.invoke('automations:add', input),
+    add: (input: {
+      name: string;
+      prompt: string;
+      intervalMinutes: number;
+      scheduleKind?: 'interval' | 'cron' | 'once';
+      cronExpression?: string;
+      runAt?: number;
+    }) => ipcRenderer.invoke('automations:add', input),
     toggle: (id: string) => ipcRenderer.invoke('automations:toggle', id),
     runNow: (id: string) => ipcRenderer.invoke('automations:runNow', id),
     delete: (id: string) => ipcRenderer.invoke('automations:delete', id),
@@ -200,6 +218,23 @@ const api: AnddyApi = {
   },
   recorder: {
     recordSession: (url: string) => ipcRenderer.invoke('recorder:recordSession', url),
+  },
+  bgTasks: {
+    list: () => ipcRenderer.invoke('bgTasks:list'),
+    start: (command: string, label?: string) => ipcRenderer.invoke('bgTasks:start', command, label),
+    getOutput: (taskId: string) => ipcRenderer.invoke('bgTasks:getOutput', taskId),
+    sendInput: (taskId: string, input: string) => ipcRenderer.invoke('bgTasks:sendInput', taskId, input),
+    kill: (taskId: string) => ipcRenderer.invoke('bgTasks:kill', taskId),
+    clearFinished: () => ipcRenderer.invoke('bgTasks:clearFinished'),
+    onUpdated: (cb) => subscribe('bgTasks:updated', cb),
+  },
+  swarm: {
+    getState: () => ipcRenderer.invoke('swarm:getState'),
+    postMessage: (sender: string, text: string) => ipcRenderer.invoke('swarm:postMessage', sender, text),
+    mergeWorker: (workerId: string) => ipcRenderer.invoke('swarm:mergeWorker', workerId),
+    discardWorker: (workerId: string) => ipcRenderer.invoke('swarm:discardWorker', workerId),
+    clear: () => ipcRenderer.invoke('swarm:clear'),
+    onUpdated: (cb) => subscribe('swarm:updated', cb),
   },
   app: {
     getVersion: () => ipcRenderer.invoke('app:getVersion'),

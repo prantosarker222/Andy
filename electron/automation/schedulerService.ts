@@ -1,5 +1,6 @@
 import type { ChatStreamEvent, ScheduledJob } from '../../shared/types';
 import { AnddyStore } from '../storage/store';
+import { matchesCronAt, validateCronExpression } from './cronMatcher';
 
 export class AutomationSchedulerService {
   private store: AnddyStore;
@@ -7,6 +8,7 @@ export class AutomationSchedulerService {
   private emit: (event: ChatStreamEvent) => void;
   private notifyFn?: (title: string, body: string) => void;
   private timers = new Map<string, ReturnType<typeof setInterval>>();
+  private cronTickTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     store: AnddyStore,
@@ -24,16 +26,43 @@ export class AutomationSchedulerService {
     await this.refreshTimers();
   }
 
+  async checkDueJobs(now = new Date()): Promise<void> {
+    const jobs = await this.store.listAutomations();
+    const nowMs = now.getTime();
+    const nowMinute = Math.floor(nowMs / 60000);
+    for (const j of jobs) {
+      if (!j.enabled) continue;
+      if (j.scheduleKind === 'cron' && j.cronExpression) {
+        const lastMin = j.lastRunAt ? Math.floor(j.lastRunAt / 60000) : -1;
+        if (lastMin !== nowMinute && matchesCronAt(j.cronExpression, now)) {
+          await this.runNow(j.id);
+        }
+      } else if (j.scheduleKind === 'once' && typeof j.runAt === 'number' && nowMs >= j.runAt) {
+        await this.runNow(j.id);
+      }
+    }
+  }
+
   async refreshTimers(): Promise<void> {
     this.stopAll();
     const jobs = await this.store.listAutomations();
+    let needsMasterTick = false;
     for (const j of jobs) {
       if (!j.enabled) continue;
+      if (j.scheduleKind === 'cron' || j.scheduleKind === 'once') {
+        needsMasterTick = true;
+        continue;
+      }
       const ms = Math.max(1, j.intervalMinutes) * 60 * 1000;
       const handle = setInterval(() => {
         void this.runNow(j.id);
       }, ms);
       this.timers.set(j.id, handle);
+    }
+    if (needsMasterTick) {
+      this.cronTickTimer = setInterval(() => {
+        void this.checkDueJobs(new Date());
+      }, 30000);
     }
   }
 
@@ -42,9 +71,24 @@ export class AutomationSchedulerService {
       clearInterval(h);
     }
     this.timers.clear();
+    if (this.cronTickTimer) {
+      clearInterval(this.cronTickTimer);
+      this.cronTickTimer = null;
+    }
   }
 
-  async addAutomation(input: { name: string; prompt: string; intervalMinutes: number }): Promise<ScheduledJob[]> {
+  async addAutomation(input: {
+    name: string;
+    prompt: string;
+    intervalMinutes: number;
+    scheduleKind?: 'interval' | 'cron' | 'once';
+    cronExpression?: string;
+    runAt?: number;
+  }): Promise<ScheduledJob[]> {
+    if (input.scheduleKind === 'cron') {
+      const check = validateCronExpression(input.cronExpression || '');
+      if (!check.ok) throw new Error(check.error || 'Invalid cron expression.');
+    }
     const jobs = await this.store.addAutomation(input);
     await this.refreshTimers();
     this.emit({ type: 'automations_updated', jobs });
@@ -80,12 +124,16 @@ export class AutomationSchedulerService {
 
     const updated: ScheduledJob = {
       ...job,
+      enabled: job.scheduleKind === 'once' ? false : job.enabled,
       lastRunAt: Date.now(),
       lastSummary: summary.slice(0, 400),
     };
     const next = [...jobs];
     next[idx] = updated;
     await this.store.saveAutomations(next);
+    if (job.scheduleKind === 'once') {
+      await this.refreshTimers();
+    }
     this.emit({ type: 'automations_updated', jobs: next });
     this.notifyFn?.(`Andy Automation: ${updated.name}`, updated.lastSummary || 'Completed');
     return next;

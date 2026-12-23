@@ -23,13 +23,208 @@ import {
 } from '../../shared/types';
 import { useAnddyStore } from '../state/useAnddyStore';
 
-const MCP_PRESETS: Array<{ name: string; command: string; args: string[] }> = [
-  { name: 'Filesystem', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '.'] },
-  { name: 'Fetch Web', command: 'npx', args: ['-y', '@modelcontextprotocol/server-fetch'] },
-  { name: 'Memory', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'] },
-  { name: 'GitHub', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'] },
-  { name: 'Playwright', command: 'npx', args: ['-y', '@playwright/mcp@latest'] },
+interface MarketplacePluginPreset {
+  name: string;
+  category: 'Dev' | 'Productivity' | 'Design' | 'Database' | 'Web' | 'Cloud';
+  description: string;
+  command: string;
+  args: string[];
+  envKeys?: string[];
+}
+
+const MCP_PRESETS: MarketplacePluginPreset[] = [
+  {
+    name: 'Filesystem',
+    category: 'Dev',
+    description: 'Read, write, and search local files inside your workspace.',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-filesystem', '.'],
+  },
+  {
+    name: 'GitHub',
+    category: 'Dev',
+    description: 'Issues, PRs, repos, commits, and code search on GitHub.',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-github'],
+    envKeys: ['GITHUB_PERSONAL_ACCESS_TOKEN'],
+  },
+  {
+    name: 'Playwright',
+    category: 'Web',
+    description: 'Browser automation, DOM inspection, and UI testing.',
+    command: 'npx',
+    args: ['-y', '@playwright/mcp@latest'],
+  },
+  {
+    name: 'Fetch Web',
+    category: 'Web',
+    description: 'Fetch and convert web pages to clean Markdown.',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-fetch'],
+  },
+  {
+    name: 'Memory',
+    category: 'Productivity',
+    description: 'Persistent knowledge graph memory across sessions.',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-memory'],
+  },
+  {
+    name: 'Notion',
+    category: 'Productivity',
+    description: 'Search, read, and update Notion pages and databases.',
+    command: 'npx',
+    args: ['-y', '@notionhq/notion-mcp-server'],
+    envKeys: ['NOTION_API_KEY'],
+  },
+  {
+    name: 'Linear',
+    category: 'Productivity',
+    description: 'Manage Linear issues, projects, cycles, and comments.',
+    command: 'npx',
+    args: ['-y', '@linear/mcp'],
+    envKeys: ['LINEAR_API_KEY'],
+  },
+  {
+    name: 'Slack',
+    category: 'Productivity',
+    description: 'Read channels, search messages, and post to Slack.',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-slack'],
+    envKeys: ['SLACK_BOT_TOKEN', 'SLACK_TEAM_ID'],
+  },
+  {
+    name: 'Google Drive',
+    category: 'Productivity',
+    description: 'Search and read Google Drive files and Docs.',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-gdrive'],
+    envKeys: ['GDRIVE_CREDENTIALS_PATH'],
+  },
+  {
+    name: 'Supabase',
+    category: 'Database',
+    description: 'Query tables, inspect schemas, and manage Supabase.',
+    command: 'npx',
+    args: ['-y', '@supabase/mcp-server-supabase'],
+    envKeys: ['SUPABASE_ACCESS_TOKEN'],
+  },
+  {
+    name: 'PostgreSQL',
+    category: 'Database',
+    description: 'Inspect schema and run read-only SQL queries on Postgres.',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-postgres', 'postgresql://user:pass@localhost:5432/db'],
+  },
+  {
+    name: 'Stripe',
+    category: 'Cloud',
+    description: 'Customers, invoices, subscriptions, and payment links.',
+    command: 'npx',
+    args: ['-y', '@stripe/mcp'],
+    envKeys: ['STRIPE_SECRET_KEY'],
+  },
+  {
+    name: 'Cloudflare',
+    category: 'Cloud',
+    description: 'Manage Workers, KV, D1, R2, and DNS via Cloudflare API.',
+    command: 'npx',
+    args: ['-y', '@cloudflare/mcp-server-cloudflare'],
+    envKeys: ['CLOUDFLARE_API_TOKEN'],
+  },
+  {
+    name: 'Figma',
+    category: 'Design',
+    description: 'Inspect Figma frames, styles, tokens, and turn designs into code.',
+    command: 'npx',
+    args: ['-y', 'figma-developer-mcp'],
+    envKeys: ['FIGMA_API_KEY'],
+  },
+  {
+    name: 'Canva',
+    category: 'Design',
+    description: 'Create, edit, resize, and brand-check Canva designs.',
+    command: 'npx',
+    args: ['-y', 'mcp-remote', 'https://mcp.canva.com/mcp'],
+  },
+  {
+    name: 'Google Sheets',
+    category: 'Productivity',
+    description: 'Read, write, append, and format Google Sheets spreadsheets.',
+    command: 'npx',
+    args: ['-y', 'mcp-google-sheets'],
+    envKeys: ['GOOGLE_APPLICATION_CREDENTIALS'],
+  },
+  {
+    name: 'Gmail',
+    category: 'Productivity',
+    description: 'Search, read, draft, and send emails via Gmail.',
+    command: 'npx',
+    args: ['-y', '@gongrzhe/server-gmail-autoauth-mcp'],
+  },
+  {
+    name: 'Google Calendar',
+    category: 'Productivity',
+    description: 'List, create, update, and check availability on Google Calendar.',
+    command: 'npx',
+    args: ['-y', '@cocal/google-calendar-mcp'],
+    envKeys: ['GOOGLE_OAUTH_CREDENTIALS'],
+  },
+  {
+    name: 'Obsidian',
+    category: 'Productivity',
+    description: 'Search, read, and edit notes inside your local Obsidian vault.',
+    command: 'npx',
+    args: ['-y', 'mcp-obsidian'],
+    envKeys: ['OBSIDIAN_API_KEY'],
+  },
+  {
+    name: 'Zapier',
+    category: 'Productivity',
+    description: 'Automate workflows across thousands of apps via Zapier MCP.',
+    command: 'npx',
+    args: ['-y', 'mcp-remote', 'https://mcp.zapier.com/api/mcp/s/YOUR_KEY/mcp'],
+  },
+  {
+    name: 'Vercel',
+    category: 'Cloud',
+    description: 'Deploy projects, inspect logs, and manage env vars on Vercel.',
+    command: 'npx',
+    args: ['-y', 'mcp-remote', 'https://mcp.vercel.com'],
+  },
+  {
+    name: 'Netlify',
+    category: 'Cloud',
+    description: 'Manage Netlify sites, deploys, builds, and environment variables.',
+    command: 'npx',
+    args: ['-y', '@netlify/mcp'],
+    envKeys: ['NETLIFY_PERSONAL_ACCESS_TOKEN'],
+  },
+  {
+    name: 'Railway',
+    category: 'Cloud',
+    description: 'Deploy, configure, and monitor services & databases on Railway.',
+    command: 'npx',
+    args: ['-y', '@railway/mcp-server'],
+    envKeys: ['RAILWAY_API_TOKEN'],
+  },
+  {
+    name: 'Context7',
+    category: 'Dev',
+    description: 'Fetch up-to-date library docs and code examples directly in chat.',
+    command: 'npx',
+    args: ['-y', '@upstash/context7-mcp@latest'],
+  },
+  {
+    name: 'Chrome DevTools',
+    category: 'Web',
+    description: 'Inspect console, network, DOM, and performance traces in Chrome.',
+    command: 'npx',
+    args: ['-y', 'chrome-devtools-mcp@latest'],
+  },
 ];
+
+const MCP_CATEGORIES = ['All', 'Dev', 'Productivity', 'Design', 'Database', 'Web', 'Cloud'] as const;
 
 export const SettingsModal: React.FC = () => {
   const { settings, showSettings, setShowSettings, saveSettings, setShowCommandPalette, toggleTheme, toggleAlwaysOnTop } =
@@ -60,6 +255,12 @@ export const SettingsModal: React.FC = () => {
   const [mcpArgs, setMcpArgs] = useState('-y @modelcontextprotocol/server-filesystem .');
   const [mcpUrl, setMcpUrl] = useState('');
   const [mcpInspectResult, setMcpInspectResult] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [mcpSearch, setMcpSearch] = useState('');
+  const [mcpCategory, setMcpCategory] = useState<(typeof MCP_CATEGORIES)[number]>('All');
+  const [expandedMcpEnv, setExpandedMcpEnv] = useState<Record<string, boolean>>({});
+  const [revealedMcpEnv, setRevealedMcpEnv] = useState<Record<string, boolean>>({});
+  const [newEnvKey, setNewEnvKey] = useState<Record<string, string>>({});
+  const [newEnvVal, setNewEnvVal] = useState<Record<string, string>>({});
   const [localModels, setLocalModels] = useState<DiscoveredLocalModelInfo[]>([]);
   const [scanningLocal, setScanningLocal] = useState(false);
   const [companionStatus, setCompanionStatus] = useState<CompanionBridgeStatus | null>(null);
@@ -415,6 +616,123 @@ export const SettingsModal: React.FC = () => {
               </select>
             </label>
 
+            <div
+              style={{
+                padding: 12,
+                borderRadius: 10,
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-elevated)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+              }}
+            >
+              <div style={{ fontWeight: 600, fontSize: 13 }}>Theme & Wallpaper Studio</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)', minWidth: 88 }}>Accent Color</span>
+                {[
+                  ['Teal', '#14b8a6'],
+                  ['Blue', '#3b82f6'],
+                  ['Violet', '#a855f7'],
+                  ['Emerald', '#22c55e'],
+                  ['Amber', '#f59e0b'],
+                  ['Rose', '#ec4899'],
+                ].map(([label, hex]) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    title={label}
+                    onClick={() => setDraft({ ...draft, accentColor: hex })}
+                    style={{
+                      width: 22,
+                      height: 22,
+                      borderRadius: '50%',
+                      background: hex,
+                      border:
+                        (draft.accentColor || '#14b8a6').toLowerCase() === hex.toLowerCase()
+                          ? '2px solid #fff'
+                          : '1px solid rgba(255,255,255,0.2)',
+                      cursor: 'pointer',
+                    }}
+                  />
+                ))}
+                <input
+                  type="color"
+                  title="Custom accent color"
+                  value={draft.accentColor || '#14b8a6'}
+                  onChange={(e) => setDraft({ ...draft, accentColor: e.target.value })}
+                  style={{ width: 28, height: 24, border: 'none', background: 'transparent', cursor: 'pointer' }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ height: 24, fontSize: 11 }}
+                  onClick={() => setDraft({ ...draft, accentColor: '' })}
+                >
+                  Reset
+                </button>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)', minWidth: 88 }}>Font Size</span>
+                <input
+                  type="range"
+                  min={12}
+                  max={17}
+                  step={0.5}
+                  value={draft.fontSizePx ?? 13.5}
+                  onChange={(e) => setDraft({ ...draft, fontSizePx: Number(e.target.value) })}
+                  style={{ flex: 1, maxWidth: 200 }}
+                />
+                <span style={{ fontSize: 12, fontFamily: 'var(--font-mono)' }}>
+                  {draft.fontSizePx ?? 13.5}px
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)', minWidth: 88 }}>Wallpaper</span>
+                <select
+                  className="select"
+                  value={
+                    ['none', 'aurora', 'midnight', 'emerald', 'sunset'].includes(draft.chatWallpaper || 'none')
+                      ? draft.chatWallpaper || 'none'
+                      : 'custom'
+                  }
+                  onChange={(e) => {
+                    if (e.target.value !== 'custom') setDraft({ ...draft, chatWallpaper: e.target.value });
+                  }}
+                >
+                  <option value="none">Default Clean</option>
+                  <option value="aurora">Aurora Glow</option>
+                  <option value="midnight">Midnight Grid</option>
+                  <option value="emerald">Emerald Mist</option>
+                  <option value="sunset">Sunset Horizon</option>
+                  {!/^(none|aurora|midnight|emerald|sunset)$/.test(draft.chatWallpaper || 'none') && (
+                    <option value="custom">Custom Image</option>
+                  )}
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={async () => {
+                    const att = await window.anddy.dialog.pickTextFile();
+                    if (att?.kind === 'image' && att.dataUrl) {
+                      setDraft({ ...draft, chatWallpaper: att.dataUrl });
+                    }
+                  }}
+                >
+                  Upload Image
+                </button>
+                {(draft.chatWallpaper && draft.chatWallpaper !== 'none') && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setDraft({ ...draft, chatWallpaper: 'none' })}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 320 }}>
               <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Default Link Open Behavior</span>
               <select
@@ -485,7 +803,7 @@ export const SettingsModal: React.FC = () => {
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.2.3'}</strong>
+                Installed Version: <strong>v{appVersion || '1.3.0'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -764,6 +1082,14 @@ export const SettingsModal: React.FC = () => {
               />
               Auto-Start Safe Git Branch Sandbox before file edits (in Git repos)
             </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={draft.desktopControlEnabled ?? true}
+                onChange={(e) => setDraft({ ...draft, desktopControlEnabled: e.target.checked })}
+              />
+              Enable Windows Native Desktop Control (focus windows, mouse click, keyboard typing — requires approval unless Auto-Approve is on)
+            </label>
             {(draft.modelPool ?? []).some((m) => m.role === 'embed') && (
               <label style={{ display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 360 }}>
                 <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>RAG Embedding Model</span>
@@ -783,6 +1109,89 @@ export const SettingsModal: React.FC = () => {
                 </select>
               </label>
             )}
+
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 6 }}>Safety Guardrails & Tool Hooks</div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={draft.guardrailsEnabled ?? true}
+                onChange={(e) => setDraft({ ...draft, guardrailsEnabled: e.target.checked })}
+              />
+              Enable built-in destructive command guardrails (blocks format / diskpart / root-delete even with Auto-Approve)
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                Custom Blocked Command Regex Rules (one per line)
+              </span>
+              <textarea
+                className="input"
+                style={{ height: 58, padding: 8, fontFamily: 'var(--font-mono)', fontSize: 11.5, resize: 'vertical' }}
+                placeholder={'e.g.\ndrop\\s+database\nnpm\\s+publish'}
+                value={(draft.blockedCommandPatterns ?? []).join('\n')}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    blockedCommandPatterns: e.target.value
+                      .split(/\r?\n/)
+                      .map((line) => line.trim())
+                      .filter(Boolean),
+                  })
+                }
+              />
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                Post-Edit Hook Command (runs after write_file / edit_file; supports <code>{'{{file}}'}</code>)
+              </span>
+              <input
+                className="input"
+                style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
+                placeholder="e.g. npx tsc --noEmit"
+                value={draft.postEditHookCommand ?? ''}
+                onChange={(e) => setDraft({ ...draft, postEditHookCommand: e.target.value })}
+              />
+            </label>
+
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 6 }}>Two-Model Plan / Execute Split</div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: -8 }}>
+              Use a stronger reasoning model for planning (`Plan` mode) and a faster/cheaper model for execution (`Agent` / `Goal` mode).
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Planner Model (Plan Mode)</span>
+                <select
+                  className="select"
+                  value={draft.plannerProfileId ?? ''}
+                  onChange={(e) =>
+                    setDraft({ ...draft, plannerProfileId: e.target.value || undefined })
+                  }
+                >
+                  <option value="">Default (Active Model)</option>
+                  {draft.profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.model})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Executor Model (Agent / Goal Mode)</span>
+                <select
+                  className="select"
+                  value={draft.executorProfileId ?? ''}
+                  onChange={(e) =>
+                    setDraft({ ...draft, executorProfileId: e.target.value || undefined })
+                  }
+                >
+                  <option value="">Default (Active Model)</option>
+                  {draft.profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.model})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
 
             <div style={{ fontWeight: 600, fontSize: 14, marginTop: 6 }}>Per-Role Model Pinning</div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
@@ -903,6 +1312,70 @@ export const SettingsModal: React.FC = () => {
               />
               Enable Hands-Free Voice Mode by default (auto-send on silence + read replies aloud)
             </label>
+
+            <div style={{ fontWeight: 600, fontSize: 14, marginTop: 4 }}>
+              Natural AI Voice Output (TTS)
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>TTS Provider</span>
+                <select
+                  className="select"
+                  value={draft.ttsProvider ?? 'auto'}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      ttsProvider: e.target.value as 'auto' | 'openai' | 'edge' | 'browser',
+                    })
+                  }
+                >
+                  <option value="auto">Auto (OpenAI / Edge Neural / Browser)</option>
+                  <option value="openai">OpenAI TTS (tts-1)</option>
+                  <option value="edge">Edge Neural TTS (Bangla/English)</option>
+                  <option value="browser">Browser Built-in (Offline)</option>
+                </select>
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Preferred Voice</span>
+                <select
+                  className="select"
+                  value={draft.ttsVoice ?? ''}
+                  onChange={(e) => setDraft({ ...draft, ttsVoice: e.target.value })}
+                >
+                  <option value="">Auto (Bangla Nabanita / English Aria)</option>
+                  <option value="bn-BD-NabanitaNeural">Bangla Female (bn-BD-NabanitaNeural)</option>
+                  <option value="bn-BD-PradeepNeural">Bangla Male (bn-BD-PradeepNeural)</option>
+                  <option value="en-US-AriaNeural">English Female (en-US-AriaNeural)</option>
+                  <option value="en-US-GuyNeural">English Male (en-US-GuyNeural)</option>
+                  <option value="nova">OpenAI — nova</option>
+                  <option value="alloy">OpenAI — alloy</option>
+                  <option value="shimmer">OpenAI — shimmer</option>
+                  <option value="onyx">OpenAI — onyx</option>
+                </select>
+              </label>
+            </div>
+            <div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={async () => {
+                  const sample = 'Hello! আমি আপনার Andy অ্যাসিস্ট্যান্ট। Voice test complete.';
+                  const res = await window.anddy.voice.synthesize(sample, {
+                    voice: draft.ttsVoice,
+                    language: 'auto',
+                  });
+                  if (res.ok && res.audioBase64) {
+                    const audio = new Audio(`data:${res.mimeType || 'audio/mpeg'};base64,${res.audioBase64}`);
+                    await audio.play().catch(() => {});
+                  } else if ('speechSynthesis' in window) {
+                    window.speechSynthesis.cancel();
+                    window.speechSynthesis.speak(new SpeechSynthesisUtterance(sample));
+                  }
+                }}
+              >
+                Test Voice
+              </button>
+            </div>
 
             <div style={{ fontWeight: 600, fontSize: 14, marginTop: 4 }}>
               Phone ↔ PC Companion Bridge (QR Pairing)
@@ -1216,13 +1689,21 @@ export const SettingsModal: React.FC = () => {
                     githubPat: '',
                     companionToken: '',
                     telegramBotToken: '',
+                    mcpServers: (draft.mcpServers ?? []).map((s) =>
+                      s.env
+                        ? {
+                            ...s,
+                            env: Object.fromEntries(Object.keys(s.env).map((k) => [k, ''])),
+                          }
+                        : s,
+                    ),
                     profiles: draft.profiles.map((p) => ({ ...p, apiKey: '' })),
                   };
                   await window.anddy.dialog.exportJson(
                     'andy-settings-backup',
                     JSON.stringify(safeExport, null, 2),
                   );
-                  setDataMsg('Exported settings backup as JSON (API keys & tokens stripped for safety).');
+                  setDataMsg('Exported settings backup as JSON (API keys, MCP tokens & secrets stripped).');
                 }}
               >
                 Export Settings (No Secrets)
@@ -1244,6 +1725,7 @@ export const SettingsModal: React.FC = () => {
                       githubPat: draft.githubPat,
                       companionToken: draft.companionToken,
                       telegramBotToken: draft.telegramBotToken,
+                      mcpServers: draft.mcpServers,
                     });
                     setDataMsg('Imported non-secret settings into draft. Click Save Settings to apply.');
                   } catch (err) {
@@ -1276,6 +1758,60 @@ export const SettingsModal: React.FC = () => {
                 </button>
               </div>
             </div>
+            {(() => {
+              const totalCost = telemetry.reduce((acc, t) => acc + (t.estimatedCostUsd ?? 0), 0);
+              const todayCost = telemetry.reduce((acc, t) => acc + (t.todayCostUsd ?? 0), 0);
+              const budget = draft.dailyBudgetUsd ?? 0;
+              const overBudget = budget > 0 && todayCost >= budget;
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      flexWrap: 'wrap',
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      background: overBudget ? 'rgba(239,68,68,0.14)' : 'var(--bg-elevated)',
+                      border: `1px solid ${overBudget ? 'rgba(239,68,68,0.45)' : 'var(--border-subtle)'}`,
+                    }}
+                  >
+                    <div style={{ display: 'flex', gap: 14, fontSize: 12 }}>
+                      <span>
+                        Today Est. Spend:{' '}
+                        <strong style={{ color: overBudget ? '#fca5a5' : 'var(--teal)' }}>
+                          ${todayCost.toFixed(4)}
+                        </strong>
+                      </span>
+                      <span>
+                        Total Est. Spend: <strong>${totalCost.toFixed(4)}</strong>
+                      </span>
+                    </div>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
+                      <span style={{ color: 'var(--text-secondary)' }}>Daily Budget Alert (USD):</span>
+                      <input
+                        className="input"
+                        type="number"
+                        min={0}
+                        step={0.5}
+                        style={{ width: 78, height: 24, fontSize: 11.5 }}
+                        value={budget}
+                        onChange={(e) =>
+                          setDraft({ ...draft, dailyBudgetUsd: Math.max(0, Number(e.target.value) || 0) })
+                        }
+                      />
+                    </label>
+                  </div>
+                  {overBudget && (
+                    <div style={{ fontSize: 12, color: '#fca5a5' }}>
+                      Daily budget alert reached (${todayCost.toFixed(4)} / ${budget.toFixed(2)}). Consider switching to a faster/free local model!
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             {telemetry.length === 0 ? (
               <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                 No model telemetry recorded yet. Stats appear automatically after chatting.
@@ -1287,7 +1823,7 @@ export const SettingsModal: React.FC = () => {
                     key={t.profileId}
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: '2fr 1fr 1fr 1fr 1fr',
+                      gridTemplateColumns: '2fr 0.8fr 0.7fr 0.8fr 0.8fr 0.9fr',
                       gap: 8,
                       padding: '6px 10px',
                       borderRadius: 8,
@@ -1303,6 +1839,9 @@ export const SettingsModal: React.FC = () => {
                     <span style={{ color: t.errors > 0 ? '#fca5a5' : 'var(--teal)' }}>{t.errors} err</span>
                     <span>{Math.round((t.totalPromptTokens + t.totalCompletionTokens) / 1000)}k tok</span>
                     <span>{t.avgLatencyMs} ms</span>
+                    <span style={{ color: 'var(--teal)', fontFamily: 'var(--font-mono)' }}>
+                      ${(t.estimatedCostUsd ?? 0).toFixed(4)}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -1310,33 +1849,133 @@ export const SettingsModal: React.FC = () => {
           </div>
         ) : tab === 'mcp' ? (
           <div style={{ flex: 1, padding: 20, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ fontWeight: 600, fontSize: 14 }}>Model Context Protocol (MCP) Servers</div>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>Plugin Marketplace & MCP Service Connections</div>
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-              Connect external Stdio commands or HTTP JSON-RPC MCP servers so {draft.assistantName?.trim() || 'Andy'} can automatically discover and invoke their tools.
+              Install curated MCP plugins in 1 click, configure encrypted API keys / OAuth tokens per plugin, or connect any custom Stdio / HTTP server.
             </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>1-Click Presets:</span>
-              {MCP_PRESETS.map((preset) => (
-                <button
-                  key={preset.name}
-                  className="pill-btn"
-                  style={{ height: 24, fontSize: 11 }}
-                  onClick={() => {
-                    const entry: McpServerConfig = {
-                      id: `mcp_${preset.name.toLowerCase().replace(/[^a-z0-9]/g, '')}_${Date.now().toString(36).slice(-4)}`,
-                      name: preset.name,
-                      transport: 'stdio',
-                      command: preset.command,
-                      args: preset.args,
-                      enabled: true,
-                    };
-                    setDraft({ ...draft, mcpServers: [...(draft.mcpServers ?? []), entry] });
-                  }}
-                >
-                  <Plus size={11} /> {preset.name}
-                </button>
-              ))}
+
+            <div
+              style={{
+                padding: 12,
+                borderRadius: 10,
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-elevated)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+              }}
+            >
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, minWidth: 180, height: 30, fontSize: 12 }}
+                  placeholder="Search plugins (GitHub, Notion, Slack, Supabase...)"
+                  value={mcpSearch}
+                  onChange={(e) => setMcpSearch(e.target.value)}
+                />
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                  {MCP_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      className={`pill-btn ${mcpCategory === cat ? 'active' : ''}`}
+                      style={{ height: 26, fontSize: 11 }}
+                      onClick={() => setMcpCategory(cat)}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 8 }}>
+                {MCP_PRESETS.filter((preset) => {
+                  if (mcpCategory !== 'All' && preset.category !== mcpCategory) return false;
+                  const q = mcpSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    preset.name.toLowerCase().includes(q) ||
+                    preset.description.toLowerCase().includes(q) ||
+                    preset.category.toLowerCase().includes(q)
+                  );
+                }).map((preset) => {
+                  const installed = (draft.mcpServers ?? []).some(
+                    (s) => s.name.toLowerCase() === preset.name.toLowerCase(),
+                  );
+                  return (
+                    <div
+                      key={preset.name}
+                      style={{
+                        padding: 10,
+                        borderRadius: 8,
+                        border: `1px solid ${installed ? 'rgba(20,184,166,0.45)' : 'var(--border-subtle)'}`,
+                        background: 'var(--bg-surface)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                        <strong style={{ fontSize: 12.5 }}>{preset.name}</strong>
+                        <span className="badge" style={{ fontSize: 10 }}>{preset.category}</span>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.35, flex: 1 }}>
+                        {preset.description}
+                      </div>
+                      {preset.envKeys && preset.envKeys.length > 0 && (
+                        <div style={{ fontSize: 10.5, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                          Env: {preset.envKeys.join(', ')}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${installed ? '' : 'btn-primary'}`}
+                        style={{ height: 26, fontSize: 11.5 }}
+                        title={installed ? 'Click to add another account instance for this plugin' : 'Install plugin'}
+                        onClick={() => {
+                          const existingCount = (draft.mcpServers ?? []).filter(
+                            (s) => s.name.toLowerCase() === preset.name.toLowerCase(),
+                          ).length;
+                          const id = `mcp_${preset.name.toLowerCase().replace(/[^a-z0-9]/g, '')}_${Date.now().toString(36).slice(-4)}`;
+                          const initialEnv: Record<string, string> = {};
+                          for (const key of preset.envKeys ?? []) {
+                            initialEnv[key] = '';
+                          }
+                          const entry: McpServerConfig = {
+                            id,
+                            name: preset.name,
+                            category: preset.category,
+                            description: preset.description,
+                            ...(existingCount > 0 ? { accountLabel: `account-${existingCount + 1}` } : {}),
+                            transport: 'stdio',
+                            command: preset.command,
+                            args: preset.args,
+                            ...(Object.keys(initialEnv).length > 0 ? { env: initialEnv } : {}),
+                            enabled: true,
+                          };
+                          setDraft({ ...draft, mcpServers: [...(draft.mcpServers ?? []), entry] });
+                          if (preset.envKeys && preset.envKeys.length > 0 || existingCount > 0) {
+                            setExpandedMcpEnv((prev) => ({ ...prev, [id]: true }));
+                          }
+                        }}
+                      >
+                        {installed ? (
+                          <>
+                            <CheckCircle2 size={11} color="var(--teal)" /> + Add Account
+                          </>
+                        ) : (
+                          <>
+                            <Plus size={11} /> Install
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
+
+            <div style={{ fontWeight: 600, fontSize: 13 }}>Add Custom MCP Server</div>
             <div
               style={{
                 padding: 12,
@@ -1414,12 +2053,26 @@ export const SettingsModal: React.FC = () => {
               </div>
             </div>
 
+            <div style={{ fontWeight: 600, fontSize: 13 }}>
+              Installed Plugins & Servers ({(draft.mcpServers ?? []).length})
+            </div>
             {(draft.mcpServers ?? []).length === 0 ? (
-              <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>No MCP servers configured yet.</div>
+              <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>No MCP plugins installed yet.</div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {(draft.mcpServers ?? []).map((srv) => {
                   const res = mcpInspectResult[srv.id];
+                  const envObj = srv.env ?? {};
+                  const envEntries = Object.entries(envObj);
+                  const envExpanded = Boolean(expandedMcpEnv[srv.id]);
+                  const updateSrvEnv = (nextEnv: Record<string, string>) =>
+                    setDraft({
+                      ...draft,
+                      mcpServers: (draft.mcpServers ?? []).map((item) =>
+                        item.id === srv.id ? { ...item, env: nextEnv } : item,
+                      ),
+                    });
+
                   return (
                     <div
                       key={srv.id}
@@ -1432,7 +2085,7 @@ export const SettingsModal: React.FC = () => {
                         gap: 6,
                       }}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         <input
                           type="checkbox"
                           checked={srv.enabled}
@@ -1446,9 +2099,38 @@ export const SettingsModal: React.FC = () => {
                           }
                         />
                         <strong style={{ fontSize: 13 }}>{srv.name}</strong>
-                        <span style={{ fontSize: 11, color: 'var(--text-muted)', flex: 1 }}>
+                        {srv.accountLabel && (
+                          <span className="badge" style={{ fontSize: 10, color: 'var(--teal)' }}>
+                            {srv.accountLabel}
+                          </span>
+                        )}
+                        {srv.category && (
+                          <span className="badge" style={{ fontSize: 10 }}>{srv.category}</span>
+                        )}
+                        <span
+                          style={{
+                            fontSize: 11,
+                            color: 'var(--text-muted)',
+                            flex: 1,
+                            minWidth: 140,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
                           {srv.transport === 'stdio' ? `${srv.command} ${(srv.args ?? []).join(' ')}` : srv.url}
                         </span>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() =>
+                            setExpandedMcpEnv((prev) => ({ ...prev, [srv.id]: !prev[srv.id] }))
+                          }
+                        >
+                          {srv.transport === 'http'
+                            ? `Headers / Tokens (${envEntries.length})`
+                            : `Env / Tokens (${envEntries.length})`}
+                        </button>
                         <button
                           className="btn btn-sm"
                           onClick={async () => {
@@ -1482,6 +2164,121 @@ export const SettingsModal: React.FC = () => {
                           <Trash2 size={13} />
                         </button>
                       </div>
+
+                      {envExpanded && (
+                        <div
+                          style={{
+                            marginTop: 4,
+                            padding: 10,
+                            borderRadius: 6,
+                            background: 'var(--bg-elevated)',
+                            border: '1px solid var(--border-subtle)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 6,
+                          }}
+                        >
+                          <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 2 }}>
+                            <span style={{ fontSize: 11, color: 'var(--text-secondary)', minWidth: 110 }}>Account Label:</span>
+                            <input
+                              className="input"
+                              style={{ width: 180, height: 24, fontSize: 11.5 }}
+                              placeholder="e.g. personal / work"
+                              value={srv.accountLabel ?? ''}
+                              onChange={(e) =>
+                                setDraft({
+                                  ...draft,
+                                  mcpServers: (draft.mcpServers ?? []).map((item) =>
+                                    item.id === srv.id
+                                      ? { ...item, accountLabel: e.target.value.trim() || undefined }
+                                      : item,
+                                  ),
+                                })
+                              }
+                            />
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                            {srv.transport === 'http'
+                              ? 'HTTP request headers & Bearer tokens (e.g. Authorization: Bearer ..., encrypted locally on save):'
+                              : 'Environment variables & OAuth/API tokens (encrypted locally on save):'}
+                          </div>
+                          {envEntries.map(([k, v]) => {
+                            const revealKey = `${srv.id}:${k}`;
+                            const shown = Boolean(revealedMcpEnv[revealKey]);
+                            return (
+                              <div key={k} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                <code style={{ fontSize: 11, minWidth: 160, color: 'var(--teal)' }}>{k}</code>
+                                <input
+                                  className="input"
+                                  style={{ flex: 1, height: 26, fontSize: 11.5 }}
+                                  type={shown ? 'text' : 'password'}
+                                  placeholder={`Enter ${k}...`}
+                                  value={v}
+                                  onChange={(e) => updateSrvEnv({ ...envObj, [k]: e.target.value })}
+                                />
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  title={shown ? 'Hide value' : 'Show value'}
+                                  onClick={() =>
+                                    setRevealedMcpEnv((prev) => ({ ...prev, [revealKey]: !prev[revealKey] }))
+                                  }
+                                >
+                                  {shown ? <EyeOff size={12} /> : <Eye size={12} />}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  title={`Remove ${k}`}
+                                  onClick={() => {
+                                    const next = { ...envObj };
+                                    delete next[k];
+                                    updateSrvEnv(next);
+                                  }}
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              </div>
+                            );
+                          })}
+                          <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
+                            <input
+                              className="input"
+                              style={{ width: 170, height: 26, fontSize: 11.5, fontFamily: 'var(--font-mono)' }}
+                              placeholder={srv.transport === 'http' ? 'Header (e.g. Authorization)' : 'ENV_VAR_NAME'}
+                              value={newEnvKey[srv.id] ?? ''}
+                              onChange={(e) =>
+                                setNewEnvKey((prev) => ({ ...prev, [srv.id]: e.target.value }))
+                              }
+                            />
+                            <input
+                              className="input"
+                              style={{ flex: 1, height: 26, fontSize: 11.5 }}
+                              type="password"
+                              placeholder={srv.transport === 'http' ? 'Bearer ... / header value' : 'Token / value'}
+                              value={newEnvVal[srv.id] ?? ''}
+                              onChange={(e) =>
+                                setNewEnvVal((prev) => ({ ...prev, [srv.id]: e.target.value }))
+                              }
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ height: 26 }}
+                              onClick={() => {
+                                const k = (newEnvKey[srv.id] ?? '').trim();
+                                if (!k) return;
+                                updateSrvEnv({ ...envObj, [k]: newEnvVal[srv.id] ?? '' });
+                                setNewEnvKey((prev) => ({ ...prev, [srv.id]: '' }));
+                                setNewEnvVal((prev) => ({ ...prev, [srv.id]: '' }));
+                              }}
+                            >
+                              <Plus size={11} /> Add
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                       {res && (
                         <div style={{ fontSize: 11.5, color: res.ok ? 'var(--teal)' : '#fca5a5' }}>{res.text}</div>
                       )}

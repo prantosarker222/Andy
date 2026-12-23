@@ -29,6 +29,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  BackgroundTaskInfo,
   EventTriggerKind,
   GitSandboxStatus,
   GitWorkspaceStatus,
@@ -37,6 +38,7 @@ import type {
   ProjectSearchMatch,
   RagHit,
   RagIndexStats,
+  SwarmState,
   TelemetrySummaryItem,
   WorkflowStep,
   WorkflowStepKind,
@@ -118,12 +120,17 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
   const [dirEntries, setDirEntries] = useState<WorkspaceEntry[]>([]);
 
   // Terminal state
-  const [termMode, setTermMode] = useState<'pty' | 'quick'>('pty');
+  const [termMode, setTermMode] = useState<'pty' | 'quick' | 'bg'>('pty');
   const [termCmd, setTermCmd] = useState('');
   const [termCwd, setTermCwd] = useState('');
   const [termRunning, setTermRunning] = useState(false);
   const [termLive, setTermLive] = useState('');
   const [termLogs, setTermLogs] = useState<Array<{ cmd: string; exitCode: number; output: string }>>([]);
+  const [bgTasks, setBgTasks] = useState<BackgroundTaskInfo[]>([]);
+  const [bgCmd, setBgCmd] = useState('');
+  const [bgLabel, setBgLabel] = useState('');
+  const [bgExpandedId, setBgExpandedId] = useState<string | null>(null);
+  const [bgInputs, setBgInputs] = useState<Record<string, string>>({});
 
   // RAG & Event Triggers state
   const [ragStats, setRagStats] = useState<RagIndexStats | null>(null);
@@ -141,9 +148,22 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
 
   useEffect(() => {
     void window.anddy.workspace.getTerminalCwd().then(setTermCwd).catch(() => {});
-    return window.anddy.workspace.onTerminalOutput((chunk) => {
+    const unsubTerm = window.anddy.workspace.onTerminalOutput((chunk) => {
       setTermLive((prev) => (prev + chunk).slice(-16000));
     });
+    void window.anddy.bgTasks.list().then(setBgTasks).catch(() => {});
+    const unsubBg = window.anddy.bgTasks.onUpdated((list) => {
+      setBgTasks(list);
+    });
+    void window.anddy.swarm.getState().then(setSwarmState).catch(() => {});
+    const unsubSwarm = window.anddy.swarm.onUpdated((st) => {
+      setSwarmState(st);
+    });
+    return () => {
+      unsubTerm();
+      unsubBg();
+      unsubSwarm();
+    };
   }, []);
 
   // Skills state
@@ -185,6 +205,10 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
   const [autoName, setAutoName] = useState('');
   const [autoPrompt, setAutoPrompt] = useState('');
   const [autoInterval, setAutoInterval] = useState('60');
+  const [autoKind, setAutoKind] = useState<'interval' | 'cron' | 'once'>('interval');
+  const [autoCron, setAutoCron] = useState('0 9 * * *');
+  const [autoRunAt, setAutoRunAt] = useState('');
+  const [autoError, setAutoError] = useState('');
 
   // Git, Checkpoints, File Search & Recorder state
   const [gitStatus, setGitStatus] = useState<GitWorkspaceStatus | null>(null);
@@ -197,6 +221,9 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
   const [gitMsg, setGitMsg] = useState<string>('');
   const [sandboxStatus, setSandboxStatus] = useState<GitSandboxStatus | null>(null);
   const [sandboxBusy, setSandboxBusy] = useState(false);
+  const [swarmState, setSwarmState] = useState<SwarmState>({ workers: [], messages: [] });
+  const [swarmPost, setSwarmPost] = useState('');
+  const [swarmBusyId, setSwarmBusyId] = useState<string | null>(null);
   const [checkpoints, setCheckpoints] = useState<WorkspaceCheckpointSummary[]>([]);
   const [ckptLabel, setCkptLabel] = useState('');
   const [fileSearchQ, setFileSearchQ] = useState('');
@@ -328,13 +355,42 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
   const handleAddAutomation = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!autoPrompt.trim()) return;
-    await addAutomation({
-      name: autoName.trim() || 'Recurring Task',
-      prompt: autoPrompt.trim(),
-      intervalMinutes: Math.max(1, Number(autoInterval) || 60),
-    });
-    setAutoName('');
-    setAutoPrompt('');
+    setAutoError('');
+    try {
+      if (autoKind === 'once') {
+        const parsedMs = autoRunAt ? new Date(autoRunAt).getTime() : Date.now() + 10 * 60 * 1000;
+        if (!Number.isFinite(parsedMs)) {
+          setAutoError('Please pick a valid date & time.');
+          return;
+        }
+        await addAutomation({
+          name: autoName.trim() || 'One-Shot Timer',
+          prompt: autoPrompt.trim(),
+          intervalMinutes: 1,
+          scheduleKind: 'once',
+          runAt: parsedMs,
+        });
+      } else if (autoKind === 'cron') {
+        await addAutomation({
+          name: autoName.trim() || 'Cron Task',
+          prompt: autoPrompt.trim(),
+          intervalMinutes: 60,
+          scheduleKind: 'cron',
+          cronExpression: autoCron.trim(),
+        });
+      } else {
+        await addAutomation({
+          name: autoName.trim() || 'Recurring Task',
+          prompt: autoPrompt.trim(),
+          intervalMinutes: Math.max(1, Number(autoInterval) || 60),
+          scheduleKind: 'interval',
+        });
+      }
+      setAutoName('');
+      setAutoPrompt('');
+    } catch (err) {
+      setAutoError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const tabs: Array<{ id: DrawerTab; label: string; icon: React.ReactNode; count?: number }> = [
@@ -1225,6 +1281,18 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
               >
                 Command Logs
               </button>
+              <button
+                className={`pill-btn ${termMode === 'bg' ? 'active' : ''}`}
+                style={{ height: 22, fontSize: 11 }}
+                onClick={() => setTermMode('bg')}
+              >
+                Bg Tasks
+                {bgTasks.filter((t) => t.status === 'running').length > 0 && (
+                  <span className="badge" style={{ marginLeft: 4 }}>
+                    {bgTasks.filter((t) => t.status === 'running').length}
+                  </span>
+                )}
+              </button>
             </div>
             <span style={{ fontSize: 10.5, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {termCwd || settings?.workingDirectory}
@@ -1232,6 +1300,152 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
           </div>
           {termMode === 'pty' ? (
             <XtermTerminalPanel />
+          ) : termMode === 'bg' ? (
+            <>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const cmd = bgCmd.trim();
+                  if (!cmd) return;
+                  const created = await window.anddy.bgTasks.start(cmd, bgLabel.trim() || undefined);
+                  setBgCmd('');
+                  setBgLabel('');
+                  setBgExpandedId(created.id);
+                }}
+                style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 6, borderBottom: '1px solid var(--border-subtle)' }}
+              >
+                <input
+                  className="input"
+                  style={{ fontSize: 11.5 }}
+                  placeholder="Optional label (e.g. Dev Server)"
+                  value={bgLabel}
+                  onChange={(e) => setBgLabel(e.target.value)}
+                />
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    className="input"
+                    style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: 11.5 }}
+                    placeholder="Background PowerShell command..."
+                    value={bgCmd}
+                    onChange={(e) => setBgCmd(e.target.value)}
+                  />
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={!bgCmd.trim()}>
+                    <Play size={12} /> Start
+                  </button>
+                  {bgTasks.some((t) => t.status !== 'running') && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      title="Clear completed, failed, and killed tasks"
+                      onClick={() => {
+                        void window.anddy.bgTasks.clearFinished().then(setBgTasks);
+                      }}
+                    >
+                      Clear Done
+                    </button>
+                  )}
+                </div>
+              </form>
+              <div className="drawer-list">
+                {bgTasks.length === 0 && (
+                  <div style={{ padding: 12, fontSize: 12, color: 'var(--text-muted)' }}>
+                    No background tasks yet. Start a dev server or long command above (or let {assistantName} run one).
+                  </div>
+                )}
+                {bgTasks.map((t) => {
+                  const isExp = bgExpandedId === t.id;
+                  const statusColor =
+                    t.status === 'running'
+                      ? 'var(--teal)'
+                      : t.status === 'completed'
+                        ? 'var(--success)'
+                        : t.status === 'killed'
+                          ? 'var(--warning)'
+                          : 'var(--danger)';
+                  return (
+                    <div key={t.id} className="drawer-card" style={{ cursor: 'default' }}>
+                      <div
+                        style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, cursor: 'pointer' }}
+                        onClick={() => setBgExpandedId(isExp ? null : t.id)}
+                      >
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontSize: 12, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {t.label}
+                          </div>
+                          <code style={{ fontSize: 10.5, color: 'var(--text-muted)', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {t.command}
+                          </code>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                          <span className="badge" style={{ color: statusColor, fontSize: 10 }}>
+                            {t.status}
+                            {typeof t.exitCode === 'number' ? ` (${t.exitCode})` : ''}
+                          </span>
+                          {t.status === 'running' && (
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              style={{ padding: '2px 6px', fontSize: 10.5 }}
+                              title="Kill task"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void window.anddy.bgTasks.kill(t.id);
+                              }}
+                            >
+                              <Square size={10} /> Kill
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {isExp && (
+                        <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          <pre
+                            style={{
+                              margin: 0,
+                              padding: 6,
+                              borderRadius: 6,
+                              background: 'var(--bg-app)',
+                              fontSize: 10.5,
+                              fontFamily: 'var(--font-mono)',
+                              whiteSpace: 'pre-wrap',
+                              wordBreak: 'break-word',
+                              color: 'var(--text-secondary)',
+                              maxHeight: 200,
+                              overflowY: 'auto',
+                            }}
+                          >
+                            {t.outputTail || '(no output yet)'}
+                          </pre>
+                          {t.status === 'running' && (
+                            <form
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                const val = bgInputs[t.id] ?? '';
+                                if (!val.trim()) return;
+                                await window.anddy.bgTasks.sendInput(t.id, val);
+                                setBgInputs((prev) => ({ ...prev, [t.id]: '' }));
+                              }}
+                              style={{ display: 'flex', gap: 5 }}
+                            >
+                              <input
+                                className="input"
+                                style={{ flex: 1, height: 26, fontSize: 11, fontFamily: 'var(--font-mono)' }}
+                                placeholder="Send stdin input..."
+                                value={bgInputs[t.id] ?? ''}
+                                onChange={(e) => setBgInputs((prev) => ({ ...prev, [t.id]: e.target.value }))}
+                              />
+                              <button type="submit" className="btn btn-sm" style={{ height: 26, fontSize: 11 }}>
+                                Send
+                              </button>
+                            </form>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
           ) : (
             <>
               <form
@@ -1457,16 +1671,69 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
                 value={autoName}
                 onChange={(e) => setAutoName(e.target.value)}
               />
+              <select
+                className="select"
+                style={{ height: 28, fontSize: 11.5 }}
+                value={autoKind}
+                onChange={(e) => setAutoKind(e.target.value as 'interval' | 'cron' | 'once')}
+              >
+                <option value="interval">Interval</option>
+                <option value="cron">Cron</option>
+                <option value="once">One-Shot</option>
+              </select>
+            </div>
+            {autoKind === 'interval' ? (
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Every</span>
+                <input
+                  className="input"
+                  style={{ width: 68, height: 26 }}
+                  type="number"
+                  min="1"
+                  value={autoInterval}
+                  onChange={(e) => setAutoInterval(e.target.value)}
+                  title="Run every N minutes"
+                />
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>minutes</span>
+              </div>
+            ) : autoKind === 'cron' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <input
+                  className="input"
+                  style={{ height: 26, fontFamily: 'var(--font-mono)', fontSize: 11.5 }}
+                  placeholder="0 9 * * * (min hour dom mon dow)"
+                  value={autoCron}
+                  onChange={(e) => setAutoCron(e.target.value)}
+                />
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                  {[
+                    ['Hourly', '0 * * * *'],
+                    ['Daily 9 AM', '0 9 * * *'],
+                    ['Weekdays 9 AM', '0 9 * * 1-5'],
+                  ].map(([lbl, expr]) => (
+                    <button
+                      key={lbl}
+                      type="button"
+                      className="pill-btn"
+                      style={{ height: 20, fontSize: 10 }}
+                      onClick={() => setAutoCron(expr)}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
               <input
                 className="input"
-                style={{ width: 64, height: 28 }}
-                type="number"
-                min="1"
-                value={autoInterval}
-                onChange={(e) => setAutoInterval(e.target.value)}
-                title="Run every N minutes"
+                type="datetime-local"
+                style={{ height: 26, fontSize: 11.5 }}
+                value={autoRunAt}
+                onChange={(e) => setAutoRunAt(e.target.value)}
+                title="Run once at this local date/time (defaults to 10 min from now)"
               />
-            </div>
+            )}
+            {autoError && <div style={{ fontSize: 11, color: '#fca5a5' }}>{autoError}</div>}
             <div style={{ display: 'flex', gap: 6 }}>
               <input
                 className="input"
@@ -1501,7 +1768,12 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
                   </div>
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3 }}>
-                  Every {job.intervalMinutes}m · {job.prompt}
+                  {job.scheduleKind === 'cron' && job.cronExpression
+                    ? `Cron: ${job.cronExpression}`
+                    : job.scheduleKind === 'once' && job.runAt
+                      ? `Once: ${new Date(job.runAt).toLocaleString()}`
+                      : `Every ${job.intervalMinutes}m`}{' '}
+                  · {job.prompt}
                 </div>
                 {job.lastSummary && (
                   <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 3 }}>{job.lastSummary}</div>
@@ -2124,6 +2396,152 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
               {gitMsg}
             </div>
           )}
+
+          <div
+            style={{
+              padding: 8,
+              borderRadius: 8,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-elevated)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600 }}>
+                Multi-Agent Swarm & Worktrees ({swarmState.workers.length})
+              </span>
+              {(swarmState.workers.length > 0 || swarmState.messages.length > 0) && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ height: 20, fontSize: 10, padding: '0 6px' }}
+                  onClick={() => void window.anddy.swarm.clear()}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            {swarmState.workers.length === 0 ? (
+              <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                No swarm workers yet. Ask {assistantName} to run parallel workers with <code>run_swarm</code>.
+              </div>
+            ) : (
+              swarmState.workers.map((w) => (
+                <div
+                  key={w.id}
+                  style={{
+                    padding: 6,
+                    borderRadius: 6,
+                    background: 'var(--bg-app)',
+                    border: '1px solid var(--border-subtle)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                    fontSize: 11,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <span style={{ fontWeight: 600 }}>
+                      @{w.name} <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>({w.role})</span>
+                    </span>
+                    <span
+                      className="badge"
+                      style={{
+                        fontSize: 9.5,
+                        color: w.status === 'running' ? 'var(--teal)' : w.status === 'completed' ? 'var(--success)' : 'var(--danger)',
+                      }}
+                    >
+                      {w.status}
+                    </span>
+                  </div>
+                  {w.branchName && (
+                    <div style={{ fontSize: 10, color: 'var(--teal)', fontFamily: 'var(--font-mono)' }}>
+                      worktree: {w.branchName}
+                    </div>
+                  )}
+                  {w.summary && (
+                    <div style={{ fontSize: 10.5, color: 'var(--text-secondary)', maxHeight: 54, overflow: 'hidden' }}>
+                      {w.summary}
+                    </div>
+                  )}
+                  {w.branchName && w.status !== 'running' && (
+                    <div style={{ display: 'flex', gap: 5 }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        style={{ height: 22, fontSize: 10.5 }}
+                        disabled={swarmBusyId === w.id}
+                        onClick={async () => {
+                          setSwarmBusyId(w.id);
+                          try {
+                            const r = await window.anddy.swarm.mergeWorker(w.id);
+                            setSwarmState(r.state);
+                            setGitMsg(r.message);
+                            await refreshGit();
+                          } finally {
+                            setSwarmBusyId(null);
+                          }
+                        }}
+                      >
+                        Merge
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ height: 22, fontSize: 10.5 }}
+                        disabled={swarmBusyId === w.id}
+                        onClick={async () => {
+                          setSwarmBusyId(w.id);
+                          try {
+                            const r = await window.anddy.swarm.discardWorker(w.id);
+                            setSwarmState(r.state);
+                            setGitMsg(r.message);
+                            await refreshGit();
+                          } finally {
+                            setSwarmBusyId(null);
+                          }
+                        }}
+                      >
+                        Discard
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+            {swarmState.messages.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 110, overflowY: 'auto', borderTop: '1px solid var(--border-subtle)', paddingTop: 5 }}>
+                {swarmState.messages.slice(-8).map((msg) => (
+                  <div key={msg.id} style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>
+                    <strong style={{ color: 'var(--teal)' }}>@{msg.sender}:</strong> {msg.text}
+                  </div>
+                ))}
+              </div>
+            )}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!swarmPost.trim()) return;
+                const next = await window.anddy.swarm.postMessage('user', swarmPost.trim());
+                setSwarmState(next);
+                setSwarmPost('');
+              }}
+              style={{ display: 'flex', gap: 5 }}
+            >
+              <input
+                className="input"
+                style={{ flex: 1, height: 25, fontSize: 11 }}
+                placeholder="Post to swarm board..."
+                value={swarmPost}
+                onChange={(e) => setSwarmPost(e.target.value)}
+              />
+              <button type="submit" className="btn btn-sm" style={{ height: 25, fontSize: 10.5 }} disabled={!swarmPost.trim()}>
+                Post
+              </button>
+            </form>
+          </div>
 
           <div
             style={{

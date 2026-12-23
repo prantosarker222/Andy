@@ -53,11 +53,15 @@ import { countPoolByRole, probeModelPoolHealth, syncModelPoolFromProfile } from 
 import { discoverLocalModels } from './llm/localDiscovery';
 import { getOfflineWhisperStatus, installOfflineWhisper } from './llm/offlineWhisper';
 import { transcribeAudioWithApi, type VoiceLanguage } from './llm/speechToText';
+import { synthesizeSpeech } from './llm/textToSpeech';
 import { SiteMonitorService } from './monitor/siteMonitor';
 import { extractDocumentText } from './parsers/docReader';
+import { isMediaExtension, readMediaFile } from './parsers/mediaReader';
 import { migrateLegacyLocalStateSync } from './storage/legacyMigration';
 import { AnddyStore } from './storage/store';
 import { InteractiveShellManager } from './terminal/interactiveShell';
+import { BackgroundTaskManager } from './terminal/backgroundTaskManager';
+import { SwarmManager } from './swarm/swarmManager';
 import { checkSystemDoctor, installDoctorTool } from './system/doctor';
 import { AutoUpdaterService } from './system/autoUpdater';
 import { searchProjectText } from './workspace/projectSearch';
@@ -81,6 +85,8 @@ let monitorService: SiteMonitorService;
 let schedulerService: AutomationSchedulerService;
 let watcherService: EventWatcherService;
 let interactiveShell: InteractiveShellManager;
+let bgTaskManager: BackgroundTaskManager;
+let swarmManager: SwarmManager;
 let companionServer: CompanionBridgeServer;
 let telegramBot: TelegramBotService;
 let workflowService: WorkflowChainService;
@@ -610,6 +616,86 @@ function registerIpc() {
     return flag;
   });
 
+  const readAttachmentFromFilePath = async (filePath: string): Promise<ChatAttachment | null> => {
+    const cleanPath = String(filePath ?? '').trim();
+    if (!cleanPath) return null;
+    const stat = await fs.stat(cleanPath);
+    if (!stat.isFile()) return null;
+    const ext = path.extname(cleanPath).toLowerCase();
+    const imageMimeMap: Record<string, string> = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.bmp': 'image/bmp',
+    };
+    if (imageMimeMap[ext]) {
+      if (stat.size > 15 * 1024 * 1024) {
+        return {
+          name: path.basename(cleanPath),
+          content: `[Image too large to attach (${(stat.size / (1024 * 1024)).toFixed(1)} MB > 15 MB limit): ${cleanPath}]`,
+          kind: 'text' as const,
+        };
+      }
+      const buf = await fs.readFile(cleanPath);
+      const mimeType = imageMimeMap[ext];
+      return {
+        name: path.basename(cleanPath),
+        content: '[Image attached]',
+        kind: 'image' as const,
+        mimeType,
+        dataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
+      };
+    }
+    if (ext === '.pdf' || ext === '.docx' || ext === '.pptx' || ext === '.xlsx' || ext === '.csv' || ext === '.tsv') {
+      const extracted = await extractDocumentText(cleanPath);
+      return {
+        name: path.basename(cleanPath),
+        content: extracted.text.slice(0, 32000) || '[Empty document]',
+        kind: 'text' as const,
+      };
+    }
+    if (isMediaExtension(ext)) {
+      const s = await store.getSettings();
+      const media = await readMediaFile(cleanPath, s, app.getPath('userData'));
+      return {
+        name: path.basename(cleanPath),
+        content: media.text.slice(0, 32000) || '[Empty media]',
+        kind: 'text' as const,
+      };
+    }
+    if (stat.size > 5 * 1024 * 1024) {
+      return {
+        name: path.basename(cleanPath),
+        content: `[File too large to attach as text (${(stat.size / (1024 * 1024)).toFixed(1)} MB) — ask Andy to inspect it via path: ${cleanPath}]`,
+        kind: 'text' as const,
+      };
+    }
+    const buf = await fs.readFile(cleanPath);
+    if (buf.subarray(0, 4096).includes(0)) {
+      return {
+        name: path.basename(cleanPath),
+        content: `[Binary file attached by path: ${cleanPath} (${stat.size} bytes) — use tools to inspect if needed]`,
+        kind: 'text' as const,
+      };
+    }
+    const content = buf.toString('utf8');
+    return {
+      name: path.basename(cleanPath),
+      content: content.slice(0, 24000),
+      kind: 'text' as const,
+    };
+  };
+
+  ipcMain.handle('dialog:readFileAttachment', async (_e, filePath: string) => {
+    try {
+      return await readAttachmentFromFilePath(filePath);
+    } catch {
+      return null;
+    }
+  });
+
   ipcMain.handle('dialog:pickTextFile', async () => {
     if (!mainWindow) return null;
     const s = await store.getSettings();
@@ -620,50 +706,22 @@ function registerIpc() {
       filters: [
         {
           name: 'Supported Files',
-          extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'pdf', 'docx', 'txt', 'md', 'json', 'csv', 'log', 'ts', 'tsx', 'js', 'py'],
+          extensions: [
+            'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp',
+            'pdf', 'docx', 'pptx', 'xlsx', 'csv', 'tsv',
+            'mp3', 'wav', 'm4a', 'ogg', 'flac', 'mp4', 'webm', 'mov', 'mkv', 'avi',
+            'txt', 'md', 'json', 'log', 'ts', 'tsx', 'js', 'py',
+          ],
         },
-        { name: 'Documents (PDF, DOCX)', extensions: ['pdf', 'docx'] },
+        { name: 'Documents & Spreadsheets', extensions: ['pdf', 'docx', 'pptx', 'xlsx', 'csv', 'tsv'] },
+        { name: 'Audio & Video', extensions: ['mp3', 'wav', 'm4a', 'ogg', 'flac', 'mp4', 'webm', 'mov', 'mkv', 'avi'] },
         { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] },
-        { name: 'Text & Code', extensions: ['txt', 'md', 'json', 'csv', 'log', 'ts', 'tsx', 'js', 'py'] },
+        { name: 'Text & Code', extensions: ['txt', 'md', 'json', 'csv', 'tsv', 'log', 'ts', 'tsx', 'js', 'py'] },
         { name: 'All Files', extensions: ['*'] },
       ],
     });
     if (res.canceled || res.filePaths.length === 0) return null;
-    const filePath = res.filePaths[0];
-    const ext = path.extname(filePath).toLowerCase();
-    const imageMimeMap: Record<string, string> = {
-      '.png': 'image/png',
-      '.jpg': 'image/jpeg',
-      '.jpeg': 'image/jpeg',
-      '.webp': 'image/webp',
-      '.gif': 'image/gif',
-      '.bmp': 'image/bmp',
-    };
-    if (imageMimeMap[ext]) {
-      const buf = await fs.readFile(filePath);
-      const mimeType = imageMimeMap[ext];
-      return {
-        name: path.basename(filePath),
-        content: '[Image attached]',
-        kind: 'image' as const,
-        mimeType,
-        dataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
-      };
-    }
-    if (ext === '.pdf' || ext === '.docx') {
-      const extracted = await extractDocumentText(filePath);
-      return {
-        name: path.basename(filePath),
-        content: extracted.text.slice(0, 32000) || '[Empty document]',
-        kind: 'text' as const,
-      };
-    }
-    const content = await fs.readFile(filePath, 'utf8');
-    return {
-      name: path.basename(filePath),
-      content: content.slice(0, 24000),
-      kind: 'text' as const,
-    };
+    return readAttachmentFromFilePath(res.filePaths[0]);
   });
 
   ipcMain.handle('dialog:pickFolder', async () => {
@@ -748,6 +806,10 @@ function registerIpc() {
       sendToRenderer('app:updateProgress', { percent: typeof percent === 'number' ? percent : 50, status }),
     ),
   );
+  ipcMain.handle('voice:synthesize', async (_e, text: string, opts?: { voice?: string; language?: 'bn' | 'en' | 'auto' }) => {
+    const s = await store.getSettings();
+    return synthesizeSpeech({ text, settings: s, voice: opts?.voice });
+  });
 
   ipcMain.handle('mcp:listTools', async (_e, server: McpServerConfig) => {
     try {
@@ -897,6 +959,12 @@ function registerIpc() {
   ipcMain.handle('chats:rename', (_e, id: string, title: string) => store.renameChat(id, title));
   ipcMain.handle('chats:togglePin', (_e, id: string) => store.toggleChatPin(id));
   ipcMain.handle('chats:delete', (_e, id: string) => store.deleteChat(id));
+  ipcMain.handle('chats:fork', (_e, chatId: string, upToMessageId: string) =>
+    store.forkChat(chatId, upToMessageId),
+  );
+  ipcMain.handle('chats:search', (_e, query: string, limit?: number) =>
+    store.searchPastChats(query, undefined, limit ?? 12),
+  );
 
   ipcMain.handle('tasks:list', () => store.listTasks());
   ipcMain.handle('tasks:add', (_e, title: string, dueHint?: string) => store.addTask(title, dueHint));
@@ -950,8 +1018,19 @@ function registerIpc() {
   ipcMain.handle('monitors:delete', (_e, id: string) => monitorService.deleteMonitor(id));
 
   ipcMain.handle('automations:list', () => store.listAutomations());
-  ipcMain.handle('automations:add', (_e, input: { name: string; prompt: string; intervalMinutes: number }) =>
-    schedulerService.addAutomation(input),
+  ipcMain.handle(
+    'automations:add',
+    (
+      _e,
+      input: {
+        name: string;
+        prompt: string;
+        intervalMinutes: number;
+        scheduleKind?: 'interval' | 'cron' | 'once';
+        cronExpression?: string;
+        runAt?: number;
+      },
+    ) => schedulerService.addAutomation(input),
   );
   ipcMain.handle('automations:toggle', (_e, id: string) => schedulerService.toggleAutomation(id));
   ipcMain.handle('automations:runNow', (_e, id: string) => schedulerService.runNow(id));
@@ -1167,6 +1246,32 @@ function registerIpc() {
   ipcMain.handle('workspace:writeShellInput', (_e, data: string) => interactiveShell.write(data));
   ipcMain.handle('workspace:interruptShell', () => interactiveShell.interrupt());
 
+  ipcMain.handle('bgTasks:list', () => bgTaskManager.list());
+  ipcMain.handle('bgTasks:start', async (_e, command: string, label?: string) => {
+    const s = await store.getSettings();
+    return bgTaskManager.start(command, terminalCwd || s.workingDirectory, label);
+  });
+  ipcMain.handle('bgTasks:getOutput', (_e, taskId: string) => bgTaskManager.getOutput(taskId));
+  ipcMain.handle('bgTasks:sendInput', (_e, taskId: string, input: string) =>
+    bgTaskManager.sendInput(taskId, input),
+  );
+  ipcMain.handle('bgTasks:kill', (_e, taskId: string) => bgTaskManager.kill(taskId));
+  ipcMain.handle('bgTasks:clearFinished', () => bgTaskManager.clearFinished());
+
+  ipcMain.handle('swarm:getState', () => swarmManager.getState());
+  ipcMain.handle('swarm:postMessage', (_e, sender: string, text: string) =>
+    swarmManager.postMessage(sender, text),
+  );
+  ipcMain.handle('swarm:mergeWorker', async (_e, workerId: string) => {
+    const s = await store.getSettings();
+    return swarmManager.mergeWorker(workerId, s.workingDirectory);
+  });
+  ipcMain.handle('swarm:discardWorker', async (_e, workerId: string) => {
+    const s = await store.getSettings();
+    return swarmManager.discardWorker(workerId, s.workingDirectory);
+  });
+  ipcMain.handle('swarm:clear', () => swarmManager.clear());
+
   ipcMain.handle('rag:getStats', () => engine.getRagKb().getStats(store));
   ipcMain.handle('rag:rebuild', () => engine.getRagKb().rebuild(store));
   ipcMain.handle('rag:query', (_e, q: string) => engine.getRagKb().query(store, q));
@@ -1280,6 +1385,7 @@ void app.whenReady().then(async () => {
   });
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() === 'webview') {
+      browserController?.attachSidebarWebContents(contents);
       contents.setWindowOpenHandler(({ url }) => {
         if (/^https?:\/\//i.test(url)) {
           void contents.loadURL(url).catch(() => {});
@@ -1307,7 +1413,15 @@ void app.whenReady().then(async () => {
 
   const userDataDir = app.getPath('userData');
   store = new AnddyStore(userDataDir, safeStorage);
-  browserController = new WebBrowserController(userDataDir);
+  browserController = new WebBrowserController(userDataDir, {
+    onEnsureSidebarOpen: (url) => sendToRenderer('browser:openUrl', url || 'https://duckduckgo.com'),
+  });
+  bgTaskManager = new BackgroundTaskManager((tasks) => {
+    sendToRenderer('bgTasks:updated', tasks);
+  });
+  swarmManager = new SwarmManager((state) => {
+    sendToRenderer('swarm:updated', state);
+  });
   monitorService = new SiteMonitorService(
     store,
     (event) => sendToRenderer('assistant:event', event),
@@ -1329,7 +1443,10 @@ void app.whenReady().then(async () => {
     store,
     emit: (event) => sendToRenderer('assistant:event', event),
     browserController,
+    bgTaskManager,
+    swarmManager,
     monitorService,
+    userDataDir: app.getPath('userData'),
     openTargetFn: async (target) => {
       if (/^https?:\/\//i.test(target)) {
         await shell.openExternal(target);
@@ -1499,6 +1616,7 @@ app.on('will-quit', () => {
   autoUpdater?.stopScheduler();
   watcherService?.stopAll();
   interactiveShell?.dispose();
+  bgTaskManager?.dispose();
   companionServer?.stop();
   telegramBot?.stop();
   browserController?.dispose();

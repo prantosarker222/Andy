@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, Download, FileDown, MessageSquare, Pencil, Pin, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
 import { useAnddyStore } from '../state/useAnddyStore';
 
@@ -12,6 +12,7 @@ export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
     renameChat,
     togglePinChat,
     deleteChat,
+    searchAllChats,
     exportActiveChat,
     exportActiveChatPdf,
     setActivePersona,
@@ -20,11 +21,36 @@ export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
   const [filter, setFilter] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
+  const [messageHits, setMessageHits] = useState<
+    Array<{ chatId: string; title: string; role: string; updatedAt: number; snippet: string }>
+  >([]);
 
   const q = filter.trim().toLowerCase();
   const visible = chats.filter((c) => !q || c.title.toLowerCase().includes(q));
   const pinned = visible.filter((c) => c.pinned);
   const recent = visible.filter((c) => !c.pinned);
+
+  useEffect(() => {
+    const trimmed = filter.trim();
+    if (trimmed.length < 2) {
+      setMessageHits([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void searchAllChats(trimmed, 10)
+        .then((hits) => {
+          if (!cancelled) setMessageHits(hits);
+        })
+        .catch(() => {
+          if (!cancelled) setMessageHits([]);
+        });
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [filter, searchAllChats]);
 
   const commitRename = async () => {
     if (editingId && editingTitle.trim()) {
@@ -142,7 +168,7 @@ export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
         <input
           className="input"
           style={{ flex: 1, height: 28, fontSize: 12 }}
-          placeholder="Filter chats..."
+          placeholder="Search titles & messages..."
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
         />
@@ -161,10 +187,33 @@ export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
         <div style={{ fontSize: 10.5, color: 'var(--text-muted)', padding: '8px 8px 2px', textTransform: 'uppercase' }}>
           Recent
         </div>
-        {recent.length === 0 && pinned.length === 0 && (
+        {recent.length === 0 && pinned.length === 0 && messageHits.length === 0 && (
           <div style={{ padding: '8px 10px', fontSize: 12, color: 'var(--text-muted)' }}>No chats yet.</div>
         )}
         {recent.map(renderChatRow)}
+
+        {messageHits.length > 0 && (
+          <>
+            <div style={{ fontSize: 10.5, color: 'var(--teal)', padding: '10px 8px 3px', textTransform: 'uppercase' }}>
+              Message Matches ({messageHits.length})
+            </div>
+            {messageHits.map((hit, idx) => (
+              <div
+                key={`${hit.chatId}-${idx}`}
+                className="chat-row"
+                style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 2, padding: '6px 8px' }}
+                onClick={() => void selectChat(hit.chatId)}
+              >
+                <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-primary)', width: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {hit.title} <span style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 400 }}>({hit.role})</span>
+                </div>
+                <div style={{ fontSize: 10.5, color: 'var(--text-secondary)', width: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {hit.snippet}
+                </div>
+              </div>
+            ))}
+          </>
+        )}
       </div>
 
       {settings && (

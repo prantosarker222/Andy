@@ -45,7 +45,11 @@ import { generateImageWithProfile, generateVideoWithProfile } from '../llm/media
 import type { LlmMessage, LlmToolDefinition } from '../llm/types';
 import { McpManager } from '../mcp/mcpManager';
 import type { SiteMonitorService } from '../monitor/siteMonitor';
+import type { BackgroundTaskManager } from '../terminal/backgroundTaskManager';
+import type { SwarmManager } from '../swarm/swarmManager';
 import { extractDocumentText } from '../parsers/docReader';
+import { isMediaExtension, readMediaFile } from '../parsers/mediaReader';
+import { listDesktopWindows, performDesktopAction, type DesktopActionKind } from '../system/desktopControl';
 import { RagKnowledgeBase } from '../rag/knowledgeBase';
 import { AnddyStore } from '../storage/store';
 import { analyzeImageWithNemotronPipeline, isNativelyMultimodalProfile } from '../vision/visionAnalyzer';
@@ -56,6 +60,7 @@ import {
   pruneOldToolOutput,
 } from './contextOptimizer';
 import { downloadResponseWithProgress } from '../utils/downloadProgress';
+import { buildPostEditHookCommand, checkCommandGuardrail } from './guardrails';
 import { semanticSearchProject } from './semanticIndex';
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', '.andy', 'dist', 'dist-electron', 'release', '__pycache__', '.venv']);
@@ -65,6 +70,10 @@ const MUTATING_TOOLS = new Set([
   'edit_file',
   'delete_path',
   'run_command',
+  'run_background_command',
+  'send_task_input',
+  'kill_background_task',
+  'desktop_action',
   'install_windows_app',
   'install_github_repo',
 ]);
@@ -264,15 +273,17 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
   },
   {
     name: 'schedule_automation',
-    description: 'Schedule a recurring autonomous background prompt on an interval (in minutes).',
+    description: 'Schedule a recurring interval, 5-field cron expression, or one-shot timer prompt.',
     parameters: {
       type: 'object',
       properties: {
         name: { type: 'string', description: 'Automation name.' },
-        prompt: { type: 'string', description: 'Prompt Andy should execute automatically each interval.' },
-        intervalMinutes: { type: 'integer', description: 'Run interval in minutes (minimum 1).' },
+        prompt: { type: 'string', description: 'Prompt Andy should execute automatically.' },
+        intervalMinutes: { type: 'integer', description: 'Run interval in minutes (for interval schedule).' },
+        cronExpression: { type: 'string', description: 'Optional 5-field cron (e.g. "0 9 * * *" for daily 9 AM).' },
+        runAfterMinutes: { type: 'number', description: 'Optional one-shot timer delay in minutes from now.' },
       },
-      required: ['name', 'prompt', 'intervalMinutes'],
+      required: ['name', 'prompt'],
     },
   },
   {
@@ -527,13 +538,25 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
   },
   {
     name: 'read_file',
-    description: 'Read a text file, optionally limited to a line range.',
+    description: 'Read a text file, PDF, DOCX, PPTX, XLSX, CSV, or TSV file, optionally limited to a line range.',
     parameters: {
       type: 'object',
       properties: {
         path: { type: 'string' },
         startLine: { type: 'integer' },
         endLine: { type: 'integer' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'read_media_file',
+    description:
+      'Read a spreadsheet (.xlsx, .csv, .tsv), document (.pdf, .docx, .pptx), audio (.mp3, .wav, .m4a, .ogg, .flac), or video (.mp4, .webm, .mov, .mkv, .avi) file. Spreadsheets return Markdown tables; audio/video return metadata and transcripts.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute or workspace-relative path to the file.' },
       },
       required: ['path'],
     },
@@ -698,6 +721,109 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
     },
   },
   {
+    name: 'run_background_command',
+    description:
+      'Start a long-running PowerShell command in the background (dev server, watcher, build) and return its task ID immediately.',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'PowerShell command to execute in background.' },
+        label: { type: 'string', description: 'Short human-readable task label.' },
+      },
+      required: ['command'],
+    },
+  },
+  {
+    name: 'list_background_tasks',
+    description: 'List all running and recent background tasks with status, exit code, and output tail.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'get_background_task_output',
+    description: 'Read the full captured stdout/stderr log (up to 64KB buffer) of a background task by task ID.',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'Background task ID (e.g. bg_xxxx).' },
+        tailChars: { type: 'integer', description: 'Optional max trailing characters to return (default 12000, max 30000).' },
+      },
+      required: ['taskId'],
+    },
+  },
+  {
+    name: 'send_task_input',
+    description: 'Send a line of stdin input to a running background task.',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'Background task ID (e.g. bg_xxxx).' },
+        input: { type: 'string', description: 'Text line to send to stdin.' },
+      },
+      required: ['taskId', 'input'],
+    },
+  },
+  {
+    name: 'kill_background_task',
+    description: 'Stop/terminate a running background task by task ID.',
+    parameters: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'Background task ID to terminate.' },
+      },
+      required: ['taskId'],
+    },
+  },
+  {
+    name: 'list_desktop_windows',
+    description: 'List visible open Windows desktop application windows (PID, process name, window title).',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'desktop_action',
+    description:
+      'Control Windows native desktop apps (focus window, move/click/double-click/right-click mouse at x,y, type text, or press hotkeys like "ctrl+c", "alt+tab", "enter"). Requires approval unless Auto-Approve is on.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['focus_window', 'mouse_move', 'mouse_click', 'mouse_double_click', 'mouse_right_click', 'type_text', 'press_hotkey'],
+        },
+        title: { type: 'string', description: 'Window title substring for focus_window.' },
+        x: { type: 'number', description: 'Screen X coordinate for mouse actions.' },
+        y: { type: 'number', description: 'Screen Y coordinate for mouse actions.' },
+        text: { type: 'string', description: 'Text to type for type_text.' },
+        hotkey: { type: 'string', description: 'Key combo for press_hotkey (e.g. "ctrl+s", "alt+tab", "enter").' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'run_swarm',
+    description:
+      'Run 2 to 4 coordinated worker agents in parallel with optional isolated Git worktrees (so concurrent edits do not collide). Posts briefs and reports to the shared Swarm Message Board.',
+    parameters: {
+      type: 'object',
+      properties: {
+        workers: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', description: 'Short worker name, e.g. "ui-dev" or "api-dev".' },
+              role: { type: 'string', description: 'Role title, e.g. "Frontend Author".' },
+              task: { type: 'string', description: 'Clear task description and expected output.' },
+              allowWrites: { type: 'boolean', description: 'Allow file writes (default false).' },
+              isolatedWorktree: { type: 'boolean', description: 'Run inside a dedicated Git worktree branch (default true for writers).' },
+            },
+            required: ['role', 'task'],
+          },
+        },
+      },
+      required: ['workers'],
+    },
+  },
+  {
     name: 'get_current_time',
     description: 'Get the current local date, time, and timezone.',
     parameters: { type: 'object', properties: {} },
@@ -716,10 +842,13 @@ export interface AssistantEngineDeps {
   ) => Promise<{ exitCode: number; output: string }>;
   openTargetFn?: (target: string) => Promise<void>;
   browserController?: WebBrowserController;
+  bgTaskManager?: BackgroundTaskManager;
+  swarmManager?: SwarmManager;
   monitorService?: SiteMonitorService;
   schedulerService?: AutomationSchedulerService;
   mcpManager?: McpManager;
   ragKb?: RagKnowledgeBase;
+  userDataDir?: string;
 }
 
 interface PendingApproval {
@@ -982,12 +1111,12 @@ function buildSystemPrompt(params: {
     params.mode === 'ask'
       ? `CURRENT MODE: ASK MODE (READ-ONLY Q&A)
 - You are strictly in READ-ONLY discussion mode.
-- Mutating tools (\`write_file\`, \`edit_file\`, \`delete_path\`, \`run_command\`, \`install_windows_app\`, \`install_github_repo\`) are BLOCKED.
+- Mutating tools (\`write_file\`, \`edit_file\`, \`delete_path\`, \`run_command\`, \`run_background_command\`, \`send_task_input\`, \`kill_background_task\`, \`desktop_action\`, \`install_windows_app\`, \`install_github_repo\`, and write-enabled \`run_swarm\`) are BLOCKED.
 - Answer questions accurately, inspect files read-only if helpful, and discuss trade-offs without modifying anything.`
       : params.mode === 'plan'
         ? `CURRENT MODE: PLANNING MODE
 - Inspect the environment/files read-only first (\`list_dir\`, \`read_file\`, \`search_files\`, \`inspect_github_repo\`, \`web_search\`).
-- Mutating tools (\`write_file\`, \`edit_file\`, \`delete_path\`, \`run_command\`, \`install_windows_app\`, \`install_github_repo\`) are LOCKED until the user clicks Approve.
+- Mutating tools (\`write_file\`, \`edit_file\`, \`delete_path\`, \`run_command\`, \`run_background_command\`, \`send_task_input\`, \`kill_background_task\`, \`desktop_action\`, \`install_windows_app\`, \`install_github_repo\`, and write-enabled \`run_swarm\`) are LOCKED until the user clicks Approve.
 - Call \`update_steps\` and \`create_artifact\` with \`kind="plan"\`, then summarize the plan clearly and stop so the user can approve it.`
         : params.mode === 'goal'
           ? `CURRENT MODE: AUTONOMOUS GOAL MODE (END-TO-END CONTINUOUS EXECUTION)
@@ -1051,7 +1180,7 @@ ${modeBlock}
   1. INSPECT EXISTING FILES FIRST: Before changing anything, review <project_workspace> and use \`list_dir\`, \`search_files\`, and \`read_file\`. Continue directly on top of the existing project!
   2. NO CLUTTER OR DUPLICATE FILES: Prefer \`edit_file\` on existing files rather than creating duplicate versions.
   3. CLEANUP & VERIFY: Remove temporary files and run relevant checks via \`run_command\` before finishing an implementation task.
-- Available capabilities: clarifying questions (\`ask_user\`), live Chromium browsing (\`web_search\`, \`browse_url\`, \`browser_interact\`), site monitoring, scheduled automations, GitHub tools, subagents, artifacts, Windows installs, PowerShell (\`run_command\`), and file editing.
+- Available capabilities: clarifying questions (\`ask_user\`), live Chromium browsing (\`web_search\`, \`browse_url\`, \`browser_interact\`), Windows native desktop control (\`list_desktop_windows\`, \`desktop_action\`), site monitoring, scheduled automations (interval, cron, one-shot), GitHub tools, subagents, parallel swarm (\`run_swarm\`), background tasks (\`run_background_command\`, \`list_background_tasks\`, \`get_background_task_output\`, \`send_task_input\`, \`kill_background_task\`), multimodal reader (\`read_media_file\` for PDF/DOCX/PPTX/XLSX/CSV/TSV/Audio/Video), artifacts, interactive inline \`\`\`widget\`\`\` HTML/JS UI blocks, \`\`\`mermaid\`\`\` (\`flowchart\` & \`sequenceDiagram\`), Windows installs, PowerShell (\`run_command\`), and file editing.
 ${autoLearnNote}
 ${reasoningInstruction}
 - Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${projectRulesBlock}${crossChatBlock}${projectBlock}${modelsBlock}${memoryBlock}${skillsBlock}`;
@@ -1610,10 +1739,28 @@ ${transcript}`;
       ? await buildProjectSnapshot(settings.workingDirectory)
       : '';
     const mode: AgentMode = chat.mode ?? settings.agentMode ?? 'agent';
-    const profile: ModelProfile =
+    const baseProfile: ModelProfile =
       settings.profiles.find((p) => p.id === chat.modelProfileId) ??
       settings.profiles.find((p) => p.id === settings.activeProfileId) ??
       settings.profiles[0];
+    const plannerProfile =
+      mode === 'plan' && settings.plannerProfileId
+        ? settings.profiles.find((p) => p.id === settings.plannerProfileId)
+        : undefined;
+    const executorProfile =
+      (mode === 'agent' || mode === 'goal') && settings.executorProfileId
+        ? settings.profiles.find((p) => p.id === settings.executorProfileId)
+        : undefined;
+    const profile: ModelProfile = plannerProfile ?? executorProfile ?? baseProfile;
+    if (plannerProfile && plannerProfile.id !== baseProfile.id) {
+      const focus = `Planning with ${plannerProfile.name}...`;
+      chat.focusText = focus;
+      this.deps.emit({ type: 'focus_update', chatId: chat.id, focusText: focus });
+    } else if (executorProfile && executorProfile.id !== baseProfile.id) {
+      const focus = `Executing with ${executorProfile.name}...`;
+      chat.focusText = focus;
+      this.deps.emit({ type: 'focus_update', chatId: chat.id, focusText: focus });
+    }
     const persona =
       settings.personas.find((p) => p.id === chat.personaId) ??
       settings.personas.find((p) => p.id === settings.activePersonaId) ??
@@ -1682,9 +1829,10 @@ ${transcript}`;
       await this.deps.store.saveChat(chat);
     }
 
+    const hasPinnedPhaseProfile = Boolean(plannerProfile || executorProfile);
     let activeCallProfileBase = profile;
     const poolEntries = settings.modelPool ?? [];
-    if (settings.autoRouteModels !== false && poolEntries.length > 0 && lastUserMsg) {
+    if (!hasPinnedPhaseProfile && settings.autoRouteModels !== false && poolEntries.length > 0 && lastUserMsg) {
       const hasImages = Boolean(lastUserMsg.attachments?.some((a) => a.kind === 'image'));
       const routed = pickRoutedProfile({
         prompt: lastUserMsg.content,
@@ -2384,7 +2532,7 @@ ${transcript}`;
       { role: 'user', content: params.prompt },
     ];
 
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 8; i++) {
       if (params.signal.aborted) break;
       const stepSignal = AbortSignal.any([params.signal, AbortSignal.timeout(35000)]);
       const res = await streamFn(params.profile, { messages: msgs, tools: allowedTools, thinkingEffort: 'low' }, {}, stepSignal);
@@ -2406,7 +2554,13 @@ ${transcript}`;
             );
           } else if (tc.name === 'read_file') {
             const f = resolveTargetPath(params.workingDir, String(tc.arguments.path ?? ''));
-            output = (await fs.readFile(f, 'utf8')).slice(0, 12000);
+            const ext = path.extname(f).toLowerCase();
+            if (ext === '.pdf' || ext === '.docx' || ext === '.pptx' || ext === '.xlsx' || ext === '.csv' || ext === '.tsv') {
+              const extracted = await extractDocumentText(f);
+              output = extracted.text.slice(0, 16000);
+            } else {
+              output = (await fs.readFile(f, 'utf8')).slice(0, 16000);
+            }
           } else if (tc.name === 'search_files') {
             const query = String(tc.arguments.query ?? '').trim().toLowerCase();
             const root = resolveTargetPath(params.workingDir, String(tc.arguments.path ?? '.'));
@@ -2689,10 +2843,15 @@ ${transcript}`;
         const prompt = String(args.prompt ?? '').trim();
         if (!prompt) throw new Error('prompt is required.');
         const intervalMinutes = typeof args.intervalMinutes === 'number' ? args.intervalMinutes : 60;
+        const cronExpression = typeof args.cronExpression === 'string' && args.cronExpression.trim() ? args.cronExpression.trim() : undefined;
+        const runAfterMinutes = typeof args.runAfterMinutes === 'number' && args.runAfterMinutes > 0 ? args.runAfterMinutes : undefined;
+        const scheduleKind = cronExpression ? 'cron' : runAfterMinutes ? 'once' : 'interval';
+        const runAt = runAfterMinutes ? Date.now() + runAfterMinutes * 60 * 1000 : undefined;
+        const payload = { name, prompt, intervalMinutes, scheduleKind, cronExpression, runAt } as const;
         if (this.schedulerService) {
-          await this.schedulerService.addAutomation({ name, prompt, intervalMinutes });
+          await this.schedulerService.addAutomation(payload);
         } else {
-          const jobs = await this.deps.store.addAutomation({ name, prompt, intervalMinutes });
+          const jobs = await this.deps.store.addAutomation(payload);
           this.deps.emit({ type: 'automations_updated', jobs });
         }
         activity.status = 'completed';
@@ -3001,6 +3160,13 @@ ${transcript}`;
       case 'run_command': {
         const command = String(args.command ?? '').trim();
         if (!command) throw new Error('command is required.');
+        const latestSettings = await this.deps.store.getSettings();
+        const guard = checkCommandGuardrail(command, latestSettings);
+        if (guard.blocked) {
+          activity.status = 'error';
+          activity.result = `Blocked by Safety Guardrail: ${guard.reason}`;
+          return;
+        }
         const cwd = args.cwd ? resolveTargetPath(workingDir, String(args.cwd)) : workingDir;
         const allowed = await this.requestApproval(chat.id, messageId, activity, command, cwd, autoApprove);
         if (!allowed) return;
@@ -3025,7 +3191,7 @@ ${transcript}`;
       case 'read_file': {
         const filePath = resolveTargetPath(workingDir, String(args.path ?? ''));
         const ext = path.extname(filePath).toLowerCase();
-        if (ext === '.pdf' || ext === '.docx') {
+        if (ext === '.pdf' || ext === '.docx' || ext === '.pptx' || ext === '.xlsx' || ext === '.csv' || ext === '.tsv') {
           const extracted = await extractDocumentText(filePath);
           const lines = extracted.text.split(/\r?\n/);
           const start = typeof args.startLine === 'number' ? Math.max(1, args.startLine) : 1;
@@ -3033,7 +3199,11 @@ ${transcript}`;
           const header =
             extracted.kind === 'pdf' && extracted.pages
               ? `[PDF (${extracted.pages} pages) — ${path.basename(filePath)}]\n\n`
-              : `[${extracted.kind.toUpperCase()} — ${path.basename(filePath)}]\n\n`;
+              : extracted.kind === 'pptx' && extracted.pages
+                ? `[PPTX (${extracted.pages} slide${extracted.pages === 1 ? '' : 's'}) — ${path.basename(filePath)}]\n\n`
+                : extracted.kind === 'spreadsheet' && extracted.pages
+                  ? `[SPREADSHEET (${extracted.pages} sheet${extracted.pages === 1 ? '' : 's'}) — ${path.basename(filePath)}]\n\n`
+                  : `[${extracted.kind.toUpperCase()} — ${path.basename(filePath)}]\n\n`;
           activity.status = 'completed';
           activity.result = header + lines.slice(start - 1, end).join('\n').slice(0, 60_000);
           return;
@@ -3052,6 +3222,22 @@ ${transcript}`;
         return;
       }
 
+      case 'read_media_file': {
+        const filePath = resolveTargetPath(workingDir, String(args.path ?? ''));
+        const ext = path.extname(filePath).toLowerCase();
+        if (isMediaExtension(ext)) {
+          const currentSettings = await this.deps.store.getSettings();
+          const media = await readMediaFile(filePath, currentSettings, this.deps.userDataDir);
+          activity.status = 'completed';
+          activity.result = media.text.slice(0, 60_000);
+          return;
+        }
+        const extracted = await extractDocumentText(filePath);
+        activity.status = 'completed';
+        activity.result = extracted.text.slice(0, 60_000);
+        return;
+      }
+
       case 'write_file': {
         const filePath = resolveTargetPath(workingDir, String(args.path ?? ''));
         const content = String(args.content ?? '');
@@ -3066,7 +3252,19 @@ ${transcript}`;
         await fs.writeFile(filePath, content, 'utf8');
         const chg = recordFileChange(filePath, beforeContent, content, isNewFile);
         activity.status = 'completed';
-        activity.result = `Wrote ${filePath} (+${chg.additions} -${chg.deletions})`;
+        let resultMsg = `Wrote ${filePath} (+${chg.additions} -${chg.deletions})`;
+        const hookSettings = await this.deps.store.getSettings();
+        const hookCmd = buildPostEditHookCommand(hookSettings.postEditHookCommand || '', filePath);
+        if (hookCmd) {
+          try {
+            const hookSig = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+            const hookRes = await cmdFn(hookCmd, workingDir, hookSig);
+            resultMsg += `\n[Post-Edit Hook (${hookCmd}) -> exit ${hookRes.exitCode}]\n${hookRes.output.slice(0, 3000)}`;
+          } catch (err) {
+            resultMsg += `\n[Post-Edit Hook (${hookCmd}) failed]: ${err instanceof Error ? err.message : String(err)}`;
+          }
+        }
+        activity.result = resultMsg;
         return;
       }
 
@@ -3087,7 +3285,19 @@ ${transcript}`;
         await fs.writeFile(filePath, next, 'utf8');
         const chg = recordFileChange(filePath, original, next, false);
         activity.status = 'completed';
-        activity.result = `Edited ${filePath} (+${chg.additions} -${chg.deletions})`;
+        let resultMsg = `Edited ${filePath} (+${chg.additions} -${chg.deletions})`;
+        const hookSettings = await this.deps.store.getSettings();
+        const hookCmd = buildPostEditHookCommand(hookSettings.postEditHookCommand || '', filePath);
+        if (hookCmd) {
+          try {
+            const hookSig = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+            const hookRes = await cmdFn(hookCmd, workingDir, hookSig);
+            resultMsg += `\n[Post-Edit Hook (${hookCmd}) -> exit ${hookRes.exitCode}]\n${hookRes.output.slice(0, 3000)}`;
+          } catch (err) {
+            resultMsg += `\n[Post-Edit Hook (${hookCmd}) failed]: ${err instanceof Error ? err.message : String(err)}`;
+          }
+        }
+        activity.result = resultMsg;
         return;
       }
 
@@ -3449,6 +3659,236 @@ ${transcript}`;
           hits.length > 0
             ? hits.map((h) => `[${h.title}] (${h.role}): ${h.snippet}`).join('\n\n')
             : `No matching past chat messages found for "${query}".`;
+        return;
+      }
+
+      case 'run_background_command': {
+        if (!this.deps.bgTaskManager) throw new Error('Background task manager is unavailable.');
+        const cmd = String(args.command ?? '').trim();
+        const label = typeof args.label === 'string' ? args.label : undefined;
+        const latestSettings = await this.deps.store.getSettings();
+        const guard = checkCommandGuardrail(cmd, latestSettings);
+        if (guard.blocked) {
+          activity.status = 'error';
+          activity.result = `Blocked by Safety Guardrail: ${guard.reason}`;
+          return;
+        }
+        const allowed = await this.requestApproval(
+          chat.id,
+          messageId,
+          activity,
+          `[Background] ${cmd}`,
+          latestSettings.workingDirectory,
+          autoApprove,
+        );
+        if (!allowed) return;
+        const info = this.deps.bgTaskManager.start(cmd, latestSettings.workingDirectory, label);
+        activity.status = 'completed';
+        activity.result = JSON.stringify(info, null, 2);
+        return;
+      }
+
+      case 'list_background_tasks': {
+        if (!this.deps.bgTaskManager) throw new Error('Background task manager is unavailable.');
+        const list = this.deps.bgTaskManager.list();
+        activity.status = 'completed';
+        activity.result = JSON.stringify(list, null, 2);
+        return;
+      }
+
+      case 'get_background_task_output': {
+        if (!this.deps.bgTaskManager) throw new Error('Background task manager is unavailable.');
+        const taskId = String(args.taskId ?? '').trim();
+        const rawTail = typeof args.tailChars === 'number' ? args.tailChars : 12000;
+        const tailChars = Math.min(30000, Math.max(200, Math.round(rawTail)));
+        const res = this.deps.bgTaskManager.getOutput(taskId);
+        if (!res.ok) {
+          activity.status = 'error';
+          activity.result = res.error || `Background task not found: ${taskId}`;
+          return;
+        }
+        const trimmedOutput = res.output.length > tailChars ? res.output.slice(-tailChars) : res.output;
+        activity.status = 'completed';
+        activity.result = JSON.stringify({ task: res.task, output: trimmedOutput }, null, 2);
+        return;
+      }
+
+      case 'send_task_input': {
+        if (!this.deps.bgTaskManager) throw new Error('Background task manager is unavailable.');
+        const taskId = String(args.taskId ?? '').trim();
+        const input = String(args.input ?? '');
+        const res = this.deps.bgTaskManager.sendInput(taskId, input);
+        activity.status = res.ok ? 'completed' : 'error';
+        activity.result = JSON.stringify(res, null, 2);
+        return;
+      }
+
+      case 'kill_background_task': {
+        if (!this.deps.bgTaskManager) throw new Error('Background task manager is unavailable.');
+        const taskId = String(args.taskId ?? '').trim();
+        const res = this.deps.bgTaskManager.kill(taskId);
+        activity.status = res.ok ? 'completed' : 'error';
+        activity.result = JSON.stringify(res, null, 2);
+        return;
+      }
+
+      case 'list_desktop_windows': {
+        const windows = await listDesktopWindows();
+        activity.status = 'completed';
+        activity.result =
+          windows.length === 0 ? 'No visible desktop windows found.' : JSON.stringify(windows, null, 2);
+        return;
+      }
+
+      case 'desktop_action': {
+        const latestSettings = await this.deps.store.getSettings();
+        if (latestSettings.desktopControlEnabled === false) {
+          activity.status = 'error';
+          activity.result = 'Desktop Control is disabled. Enable it in Settings → Agent.';
+          return;
+        }
+        const action = String(args.action ?? '').trim() as DesktopActionKind;
+        const summary = `[Desktop: ${action}] ${
+          args.title
+            ? `title="${String(args.title)}"`
+            : args.hotkey
+              ? `hotkey="${String(args.hotkey)}"`
+              : args.text
+                ? `text="${String(args.text).slice(0, 40)}"`
+                : typeof args.x === 'number' && typeof args.y === 'number'
+                  ? `(${args.x}, ${args.y})`
+                  : ''
+        }`;
+        const allowed = await this.requestApproval(
+          chat.id,
+          messageId,
+          activity,
+          summary,
+          workingDir,
+          autoApprove,
+        );
+        if (!allowed) return;
+        const res = await performDesktopAction({
+          action,
+          title: typeof args.title === 'string' ? args.title : undefined,
+          x: typeof args.x === 'number' ? args.x : undefined,
+          y: typeof args.y === 'number' ? args.y : undefined,
+          text: typeof args.text === 'string' ? args.text : undefined,
+          hotkey: typeof args.hotkey === 'string' ? args.hotkey : undefined,
+        });
+        activity.status = res.ok ? 'completed' : 'error';
+        activity.result = res.message;
+        return;
+      }
+
+      case 'run_swarm': {
+        const rawWorkers = Array.isArray(args.workers) ? args.workers.slice(0, 4) : [];
+        if (rawWorkers.length === 0) throw new Error('workers array is required.');
+        const latestSettings = await this.deps.store.getSettings();
+        const activeMode = chat.mode ?? latestSettings.agentMode ?? 'agent';
+        const wantsWrites = rawWorkers.some((item) => Boolean((item as { allowWrites?: unknown }).allowWrites));
+        if (wantsWrites && (activeMode === 'ask' || activeMode === 'plan')) {
+          activity.status = 'error';
+          activity.result = `Blocked in ${activeMode === 'ask' ? 'Ask Mode (Read-Only)' : 'Planning Mode'}: write-enabled swarm workers require Agent or Goal mode (and approval).`;
+          return;
+        }
+        if (wantsWrites && !autoApprove) {
+          const workerSummary = rawWorkers
+            .filter((item) => Boolean((item as { allowWrites?: unknown }).allowWrites))
+            .map((item, i) => String((item as { name?: unknown; role?: unknown }).name || (item as { role?: unknown }).role || `worker-${i + 1}`))
+            .join(', ');
+          const allowed = await this.requestApproval(
+            chat.id,
+            messageId,
+            activity,
+            `[Swarm Write Batch] Allow file writes for: ${workerSummary}`,
+            workingDir,
+            autoApprove,
+          );
+          if (!allowed) return;
+        }
+        const pickRoleProfile = (roleName: string): ModelProfile => {
+          const lower = roleName.toLowerCase();
+          const roles = latestSettings.roleAssignments ?? {};
+          const assignedId = lower.includes('research')
+            ? roles.research
+            : lower.includes('code') || lower.includes('dev') || lower.includes('test')
+              ? roles.coder
+              : lower.includes('vision') || lower.includes('ui')
+                ? roles.vision
+                : undefined;
+          if (assignedId) {
+            const match = latestSettings.profiles.find((p) => p.id === assignedId);
+            if (match) return match;
+          }
+          return profile;
+        };
+
+        const reports = await Promise.all(
+          rawWorkers.map(async (item, idx) => {
+            const w = item as {
+              name?: unknown;
+              role?: unknown;
+              task?: unknown;
+              allowWrites?: unknown;
+              isolatedWorktree?: unknown;
+            };
+            const name = String(w.name || `worker-${idx + 1}`).trim();
+            const role = String(w.role || `Worker ${idx + 1}`).trim();
+            const task = String(w.task || '').trim();
+            const allowWrites = Boolean(w.allowWrites);
+            const isolated = typeof w.isolatedWorktree === 'boolean' ? w.isolatedWorktree : allowWrites;
+            const workerProfile = pickRoleProfile(role);
+
+            const ws = this.deps.swarmManager
+              ? await this.deps.swarmManager.prepareWorkerWorkspace(workingDir, name, isolated)
+              : { workspacePath: workingDir };
+            const registered = this.deps.swarmManager?.registerWorker({
+              name,
+              role,
+              task,
+              workspacePath: ws.workspacePath,
+              branchName: ws.branchName,
+            });
+            const workerId = registered?.id || `sw_${crypto.randomUUID().slice(0, 6)}`;
+            this.deps.swarmManager?.postMessage(
+              'coordinator',
+              `@${name} (${role})${ws.branchName ? ` [${ws.branchName}]` : ''}: ${task.slice(0, 260)}`,
+            );
+            this.deps.emit({
+              type: 'subagent_update',
+              subagent: { id: workerId, role: `${name} · ${role}`, status: 'running', startedAt: Date.now() },
+            });
+            try {
+              const report = await this.runSubagentLoop({
+                role: `${name} (${role})`,
+                prompt: task,
+                allowWrites,
+                workingDir: ws.workspacePath,
+                profile: workerProfile,
+                signal,
+              });
+              this.deps.swarmManager?.completeWorker(workerId, 'completed', report);
+              this.deps.swarmManager?.postMessage(name, report.slice(0, 420));
+              this.deps.emit({
+                type: 'subagent_update',
+                subagent: { id: workerId, role: `${name} · ${role}`, status: 'completed', summary: report.slice(0, 180), startedAt: registered?.startedAt ?? Date.now() },
+              });
+              return `### Swarm Worker: ${name} (${role})${ws.branchName ? ` — branch \`${ws.branchName}\`` : ''}\n${report}`;
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              this.deps.swarmManager?.completeWorker(workerId, 'error', msg);
+              this.deps.swarmManager?.postMessage(name, `Error: ${msg}`);
+              this.deps.emit({
+                type: 'subagent_update',
+                subagent: { id: workerId, role: `${name} · ${role}`, status: 'error', summary: msg.slice(0, 180), startedAt: registered?.startedAt ?? Date.now() },
+              });
+              return `### Swarm Worker: ${name} (Error)\n${msg}`;
+            }
+          }),
+        );
+        activity.status = 'completed';
+        activity.result = reports.join('\n\n');
         return;
       }
 

@@ -1,15 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { LlmToolDefinition } from '../llm/types';
 
-export interface McpServerConfig {
-  id: string;
-  name: string;
-  transport: 'stdio' | 'http';
-  command?: string;
-  args?: string[];
-  url?: string;
-  enabled: boolean;
-}
+import type { McpServerConfig } from '../../shared/types';
+export type { McpServerConfig };
 
 export interface DiscoveredMcpTool {
   serverId: string;
@@ -47,9 +40,15 @@ class StdioMcpSession {
       process.platform === 'win32'
         ? (this.config.args ?? []).map((a) => (/\s/.test(a) && !a.startsWith('"') ? `"${a}"` : a))
         : (this.config.args ?? []);
+    const envEntries = Object.entries(this.config.env ?? {}).filter(([k]) => k.trim().length > 0);
+    const mergedEnv: NodeJS.ProcessEnv = { ...process.env };
+    for (const [k, v] of envEntries) {
+      mergedEnv[k.trim()] = String(v ?? '');
+    }
     this.proc = spawn(this.config.command.trim(), safeArgs, {
       windowsHide: true,
       shell: process.platform === 'win32',
+      env: mergedEnv,
     });
 
     this.proc.stderr.on('data', () => {
@@ -100,7 +99,7 @@ class StdioMcpSession {
       await this.request('initialize', {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'Andy', version: '1.2.0' },
+        clientInfo: { name: 'Andy', version: '1.3.0' },
       });
       this.initialized = true;
       proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
@@ -119,18 +118,37 @@ class StdioMcpSession {
   }
 
   dispose() {
-    if (this.proc && !this.proc.killed) {
-      this.proc.kill();
-    }
+    const proc = this.proc;
     this.proc = null;
     this.initialized = false;
+    if (proc && !proc.killed) {
+      if (process.platform === 'win32' && proc.pid) {
+        spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true });
+      } else {
+        proc.kill();
+      }
+    }
   }
 }
 
-async function httpMcpRequest(url: string, method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+async function httpMcpRequest(
+  url: string,
+  method: string,
+  params: Record<string, unknown> = {},
+  customHeaders?: Record<string, string>,
+): Promise<unknown> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  for (const [k, v] of Object.entries(customHeaders ?? {})) {
+    const key = k.trim();
+    const val = String(v ?? '').trim();
+    if (key && val) headers[key] = val;
+  }
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    headers,
     body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method, params }),
     signal: AbortSignal.timeout(20000),
   });
@@ -149,7 +167,8 @@ export class McpManager {
     if (
       existing &&
       existing.config.command === cfg.command &&
-      JSON.stringify(existing.config.args ?? []) === JSON.stringify(cfg.args ?? [])
+      JSON.stringify(existing.config.args ?? []) === JSON.stringify(cfg.args ?? []) &&
+      JSON.stringify(existing.config.env ?? {}) === JSON.stringify(cfg.env ?? {})
     ) {
       return existing;
     }
@@ -162,7 +181,7 @@ export class McpManager {
   async listServerTools(cfg: McpServerConfig): Promise<DiscoveredMcpTool[]> {
     const result = (
       cfg.transport === 'http'
-        ? await httpMcpRequest(cfg.url || '', 'tools/list', {})
+        ? await httpMcpRequest(cfg.url || '', 'tools/list', {}, cfg.env)
         : await this.getSession(cfg).request('tools/list', {})
     ) as {
       tools?: Array<{ name?: string; description?: string; inputSchema?: Record<string, unknown> }>;
@@ -226,7 +245,7 @@ export class McpManager {
 
     const res = (
       srv.transport === 'http'
-        ? await httpMcpRequest(srv.url || '', 'tools/call', { name: meta.originalName, arguments: args })
+        ? await httpMcpRequest(srv.url || '', 'tools/call', { name: meta.originalName, arguments: args }, srv.env)
         : await this.getSession(srv).request('tools/call', { name: meta.originalName, arguments: args }, 35000)
     ) as { content?: Array<{ type?: string; text?: string }>; isError?: boolean };
 

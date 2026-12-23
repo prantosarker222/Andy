@@ -837,6 +837,8 @@ export function initAndroidBridge() {
           };
           input.click();
         }),
+      readFileAttachment: async () => null,
+      getPathForFile: () => '',
       pickFolder: async () => '/AndyWorkspace',
       exportMarkdown: async (title, markdown) => {
         const blob = new Blob([markdown], { type: 'text/markdown' });
@@ -884,6 +886,7 @@ export function initAndroidBridge() {
         exeExists: false,
         modelExists: false,
       }),
+      synthesize: async () => ({ ok: false, error: 'Use browser speechSynthesis on Android.' }),
     },
     mcp: {
       listTools: async () => ({ ok: false, tools: [], error: 'MCP servers are supported on Windows desktop.' }),
@@ -1025,6 +1028,45 @@ export function initAndroidBridge() {
         const all = getAllChats();
         delete all[id];
         writeJson('chats', all);
+      },
+      fork: async (chatId, upToMessageId) => {
+        const all = getAllChats();
+        const orig = all[chatId];
+        if (!orig) return null;
+        const idx = orig.messages.findIndex((m) => m.id === upToMessageId);
+        const sliced = idx >= 0 ? orig.messages.slice(0, idx + 1) : [...orig.messages];
+        const now = Date.now();
+        const forked: ChatSession = {
+          ...orig,
+          id: uid('chat'),
+          title: `${orig.title} (Branch)`.slice(0, 80),
+          pinned: false,
+          messages: structuredClone(sliced),
+          createdAt: now,
+          updatedAt: now,
+        };
+        return saveChatToStore(forked);
+      },
+      search: async (query, limit = 12) => {
+        const q = query.trim().toLowerCase();
+        if (q.length < 2) return [];
+        const hits: Array<{ chatId: string; title: string; role: string; updatedAt: number; snippet: string }> = [];
+        for (const c of Object.values(getAllChats())) {
+          for (const m of c.messages) {
+            const idx = (m.content || '').toLowerCase().indexOf(q);
+            if (idx !== -1) {
+              const start = Math.max(0, idx - 60);
+              hits.push({
+                chatId: c.id,
+                title: c.title,
+                role: m.role,
+                updatedAt: m.timestamp || c.updatedAt,
+                snippet: (m.content || '').slice(start, start + 220).replace(/\s+/g, ' '),
+              });
+            }
+          }
+        }
+        return hits.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
       },
     },
     tasks: {
@@ -1177,6 +1219,33 @@ export function initAndroidBridge() {
     recorder: {
       recordSession: async () => ({ ok: false, steps: [], summaryMarkdown: '', error: 'Browser recorder runs on Windows desktop.' }),
     },
+    bgTasks: {
+      list: async () => [],
+      start: async () => ({
+        id: 'bg_mobile',
+        label: 'Desktop only',
+        command: '',
+        cwd: '',
+        status: 'failed',
+        exitCode: 1,
+        startedAt: Date.now(),
+        finishedAt: Date.now(),
+        outputTail: 'Background tasks run on Windows desktop.',
+      }),
+      getOutput: async () => ({ ok: false, output: '', error: 'Background tasks run on Windows desktop.' }),
+      sendInput: async () => ({ ok: false, error: 'Background tasks run on Windows desktop.' }),
+      kill: async () => ({ ok: false, error: 'Background tasks run on Windows desktop.' }),
+      clearFinished: async () => [],
+      onUpdated: () => () => {},
+    },
+    swarm: {
+      getState: async () => ({ workers: [], messages: [] }),
+      postMessage: async () => ({ workers: [], messages: [] }),
+      mergeWorker: async () => ({ ok: false, message: 'Swarm runs on Windows desktop.', state: { workers: [], messages: [] } }),
+      discardWorker: async () => ({ ok: false, message: 'Swarm runs on Windows desktop.', state: { workers: [], messages: [] } }),
+      clear: async () => ({ workers: [], messages: [] }),
+      onUpdated: () => () => {},
+    },
     telegram: {
       getStatus: async () => ({ running: false, enabled: false }),
       start: async () => ({ running: false, enabled: false, lastError: 'Desktop only.' }),
@@ -1203,14 +1272,14 @@ export function initAndroidBridge() {
       delete: async () => [],
     },
     app: {
-      getVersion: async () => '1.2.3',
+      getVersion: async () => '1.3.0',
       checkForUpdate: async () => ({
         hasUpdate: false,
-        currentVersion: '1.2.3',
-        latestVersion: '1.2.3',
+        currentVersion: '1.3.0',
+        latestVersion: '1.3.0',
         releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
       }),
-      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.2.3' }),
+      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.3.0' }),
       downloadAndInstallUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       installDownloadedUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       onUpdateProgress: () => () => {},

@@ -1,4 +1,4 @@
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, type WebContents } from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -71,10 +71,41 @@ export async function webSearch(query: string, maxResults = 10): Promise<WebSear
 
 export class WebBrowserController {
   private win: BrowserWindow | null = null;
+  private sidebarContents: WebContents | null = null;
+  private onEnsureSidebarOpen?: (url?: string) => void;
   private screenshotsDir: string;
 
-  constructor(userDataDir: string) {
+  constructor(userDataDir: string, opts?: { onEnsureSidebarOpen?: (url?: string) => void }) {
     this.screenshotsDir = path.join(userDataDir, 'andy', 'screenshots');
+    this.onEnsureSidebarOpen = opts?.onEnsureSidebarOpen;
+  }
+
+  attachSidebarWebContents(wc: WebContents): void {
+    this.sidebarContents = wc;
+    wc.once('destroyed', () => {
+      if (this.sidebarContents === wc) {
+        this.sidebarContents = null;
+      }
+    });
+  }
+
+  private async getActiveWebContents(urlForOpen?: string, visible?: boolean): Promise<{ wc: WebContents; isSidebar: boolean }> {
+    if (this.sidebarContents && !this.sidebarContents.isDestroyed()) {
+      return { wc: this.sidebarContents, isSidebar: true };
+    }
+    if (this.onEnsureSidebarOpen) {
+      // Mount the sidebar webview at about:blank when the caller is about to call loadURL(target)
+      // to prevent a competing double-load ERR_ABORTED (-3) race condition.
+      this.onEnsureSidebarOpen(urlForOpen ? 'about:blank' : undefined);
+      const deadline = Date.now() + 2500;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 100));
+        if (this.sidebarContents && !this.sidebarContents.isDestroyed()) {
+          return { wc: this.sidebarContents, isSidebar: true };
+        }
+      }
+    }
+    return { wc: this.ensureWindow(Boolean(visible)).webContents, isSidebar: false };
   }
 
   private ensureWindow(visible = false): BrowserWindow {
@@ -106,14 +137,14 @@ export class WebBrowserController {
     opts?: { visible?: boolean; waitMs?: number },
   ): Promise<{ url: string; title: string; text: string; links: Array<{ text: string; href: string }> }> {
     const target = /^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`;
-    const win = this.ensureWindow(Boolean(opts?.visible));
+    const { wc } = await this.getActiveWebContents(target, opts?.visible);
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
       const cleanup = () => {
         clearTimeout(timer);
-        win.webContents.removeListener('did-finish-load', onFinish);
-        win.webContents.removeListener('did-fail-load', onFail);
+        wc.removeListener('did-finish-load', onFinish);
+        wc.removeListener('did-fail-load', onFail);
       };
       const onFinish = () => {
         if (!settled) {
@@ -138,9 +169,9 @@ export class WebBrowserController {
         }
       }, 20000);
 
-      win.webContents.on('did-finish-load', onFinish);
-      win.webContents.on('did-fail-load', onFail);
-      win.loadURL(target).catch((err) => {
+      wc.on('did-finish-load', onFinish);
+      wc.on('did-fail-load', onFail);
+      wc.loadURL(target).catch((err) => {
         if (!settled) {
           settled = true;
           cleanup();
@@ -152,11 +183,11 @@ export class WebBrowserController {
     const waitMs = Math.min(8000, Math.max(100, opts?.waitMs ?? 800));
     await new Promise((r) => setTimeout(r, waitMs));
 
-    return this.extractSnapshot(win);
+    return this.extractSnapshot(wc);
   }
 
-  private async extractSnapshot(win: BrowserWindow) {
-    const data = (await win.webContents.executeJavaScript(`(() => {
+  private async extractSnapshot(wc: WebContents) {
+    const data = (await wc.executeJavaScript(`(() => {
       const title = document.title || '';
       const url = location.href;
       const text = (document.body ? document.body.innerText : '').replace(/\\n{3,}/g, '\\n\\n').slice(0, 14000);
@@ -177,39 +208,48 @@ export class WebBrowserController {
     script?: string;
   }): Promise<Record<string, unknown>> {
     if (params.action === 'close') {
+      if (this.sidebarContents && !this.sidebarContents.isDestroyed()) {
+        return { ok: true, action: 'close', sidebar: true };
+      }
       if (this.win && !this.win.isDestroyed()) this.win.close();
       this.win = null;
       return { ok: true, action: 'close' };
     }
 
-    const win = this.ensureWindow(params.action === 'show');
+    const { wc, isSidebar } = await this.getActiveWebContents(undefined, params.action === 'show');
     if (params.action === 'show') {
-      win.show();
-      win.focus();
-      return { ok: true, url: win.webContents.getURL(), title: win.getTitle() };
+      if (isSidebar) {
+        this.onEnsureSidebarOpen?.(wc.getURL() || undefined);
+      } else if (this.win && !this.win.isDestroyed()) {
+        this.win.show();
+        this.win.focus();
+      }
+      return { ok: true, url: wc.getURL(), title: wc.getTitle(), sidebar: isSidebar };
     }
     if (params.action === 'hide') {
-      win.hide();
-      return { ok: true };
+      if (!isSidebar && this.win && !this.win.isDestroyed()) {
+        this.win.hide();
+      }
+      return { ok: true, sidebar: isSidebar };
     }
     if (params.action === 'screenshot') {
       await fs.mkdir(this.screenshotsDir, { recursive: true });
-      const image = await win.webContents.capturePage();
+      const image = await wc.capturePage();
       const outPath = path.join(this.screenshotsDir, `shot_${Date.now()}.png`);
       await fs.writeFile(outPath, image.toPNG());
-      return { ok: true, screenshotPath: outPath, url: win.webContents.getURL() };
+      return { ok: true, screenshotPath: outPath, url: wc.getURL(), sidebar: isSidebar };
     }
     if (params.action === 'get_text') {
-      return await this.extractSnapshot(win);
+      return await this.extractSnapshot(wc);
     }
     if (params.action === 'scroll') {
-      await win.webContents.executeJavaScript('window.scrollBy(0, Math.round(window.innerHeight * 0.8));');
+      await wc.executeJavaScript('window.scrollBy(0, Math.round(window.innerHeight * 0.8));');
       await new Promise((r) => setTimeout(r, 300));
-      return await this.extractSnapshot(win);
+      return await this.extractSnapshot(wc);
     }
     if (params.action === 'click') {
       const sel = JSON.stringify(params.selector || '');
-      const clicked = (await win.webContents.executeJavaScript(`(() => {
+      const clicked = (await wc.executeJavaScript(`(() => {
         const el = document.querySelector(${sel});
         if (!el) return false;
         el.scrollIntoView({ block: 'center' });
@@ -218,12 +258,12 @@ export class WebBrowserController {
       })()`)) as boolean;
       if (!clicked) throw new Error(`Element not found for selector: ${params.selector}`);
       await new Promise((r) => setTimeout(r, 800));
-      return await this.extractSnapshot(win);
+      return await this.extractSnapshot(wc);
     }
     if (params.action === 'type') {
       const sel = JSON.stringify(params.selector || '');
       const val = JSON.stringify(params.text || '');
-      const ok = (await win.webContents.executeJavaScript(`(() => {
+      const ok = (await wc.executeJavaScript(`(() => {
         const el = document.querySelector(${sel});
         if (!el) return false;
         el.focus();
@@ -236,7 +276,7 @@ export class WebBrowserController {
       return { ok: true, typedInto: params.selector };
     }
     if (params.action === 'eval') {
-      const result: unknown = await win.webContents.executeJavaScript(params.script || 'null');
+      const result: unknown = await wc.executeJavaScript(params.script || 'null');
       return { ok: true, result };
     }
 

@@ -17,6 +17,7 @@ import {
   FileText,
   FolderOpen,
   GitCompare,
+  GitFork,
   Loader2,
   Mic,
   MicOff,
@@ -35,9 +36,10 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { AgentMode, AgentStep, ChatMessage, getThinkingControlSupport, ThinkingEffort, ToolActivity } from '../../shared/types';
+import { AgentMode, AgentStep, ChatMessage, getThinkingControlSupport, ThinkingEffort, ToolActivity, WorkspaceEntry } from '../../shared/types';
 import { useAnddyStore } from '../state/useAnddyStore';
 import { blobToWavBase64 } from '../utils/audioWav';
+import { extractEmbeddedBlocks, GenerativeWidgetCard } from './GenerativeWidgetCard';
 
 const SLASH_COMMANDS = [
   { cmd: '/ask', desc: 'Switch to Read-Only Ask Mode (Q&A only, no file edits)' },
@@ -48,6 +50,8 @@ const SLASH_COMMANDS = [
   { cmd: '/compact', desc: 'Summarize older messages to free context' },
   { cmd: '/schedule', desc: 'Open Scheduled Automations & Site Monitors' },
   { cmd: '/skills', desc: 'Open Skills & GitHub Importer' },
+  { cmd: '/browser', desc: 'Open In-App Chromium Browser in sidebar' },
+  { cmd: '/swarm', desc: 'Open Multi-Agent Swarm & Git Worktrees panel' },
 ];
 
 const AGENT_MODES: Array<{ value: AgentMode; label: string; title: string }> = [
@@ -364,7 +368,9 @@ const AssistantBubble: React.FC<{
     saveNote,
     setShowDrawer,
     setDrawerTab,
+    setViewingArtifact,
     approvePlan,
+    forkChat,
   } = useAnddyStore();
   const activeProfileForThink = settings?.profiles.find((p) => p.id === settings.activeProfileId);
   const thinkSupport = getThinkingControlSupport(activeProfileForThink);
@@ -376,11 +382,14 @@ const AssistantBubble: React.FC<{
   const [showThinking, setShowThinking] = useState(false);
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const bubbleAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const html = useMemo(() => {
     if (!message.content) return '';
     return DOMPurify.sanitize(marked.parse(message.content, { async: false }) as string);
   }, [message.content]);
+
+  const embeddedBlocks = useMemo(() => extractEmbeddedBlocks(message.content || ''), [message.content]);
 
   const copyText = async () => {
     await window.anddy.clipboard.writeText(message.content);
@@ -389,18 +398,51 @@ const AssistantBubble: React.FC<{
   };
 
   const toggleSpeak = () => {
-    if (!('speechSynthesis' in window)) return;
     if (speaking) {
-      window.speechSynthesis.cancel();
+      bubbleAudioRef.current?.pause();
+      bubbleAudioRef.current = null;
+      window.speechSynthesis?.cancel();
       setSpeaking(false);
       return;
     }
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(message.content);
-    utter.onend = () => setSpeaking(false);
-    utter.onerror = () => setSpeaking(false);
+    bubbleAudioRef.current?.pause();
+    bubbleAudioRef.current = null;
+    window.speechSynthesis?.cancel();
     setSpeaking(true);
-    window.speechSynthesis.speak(utter);
+    void (async () => {
+      try {
+        const res = await window.anddy.voice.synthesize(message.content, {
+          voice: settings?.ttsVoice,
+          language: settings?.replyLanguage ?? 'auto',
+        });
+        if (res.ok && res.audioBase64) {
+          const audio = new Audio(`data:${res.mimeType || 'audio/mpeg'};base64,${res.audioBase64}`);
+          bubbleAudioRef.current = audio;
+          audio.onended = () => {
+            bubbleAudioRef.current = null;
+            setSpeaking(false);
+          };
+          audio.onerror = () => {
+            bubbleAudioRef.current = null;
+            setSpeaking(false);
+          };
+          await audio.play();
+          return;
+        }
+      } catch {
+        // Fall back to browser speechSynthesis
+      }
+      if (!('speechSynthesis' in window)) {
+        setSpeaking(false);
+        return;
+      }
+      const utter = new SpeechSynthesisUtterance(message.content.slice(0, 1400));
+      const hasBangla = /[\u0980-\u09FF]/.test(message.content);
+      utter.lang = hasBangla ? 'bn-BD' : 'en-US';
+      utter.onend = () => setSpeaking(false);
+      utter.onerror = () => setSpeaking(false);
+      window.speechSynthesis.speak(utter);
+    })();
   };
 
   const saveAsNote = async () => {
@@ -447,6 +489,23 @@ const AssistantBubble: React.FC<{
         <div className="markdown-body" dangerouslySetInnerHTML={{ __html: html }} />
       )}
 
+      {embeddedBlocks.map((block, idx) => (
+        <GenerativeWidgetCard
+          key={`${message.id}-embed-${idx}`}
+          block={block}
+          index={idx}
+          onOpenArtifact={() =>
+            setViewingArtifact({
+              id: `${message.id}-embed-${idx}`,
+              title: block.kind === 'widget' ? `Interactive Widget #${idx + 1}` : `Diagram #${idx + 1}`,
+              kind: block.kind === 'widget' ? 'html' : 'markdown',
+              content: block.kind === 'widget' ? block.code : `\`\`\`mermaid\n${block.code}\n\`\`\``,
+              createdAt: Date.now(),
+            })
+          }
+        />
+      ))}
+
       {message.content && (
         <div className="msg-actions">
           <button className="icon-btn" title="Copy" onClick={() => void copyText()}>
@@ -457,6 +516,13 @@ const AssistantBubble: React.FC<{
           </button>
           <button className="icon-btn" title="Save to Notes" onClick={() => void saveAsNote()}>
             <BookmarkPlus size={13} />
+          </button>
+          <button
+            className="icon-btn"
+            title="Fork / branch a new chat from this message"
+            onClick={() => void forkChat(message.id)}
+          >
+            <GitFork size={13} />
           </button>
           {isLastAssistant && !isStreaming && (
             <button className="icon-btn" title="Regenerate response" onClick={() => void regenerateLast()}>
@@ -551,6 +617,7 @@ export const ChatView: React.FC = () => {
     continueInNewChat,
     setDrawerTab,
     setShowDrawer,
+    browserUrl,
     openInBrowser,
     setShowSettings,
     pickWorkingDirectory,
@@ -558,6 +625,11 @@ export const ChatView: React.FC = () => {
   } = useAnddyStore();
 
   const [input, setInput] = useState('');
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [droppingFileName, setDroppingFileName] = useState<string | null>(null);
+  const [mentionDismissed, setMentionDismissed] = useState(false);
+  const [mentionEntries, setMentionEntries] = useState<WorkspaceEntry[]>([]);
+  const mentionCacheAtRef = useRef(0);
   const [showTemplates, setShowTemplates] = useState(false);
   const [newTplTitle, setNewTplTitle] = useState('');
   const [copiedUserMsgId, setCopiedUserMsgId] = useState<string | null>(null);
@@ -577,6 +649,7 @@ export const ChatView: React.FC = () => {
   }, [settings?.handsFreeVoice]);
   const prevStreamingRef = useRef(false);
   const lastSpokenMsgIdRef = useRef<string | null>(null);
+  const activeTtsAudioRef = useRef<HTMLAudioElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const vadTimerRef = useRef<number | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -588,18 +661,21 @@ export const ChatView: React.FC = () => {
 
   useEffect(() => {
     handsFreeRef.current = handsFree;
-    if (!handsFree && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+    if (!handsFree) {
+      activeTtsAudioRef.current?.pause();
+      activeTtsAudioRef.current = null;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
       setSpeakingReply(false);
     }
   }, [handsFree]);
 
-  // Auto-read assistant reply when Hands-Free mode is active
+  // Auto-read assistant reply when Hands-Free mode is active (Neural TTS with browser fallback)
   useEffect(() => {
     const justFinished = prevStreamingRef.current && !isStreaming;
     prevStreamingRef.current = isStreaming;
     if (!justFinished || !handsFreeRef.current) return;
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
 
     const lastAssistant = [...(activeChat?.messages ?? [])]
       .reverse()
@@ -608,21 +684,51 @@ export const ChatView: React.FC = () => {
     lastSpokenMsgIdRef.current = lastAssistant.id;
 
     const cleanSpeech = lastAssistant.content.replace(/```[\s\S]*?```/g, 'Code block omitted.').replace(/[#*_`>]/g, ' ').slice(0, 1200);
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(cleanSpeech);
-    const hasBangla = /[\u0980-\u09FF]/.test(cleanSpeech);
-    utter.lang = hasBangla ? 'bn-BD' : 'en-US';
-    const voices = window.speechSynthesis.getVoices();
-    const matched = voices.find((v) => v.lang.toLowerCase().startsWith(hasBangla ? 'bn' : 'en'));
-    if (matched) utter.voice = matched;
-    utter.onstart = () => setSpeakingReply(true);
-    utter.onend = () => {
-      setSpeakingReply(false);
-      if (handsFreeRef.current) void toggleVoiceRef.current();
-    };
-    utter.onerror = () => setSpeakingReply(false);
-    window.speechSynthesis.speak(utter);
-  }, [isStreaming, activeChat?.messages]);
+    activeTtsAudioRef.current?.pause();
+    activeTtsAudioRef.current = null;
+    window.speechSynthesis?.cancel();
+
+    void (async () => {
+      try {
+        const res = await window.anddy.voice.synthesize(cleanSpeech, {
+          voice: settings?.ttsVoice,
+          language: settings?.replyLanguage ?? 'auto',
+        });
+        if (res.ok && res.audioBase64) {
+          const audio = new Audio(`data:${res.mimeType || 'audio/mpeg'};base64,${res.audioBase64}`);
+          activeTtsAudioRef.current = audio;
+          setSpeakingReply(true);
+          audio.onended = () => {
+            activeTtsAudioRef.current = null;
+            setSpeakingReply(false);
+            if (handsFreeRef.current) void toggleVoiceRef.current();
+          };
+          audio.onerror = () => {
+            activeTtsAudioRef.current = null;
+            setSpeakingReply(false);
+          };
+          await audio.play();
+          return;
+        }
+      } catch {
+        // Fall back to browser speechSynthesis
+      }
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+      const utter = new SpeechSynthesisUtterance(cleanSpeech);
+      const hasBangla = /[\u0980-\u09FF]/.test(cleanSpeech);
+      utter.lang = hasBangla ? 'bn-BD' : 'en-US';
+      const voices = window.speechSynthesis.getVoices();
+      const matched = voices.find((v) => v.lang.toLowerCase().startsWith(hasBangla ? 'bn' : 'en'));
+      if (matched) utter.voice = matched;
+      utter.onstart = () => setSpeakingReply(true);
+      utter.onend = () => {
+        setSpeakingReply(false);
+        if (handsFreeRef.current) void toggleVoiceRef.current();
+      };
+      utter.onerror = () => setSpeakingReply(false);
+      window.speechSynthesis.speak(utter);
+    })();
+  }, [isStreaming, activeChat?.messages, settings?.replyLanguage, settings?.ttsVoice]);
 
   const estimatedContextTokens = useMemo(() => {
     const msgs = activeChat?.messages ?? [];
@@ -876,6 +982,12 @@ export const ChatView: React.FC = () => {
     } else if (cmd === '/skills') {
       setDrawerTab('skills');
       setShowDrawer(true);
+    } else if (cmd === '/browser') {
+      setDrawerTab('preview');
+      setShowDrawer(true);
+    } else if (cmd === '/swarm') {
+      setDrawerTab('git');
+      setShowDrawer(true);
     }
   };
 
@@ -932,6 +1044,131 @@ export const ChatView: React.FC = () => {
   const matchingSlash = showSlashPopup
     ? SLASH_COMMANDS.filter((s) => s.cmd.startsWith(input.trim().toLowerCase()))
     : [];
+
+  const mentionMatch = !showSlashPopup && !mentionDismissed ? input.match(/(?:^|\s)@([^\s@]*)$/) : null;
+  const mentionQuery = mentionMatch ? mentionMatch[1].toLowerCase() : null;
+
+  useEffect(() => {
+    if (mentionQuery === null) return;
+    const now = Date.now();
+    if (mentionEntries.length > 0 && now - mentionCacheAtRef.current < 10000) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const top = await window.anddy.workspace.listDir();
+        const combined: WorkspaceEntry[] = [...top];
+        const subDirs = top
+          .filter((e) => e.type === 'directory' && /^(src|electron|shared|tests|components|app|lib|pages)$/i.test(e.name))
+          .slice(0, 6);
+        for (const d of subDirs) {
+          const children = await window.anddy.workspace.listDir(d.fullPath).catch(() => []);
+          combined.push(...children.slice(0, 40));
+        }
+        if (!cancelled) {
+          mentionCacheAtRef.current = Date.now();
+          setMentionEntries(combined);
+        }
+      } catch {
+        // Ignore if workspace cannot be listed
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [mentionQuery, mentionEntries.length]);
+
+  useEffect(() => {
+    if (mentionDismissed && !/(?:^|\s)@([^\s@]*)$/.test(input)) {
+      setMentionDismissed(false);
+    }
+  }, [input, mentionDismissed]);
+
+  const mentionItems = useMemo(() => {
+    if (mentionQuery === null) return [];
+    const builtins: Array<{ id: string; label: string; desc: string; kind: 'git' | 'browser' }> = [
+      { id: 'builtin-git', label: '@git', desc: 'Attach current Git branch & changed files status', kind: 'git' },
+      { id: 'builtin-browser', label: '@browser', desc: browserUrl ? `Attach open page (${browserUrl.slice(0, 42)})` : 'Attach current In-App Browser page', kind: 'browser' },
+    ];
+    const matchedBuiltins = builtins.filter(
+      (b) => !mentionQuery || b.label.slice(1).includes(mentionQuery) || b.desc.toLowerCase().includes(mentionQuery),
+    );
+    const matchedFiles = mentionEntries
+      .filter((e) => {
+        if (!mentionQuery) return true;
+        return e.relativePath.toLowerCase().includes(mentionQuery) || e.name.toLowerCase().includes(mentionQuery);
+      })
+      .slice(0, Math.max(0, 10 - matchedBuiltins.length))
+      .map((e) => ({
+        id: e.fullPath,
+        label: `@${e.relativePath.replace(/\\/g, '/')}${e.type === 'directory' ? '/' : ''}`,
+        desc: e.type === 'directory' ? 'Attach folder listing' : 'Attach file contents',
+        kind: e.type === 'directory' ? ('dir' as const) : ('file' as const),
+        entry: e,
+      }));
+    return [...matchedBuiltins, ...matchedFiles];
+  }, [browserUrl, mentionEntries, mentionQuery]);
+
+  const applyMention = async (item: (typeof mentionItems)[number]) => {
+    const replaceToken = `${item.label} `;
+    setInput((prev) => prev.replace(/(?:^|(\s))@([^\s@]*)$/, (_m, ws) => `${ws || ''}${replaceToken}`));
+    setMentionDismissed(true);
+    try {
+      if (item.kind === 'git') {
+        const st = await window.anddy.git.getStatus();
+        const fileList = st.files.slice(0, 40).map((f) => `- [${f.status}] ${f.path}`).join('\n') || '(clean working tree)';
+        addAttachment({
+          name: 'git-status.txt',
+          content: `Branch: ${st.branch || 'unknown'}\nRepo: ${st.repoSlug || st.workingDirectory}\n\nChanged files:\n${fileList}`,
+          kind: 'text',
+        });
+      } else if (item.kind === 'browser') {
+        if (!browserUrl || browserUrl === 'about:blank') {
+          addAttachment({
+            name: 'browser-context.txt',
+            content: 'No active page is currently open in the In-App Browser.',
+            kind: 'text',
+          });
+        } else {
+          const clipped = await window.anddy.clipper.clipUrl(browserUrl, false).catch(() => null);
+          addAttachment({
+            name: `browser-${browserUrl.replace(/^https?:\/\//i, '').replace(/[^a-z0-9]+/gi, '-').slice(0, 24)}.txt`,
+            content:
+              clipped && clipped.ok
+                ? `URL: ${clipped.url}\nTitle: ${clipped.title}\n\n${clipped.content.slice(0, 12000)}`
+                : `Open In-App Browser URL: ${browserUrl}`,
+            kind: 'text',
+          });
+        }
+      } else if ('entry' in item && item.entry) {
+        if (item.kind === 'dir') {
+          const entries = await window.anddy.workspace.listDir(item.entry.fullPath);
+          const summary = entries.slice(0, 80).map((e) => `${e.type === 'directory' ? '[DIR]' : '[FILE]'} ${e.name}`).join('\n');
+          addAttachment({
+            name: `${item.entry.name}/`,
+            content: `Directory listing for ${item.entry.relativePath}:\n${summary || '(empty folder)'}`,
+            kind: 'text',
+          });
+        } else {
+          const att = await window.anddy.dialog.readFileAttachment(item.entry.fullPath);
+          if (att) {
+            addAttachment(att);
+          } else {
+            const rf = await window.anddy.workspace.readFile(item.entry.relativePath);
+            if (!rf.isBinary) {
+              addAttachment({
+                name: item.entry.name,
+                content: rf.content.slice(0, 24000),
+                kind: 'text',
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore attachment errors cleanly
+    }
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
 
   const pasteIntoInput = async () => {
     const text = await window.anddy.clipboard.readText();
@@ -1195,23 +1432,86 @@ export const ChatView: React.FC = () => {
             ))}
           </div>
         )}
+        {mentionItems.length > 0 && (
+          <div className="slash-menu">
+            {mentionItems.map((item) => (
+              <div
+                key={item.id}
+                className="chat-row"
+                onClick={() => void applyMention(item)}
+              >
+                <span style={{ fontWeight: 600, color: item.kind === 'git' || item.kind === 'browser' ? 'var(--violet)' : 'var(--teal)' }}>
+                  {item.label}
+                </span>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {item.desc}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
         <div
           className="composer-card"
+          style={
+            isDraggingFile
+              ? { borderColor: 'var(--teal)', boxShadow: '0 0 0 2px rgba(20,184,166,0.22)' }
+              : undefined
+          }
           onDragOver={(e) => {
-            if (Array.from(e.dataTransfer.items).some((it) => it.type.startsWith('image/'))) {
+            if (
+              e.dataTransfer.types.includes('Files') ||
+              Array.from(e.dataTransfer.items).some((it) => it.kind === 'file')
+            ) {
               e.preventDefault();
+              if (!isDraggingFile) setIsDraggingFile(true);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setIsDraggingFile(false);
             }
           }}
           onDrop={(e) => {
-            const imgFiles = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith('image/'));
-            if (imgFiles.length > 0) {
-              e.preventDefault();
-              imgFiles.forEach((f, i) => attachImageBlob(f, `dropped-image-${i + 1}.png`));
-            }
+            setIsDraggingFile(false);
+            const droppedFiles = Array.from(e.dataTransfer.files);
+            if (droppedFiles.length === 0) return;
+            e.preventDefault();
+            droppedFiles.forEach((f, i) => {
+              if (f.type.startsWith('image/')) {
+                attachImageBlob(f, `dropped-image-${i + 1}.png`);
+                return;
+              }
+              const hostPath = window.anddy.dialog.getPathForFile(f);
+              const label = f.name || `dropped-file-${i + 1}`;
+              if (hostPath) {
+                setDroppingFileName(label);
+                void window.anddy.dialog
+                  .readFileAttachment(hostPath)
+                  .then((att) => {
+                    if (att) addAttachment(att);
+                  })
+                  .finally(() => {
+                    setDroppingFileName((cur) => (cur === label ? null : cur));
+                  });
+              } else {
+                void f.text().then((txt) => {
+                  addAttachment({
+                    name: f.name || `dropped-file-${i + 1}.txt`,
+                    content: txt.slice(0, 24000),
+                    kind: 'text',
+                  });
+                });
+              }
+            });
           }}
         >
-          {attachments.length > 0 && (
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {(attachments.length > 0 || droppingFileName) && (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              {droppingFileName && (
+                <span className="badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--teal)' }}>
+                  <Loader2 size={11} className="spin" /> Reading {droppingFileName}...
+                </span>
+              )}
               {attachments.map((att, idx) =>
                 att.kind === 'image' && att.dataUrl ? (
                   <span key={idx} className="att-thumb">
@@ -1267,6 +1567,11 @@ export const ChatView: React.FC = () => {
               }
             }}
             onKeyDown={(e) => {
+              if (e.key === 'Escape' && mentionItems.length > 0) {
+                e.preventDefault();
+                setMentionDismissed(true);
+                return;
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 void submit();
@@ -1484,6 +1789,8 @@ export const ChatView: React.FC = () => {
                   className="toolbar-icon-btn"
                   style={{ borderColor: '#f59e0b', color: '#fcd34d' }}
                   onClick={() => {
+                    activeTtsAudioRef.current?.pause();
+                    activeTtsAudioRef.current = null;
                     window.speechSynthesis?.cancel();
                     setSpeakingReply(false);
                   }}

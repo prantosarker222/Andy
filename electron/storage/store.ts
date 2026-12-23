@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { estimateCallCostUsd } from '../llm/costEstimator';
 import type {
   AnddySettings,
   ChatSession,
@@ -38,6 +39,10 @@ export function sanitizeApiKey(raw: string): string {
   }
   key = key.replace(/^bearer\s+/i, '').trim();
   return key;
+}
+
+export function sanitizeEnvValue(raw: string): string {
+  return raw ? raw.replace(/[\r\n]+/g, '').trim() : '';
 }
 
 const DEFAULT_PROFILES: ModelProfile[] = [
@@ -273,6 +278,16 @@ const DEFAULT_SETTINGS: AnddySettings = {
   autoUpdateEnabled: true,
   autoInstallOnQuit: true,
   linkOpenBehavior: 'in_app',
+  guardrailsEnabled: true,
+  blockedCommandPatterns: [],
+  postEditHookCommand: '',
+  desktopControlEnabled: true,
+  ttsProvider: 'auto',
+  ttsVoice: '',
+  accentColor: '',
+  fontSizePx: 13.5,
+  chatWallpaper: 'none',
+  dailyBudgetUsd: 0,
 };
 
 export class AnddyStore {
@@ -392,8 +407,8 @@ export class AnddyStore {
     await this.seedProjectFromGlobalIfNeeded();
   }
 
-  private encryptSecret(plain: string): string {
-    const cleaned = sanitizeApiKey(plain);
+  private encryptSecret(plain: string, preserveFormat = false): string {
+    const cleaned = preserveFormat ? sanitizeEnvValue(plain) : sanitizeApiKey(plain);
     if (!cleaned) return '';
     try {
       if (this.safeStorage?.isEncryptionAvailable()) {
@@ -405,19 +420,20 @@ export class AnddyStore {
     return cleaned;
   }
 
-  private decryptSecret(stored: string): string {
+  private decryptSecret(stored: string, preserveFormat = false): string {
     if (!stored) return '';
     if (stored.startsWith('enc:')) {
       try {
         if (this.safeStorage?.isEncryptionAvailable()) {
-          return sanitizeApiKey(this.safeStorage.decryptString(Buffer.from(stored.slice(4), 'base64')));
+          const decrypted = this.safeStorage.decryptString(Buffer.from(stored.slice(4), 'base64'));
+          return preserveFormat ? sanitizeEnvValue(decrypted) : sanitizeApiKey(decrypted);
         }
       } catch {
         console.warn('[Andy] Failed to decrypt stored API key; re-save key in Settings.');
         return '';
       }
     }
-    return sanitizeApiKey(stored);
+    return preserveFormat ? sanitizeEnvValue(stored) : sanitizeApiKey(stored);
   }
 
   async getSettings(): Promise<AnddySettings> {
@@ -486,7 +502,19 @@ export class AnddyStore {
         theme: parsed.theme === 'light' ? 'light' : 'dark',
         launchOnStartup: Boolean(parsed.launchOnStartup),
         roleAssignments: parsed.roleAssignments ?? DEFAULT_SETTINGS.roleAssignments,
-        mcpServers: Array.isArray(parsed.mcpServers) ? parsed.mcpServers : [],
+        mcpServers: Array.isArray(parsed.mcpServers)
+          ? parsed.mcpServers.map((srv) => {
+              const rawEnv = srv.env && typeof srv.env === 'object' ? srv.env : undefined;
+              const env: Record<string, string> | undefined = rawEnv
+                ? Object.fromEntries(
+                    Object.entries(rawEnv)
+                      .filter(([k]) => k.trim().length > 0)
+                      .map(([k, v]) => [k.trim(), this.decryptSecret(String(v ?? ''), true)]),
+                  )
+                : undefined;
+              return { ...srv, ...(env ? { env } : {}) };
+            })
+          : [],
         githubRepo: typeof parsed.githubRepo === 'string' && parsed.githubRepo.trim() ? parsed.githubRepo : 'prantosarker222/Andy',
         githubPat: parsed.githubPat ? this.decryptSecret(parsed.githubPat) : '',
         autoFailover: parsed.autoFailover ?? true,
@@ -543,6 +571,42 @@ export class AnddyStore {
         autoUpdateEnabled: parsed.autoUpdateEnabled ?? true,
         autoInstallOnQuit: parsed.autoInstallOnQuit ?? true,
         linkOpenBehavior: parsed.linkOpenBehavior === 'external' ? 'external' : 'in_app',
+        plannerProfileId:
+          typeof parsed.plannerProfileId === 'string' && parsed.plannerProfileId.trim()
+            ? parsed.plannerProfileId.trim()
+            : undefined,
+        executorProfileId:
+          typeof parsed.executorProfileId === 'string' && parsed.executorProfileId.trim()
+            ? parsed.executorProfileId.trim()
+            : undefined,
+        guardrailsEnabled: parsed.guardrailsEnabled ?? true,
+        blockedCommandPatterns: Array.isArray(parsed.blockedCommandPatterns)
+          ? parsed.blockedCommandPatterns.map((p) => String(p ?? '').trim()).filter(Boolean)
+          : [],
+        postEditHookCommand:
+          typeof parsed.postEditHookCommand === 'string' ? parsed.postEditHookCommand.trim() : '',
+        desktopControlEnabled: parsed.desktopControlEnabled ?? true,
+        ttsProvider:
+          parsed.ttsProvider === 'openai' ||
+          parsed.ttsProvider === 'edge' ||
+          parsed.ttsProvider === 'browser' ||
+          parsed.ttsProvider === 'auto'
+            ? parsed.ttsProvider
+            : 'auto',
+        ttsVoice: typeof parsed.ttsVoice === 'string' ? parsed.ttsVoice.trim() : '',
+        accentColor:
+          typeof parsed.accentColor === 'string' && /^#[0-9a-f]{6}$/i.test(parsed.accentColor.trim())
+            ? parsed.accentColor.trim()
+            : '',
+        fontSizePx:
+          typeof parsed.fontSizePx === 'number' && parsed.fontSizePx >= 12 && parsed.fontSizePx <= 17
+            ? parsed.fontSizePx
+            : 13.5,
+        chatWallpaper: typeof parsed.chatWallpaper === 'string' ? parsed.chatWallpaper.trim() : 'none',
+        dailyBudgetUsd:
+          typeof parsed.dailyBudgetUsd === 'number' && parsed.dailyBudgetUsd >= 0
+            ? parsed.dailyBudgetUsd
+            : 0,
       };
     } catch {
       const initial = structuredClone(DEFAULT_SETTINGS);
@@ -573,6 +637,16 @@ export class AnddyStore {
     const finalPersonas = settings.personas.map((p) =>
       p.id === 'persona-anddy' && lockedPrimaryPersonaName ? { ...p, name: lockedPrimaryPersonaName } : p,
     );
+    const cleanedMcpServers = (settings.mcpServers ?? []).map((srv) => {
+      if (!srv.env || typeof srv.env !== 'object') return srv;
+      const env: Record<string, string> = {};
+      for (const [k, v] of Object.entries(srv.env)) {
+        const key = k.trim();
+        if (!key) continue;
+        env[key] = sanitizeEnvValue(String(v ?? ''));
+      }
+      return { ...srv, env };
+    });
     const cleanedSettings: AnddySettings = {
       ...settings,
       assistantName: finalAssistantName,
@@ -580,6 +654,30 @@ export class AnddyStore {
       githubPat: sanitizeApiKey(settings.githubPat || ''),
       companionToken: sanitizeApiKey(settings.companionToken || ''),
       telegramBotToken: sanitizeApiKey(settings.telegramBotToken || ''),
+      mcpServers: cleanedMcpServers,
+      plannerProfileId: settings.plannerProfileId?.trim() || undefined,
+      executorProfileId: settings.executorProfileId?.trim() || undefined,
+      guardrailsEnabled: settings.guardrailsEnabled ?? true,
+      blockedCommandPatterns: (settings.blockedCommandPatterns ?? [])
+        .map((p) => String(p ?? '').trim())
+        .filter(Boolean),
+      postEditHookCommand: settings.postEditHookCommand?.trim() || '',
+      desktopControlEnabled: settings.desktopControlEnabled ?? true,
+      ttsProvider: settings.ttsProvider ?? 'auto',
+      ttsVoice: settings.ttsVoice?.trim() || '',
+      accentColor:
+        settings.accentColor && /^#[0-9a-f]{6}$/i.test(settings.accentColor.trim())
+          ? settings.accentColor.trim()
+          : '',
+      fontSizePx:
+        typeof settings.fontSizePx === 'number' && settings.fontSizePx >= 12 && settings.fontSizePx <= 17
+          ? settings.fontSizePx
+          : 13.5,
+      chatWallpaper: settings.chatWallpaper?.trim() || 'none',
+      dailyBudgetUsd:
+        typeof settings.dailyBudgetUsd === 'number' && settings.dailyBudgetUsd >= 0
+          ? settings.dailyBudgetUsd
+          : 0,
       profiles: settings.profiles.map((p) => ({
         ...p,
         apiKey: sanitizeApiKey(p.apiKey || ''),
@@ -590,6 +688,14 @@ export class AnddyStore {
       githubPat: cleanedSettings.githubPat ? this.encryptSecret(cleanedSettings.githubPat) : '',
       companionToken: cleanedSettings.companionToken ? this.encryptSecret(cleanedSettings.companionToken) : '',
       telegramBotToken: cleanedSettings.telegramBotToken ? this.encryptSecret(cleanedSettings.telegramBotToken) : '',
+      mcpServers: cleanedMcpServers.map((srv) => {
+        if (!srv.env || typeof srv.env !== 'object') return srv;
+        const env: Record<string, string> = {};
+        for (const [k, v] of Object.entries(srv.env)) {
+          env[k] = v ? this.encryptSecret(v, true) : '';
+        }
+        return { ...srv, env };
+      }),
       profiles: cleanedSettings.profiles.map((p) => ({
         ...p,
         apiKey: this.encryptSecret(p.apiKey),
@@ -657,6 +763,28 @@ export class AnddyStore {
   async deleteChat(id: string): Promise<void> {
     await this.ensureDirs();
     await fs.rm(this.chatPath(id), { force: true });
+  }
+
+  async forkChat(chatId: string, upToMessageId: string): Promise<ChatSession | null> {
+    await this.ensureDirs();
+    const original = await this.getChat(chatId);
+    if (!original) return null;
+    const idx = original.messages.findIndex((m) => m.id === upToMessageId);
+    const sliced = idx >= 0 ? original.messages.slice(0, idx + 1) : [...original.messages];
+    const now = Date.now();
+    const forked: ChatSession = {
+      id: `chat_${crypto.randomUUID().slice(0, 8)}`,
+      title: `${original.title.replace(/\s*\(Branch\)$/i, '')} (Branch)`.slice(0, 80),
+      pinned: false,
+      personaId: original.personaId,
+      modelProfileId: original.modelProfileId,
+      mode: original.mode,
+      messages: structuredClone(sliced),
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.saveChat(forked);
+    return forked;
   }
 
   async listChats(): Promise<ChatSessionSummary[]> {
@@ -1094,13 +1222,23 @@ export class AnddyStore {
     return jobs;
   }
 
-  async addAutomation(input: { name: string; prompt: string; intervalMinutes: number }): Promise<ScheduledJob[]> {
+  async addAutomation(input: {
+    name: string;
+    prompt: string;
+    intervalMinutes: number;
+    scheduleKind?: 'interval' | 'cron' | 'once';
+    cronExpression?: string;
+    runAt?: number;
+  }): Promise<ScheduledJob[]> {
     const jobs = await this.listAutomations();
     const item: ScheduledJob = {
       id: `auto_${crypto.randomUUID().slice(0, 8)}`,
       name: input.name.trim() || 'Scheduled Task',
       prompt: input.prompt.trim(),
       intervalMinutes: Math.max(1, Math.round(input.intervalMinutes || 60)),
+      scheduleKind: input.scheduleKind ?? 'interval',
+      cronExpression: input.cronExpression?.trim() || undefined,
+      runAt: typeof input.runAt === 'number' && Number.isFinite(input.runAt) ? input.runAt : undefined,
       enabled: true,
       createdAt: Date.now(),
     };
@@ -1306,6 +1444,9 @@ export class AnddyStore {
     } catch {
       return [];
     }
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const todayStartMs = todayStart.getTime();
     const grouped = new Map<string, TelemetrySummaryItem>();
     for (const item of items) {
       const cur = grouped.get(item.profileId) ?? {
@@ -1318,12 +1459,19 @@ export class AnddyStore {
         totalCompletionTokens: 0,
         avgLatencyMs: 0,
         lastUsedAt: item.timestamp,
+        estimatedCostUsd: 0,
+        todayCostUsd: 0,
       };
       const prevTotalLatency = cur.avgLatencyMs * cur.calls;
+      const callCost = estimateCallCostUsd(item.model, item.promptTokens, item.completionTokens);
       cur.calls += 1;
       if (!item.success) cur.errors += 1;
       cur.totalPromptTokens += item.promptTokens;
       cur.totalCompletionTokens += item.completionTokens;
+      cur.estimatedCostUsd = (cur.estimatedCostUsd ?? 0) + callCost;
+      if (item.timestamp >= todayStartMs) {
+        cur.todayCostUsd = (cur.todayCostUsd ?? 0) + callCost;
+      }
       cur.avgLatencyMs = Math.round((prevTotalLatency + item.latencyMs) / cur.calls);
       cur.lastUsedAt = Math.max(cur.lastUsedAt, item.timestamp);
       grouped.set(item.profileId, cur);

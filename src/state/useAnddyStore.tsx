@@ -117,6 +117,11 @@ interface AnddyContextValue {
   renameChat: (id: string, title: string) => Promise<void>;
   togglePinChat: (id: string) => Promise<void>;
   deleteChat: (id: string) => Promise<void>;
+  forkChat: (upToMessageId: string) => Promise<void>;
+  searchAllChats: (
+    query: string,
+    limit?: number,
+  ) => Promise<Array<{ chatId: string; title: string; role: string; updatedAt: number; snippet: string }>>;
   exportActiveChat: () => Promise<void>;
   exportActiveChatPdf: () => Promise<void>;
 
@@ -168,7 +173,14 @@ interface AnddyContextValue {
   checkMonitorNow: (id: string) => Promise<void>;
   deleteMonitor: (id: string) => Promise<void>;
 
-  addAutomation: (input: { name: string; prompt: string; intervalMinutes: number }) => Promise<void>;
+  addAutomation: (input: {
+    name: string;
+    prompt: string;
+    intervalMinutes: number;
+    scheduleKind?: 'interval' | 'cron' | 'once';
+    cronExpression?: string;
+    runAt?: number;
+  }) => Promise<void>;
   toggleAutomation: (id: string) => Promise<void>;
   runAutomationNow: (id: string) => Promise<void>;
   deleteAutomation: (id: string) => Promise<void>;
@@ -393,14 +405,15 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const openInBrowser = useCallback(
-    (rawUrl: string) => {
+    (rawUrl: string, forceInApp = false) => {
       const target = (rawUrl || '').trim();
       if (!target) return;
-      if (settings?.linkOpenBehavior === 'external') {
+      if (!forceInApp && target !== 'about:blank' && settings?.linkOpenBehavior === 'external') {
         void window.anddy.app.openExternal(target);
         return;
       }
-      const normalized = /^https?:\/\//i.test(target) ? target : `https://${target}`;
+      const normalized =
+        target === 'about:blank' || /^https?:\/\//i.test(target) ? target : `https://${target}`;
       setBrowserUrl(normalized);
       setDrawerTab('preview');
       setShowDrawer(true);
@@ -410,7 +423,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   useEffect(() => {
     return window.anddy.app.onOpenBrowserUrl((url) => {
-      openInBrowser(url);
+      openInBrowser(url, url === 'about:blank');
     });
   }, [openInBrowser]);
 
@@ -656,6 +669,22 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       await refreshChats();
     },
     [activeChat?.id, refreshChats],
+  );
+
+  const forkChat = useCallback(
+    async (upToMessageId: string) => {
+      if (!activeChat) return;
+      const forked = await window.anddy.chats.fork(activeChat.id, upToMessageId);
+      if (!forked) return;
+      setActiveChat(forked);
+      await refreshChats();
+    },
+    [activeChat, refreshChats],
+  );
+
+  const searchAllChats = useCallback(
+    async (query: string, limit = 12) => window.anddy.chats.search(query, limit),
+    [],
   );
 
   const deleteChat = useCallback(
@@ -971,7 +1000,14 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const addAutomation = useCallback(
-    async (input: { name: string; prompt: string; intervalMinutes: number }) => {
+    async (input: {
+      name: string;
+      prompt: string;
+      intervalMinutes: number;
+      scheduleKind?: 'interval' | 'cron' | 'once';
+      cronExpression?: string;
+      runAt?: number;
+    }) => {
       setAutomations(await window.anddy.automations.add(input));
     },
     [],
@@ -1167,6 +1203,46 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [settings]);
 
   useEffect(() => {
+    const root = document.documentElement;
+    const accent = settings?.accentColor?.trim() || '';
+    if (/^#[0-9a-f]{6}$/i.test(accent)) {
+      const r = Number.parseInt(accent.slice(1, 3), 16);
+      const g = Number.parseInt(accent.slice(3, 5), 16);
+      const b = Number.parseInt(accent.slice(5, 7), 16);
+      root.style.setProperty('--teal', accent);
+      root.style.setProperty('--teal-hover', accent);
+      root.style.setProperty('--teal-soft', `rgba(${r}, ${g}, ${b}, 0.16)`);
+    } else {
+      root.style.removeProperty('--teal');
+      root.style.removeProperty('--teal-hover');
+      root.style.removeProperty('--teal-soft');
+    }
+
+    const fontPx = settings?.fontSizePx;
+    if (typeof fontPx === 'number' && fontPx >= 12 && fontPx <= 17) {
+      root.style.fontSize = `${fontPx}px`;
+    } else {
+      root.style.removeProperty('font-size');
+    }
+
+    const wp = settings?.chatWallpaper?.trim() || 'none';
+    const presets: Record<string, string> = {
+      none: 'radial-gradient(circle at 50% 0%, rgba(20, 184, 166, 0.06), transparent 45%)',
+      aurora: 'radial-gradient(circle at 20% 10%, rgba(20, 184, 166, 0.18), transparent 42%), radial-gradient(circle at 80% 15%, rgba(167, 139, 250, 0.18), transparent 46%), radial-gradient(circle at 50% 100%, rgba(14, 165, 233, 0.12), transparent 55%)',
+      midnight: 'linear-gradient(rgba(148,163,184,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(148,163,184,0.06) 1px, transparent 1px), radial-gradient(circle at 50% 0%, rgba(56,189,248,0.12), transparent 55%)',
+      emerald: 'radial-gradient(circle at 15% 20%, rgba(34, 197, 94, 0.16), transparent 45%), radial-gradient(circle at 85% 80%, rgba(20, 184, 166, 0.14), transparent 50%)',
+      sunset: 'radial-gradient(circle at 20% 15%, rgba(245, 158, 11, 0.15), transparent 45%), radial-gradient(circle at 80% 80%, rgba(236, 72, 153, 0.15), transparent 50%)',
+    };
+    if (wp in presets) {
+      root.style.setProperty('--chat-wallpaper', presets[wp]);
+    } else if (/^(data:image\/|https?:\/\/)/i.test(wp)) {
+      root.style.setProperty('--chat-wallpaper', `linear-gradient(rgba(9,9,11,0.72), rgba(9,9,11,0.78)), url("${wp.replace(/"/g, '\\"')}")`);
+    } else {
+      root.style.removeProperty('--chat-wallpaper');
+    }
+  }, [settings?.accentColor, settings?.chatWallpaper, settings?.fontSizePx]);
+
+  useEffect(() => {
     const onOnline = () => {
       if (isStreaming || !activeChat) return;
       const last = [...activeChat.messages].reverse().find((m) => m.role === 'assistant');
@@ -1278,6 +1354,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         renameChat,
         togglePinChat,
         deleteChat,
+        forkChat,
+        searchAllChats,
         exportActiveChat,
         exportActiveChatPdf,
         sendMessage,
