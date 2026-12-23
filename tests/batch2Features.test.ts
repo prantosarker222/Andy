@@ -57,6 +57,45 @@ describe('Cron Matcher & Scheduler One-Shot Timers', () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('prevents overlapping double-runs of slow due jobs via runningJobIds guard', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'andy-cron-race-'));
+    try {
+      const store = new AnddyStore(tmpDir);
+      let calls = 0;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const svc = new AutomationSchedulerService(
+        store,
+        async () => {
+          calls += 1;
+          await gate;
+          return 'done';
+        },
+        () => {},
+      );
+      await svc.addAutomation({
+        name: 'Slow Once',
+        prompt: 'Long job',
+        intervalMinutes: 1,
+        scheduleKind: 'once',
+        runAt: Date.now() - 1000,
+      });
+
+      const first = svc.checkDueJobs(new Date());
+      await new Promise((r) => setTimeout(r, 30));
+      const second = svc.checkDueJobs(new Date());
+      release();
+      await Promise.all([first, second]);
+      svc.stopAll();
+
+      expect(calls).toBe(1);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('Chat Forking & Full-Text Search Across Chats', () => {

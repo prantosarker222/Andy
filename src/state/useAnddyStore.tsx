@@ -1236,11 +1236,15 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (wp in presets) {
       root.style.setProperty('--chat-wallpaper', presets[wp]);
     } else if (/^(data:image\/|https?:\/\/)/i.test(wp)) {
-      root.style.setProperty('--chat-wallpaper', `linear-gradient(rgba(9,9,11,0.72), rgba(9,9,11,0.78)), url("${wp.replace(/"/g, '\\"')}")`);
+      const scrim =
+        settings?.theme === 'light'
+          ? 'linear-gradient(rgba(255,255,255,0.78), rgba(248,250,252,0.84))'
+          : 'linear-gradient(rgba(9,9,11,0.72), rgba(9,9,11,0.78))';
+      root.style.setProperty('--chat-wallpaper', `${scrim}, url("${wp.replace(/"/g, '\\"')}")`);
     } else {
       root.style.removeProperty('--chat-wallpaper');
     }
-  }, [settings?.accentColor, settings?.chatWallpaper, settings?.fontSizePx]);
+  }, [settings?.accentColor, settings?.chatWallpaper, settings?.fontSizePx, settings?.theme]);
 
   useEffect(() => {
     const onOnline = () => {

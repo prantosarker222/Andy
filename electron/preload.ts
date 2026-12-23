@@ -52,8 +52,10 @@ const api: AnddyApi = {
   voice: {
     getOfflineStatus: () => ipcRenderer.invoke('voice:getOfflineStatus'),
     installOffline: () => ipcRenderer.invoke('voice:installOffline'),
-    synthesize: (text: string, opts?: { voice?: string; language?: 'bn' | 'en' | 'auto' }) =>
-      ipcRenderer.invoke('voice:synthesize', text, opts),
+    synthesize: (
+      text: string,
+      opts?: { voice?: string; language?: 'bn' | 'en' | 'auto'; provider?: 'auto' | 'openai' | 'edge' | 'browser' },
+    ) => ipcRenderer.invoke('voice:synthesize', text, opts),
   },
   mcp: {
     listTools: (server: McpServerConfig) => ipcRenderer.invoke('mcp:listTools', server),

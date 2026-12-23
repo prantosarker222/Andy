@@ -9,6 +9,7 @@ export class AutomationSchedulerService {
   private notifyFn?: (title: string, body: string) => void;
   private timers = new Map<string, ReturnType<typeof setInterval>>();
   private cronTickTimer: ReturnType<typeof setInterval> | null = null;
+  private runningJobIds = new Set<string>();
 
   constructor(
     store: AnddyStore,
@@ -31,7 +32,7 @@ export class AutomationSchedulerService {
     const nowMs = now.getTime();
     const nowMinute = Math.floor(nowMs / 60000);
     for (const j of jobs) {
-      if (!j.enabled) continue;
+      if (!j.enabled || this.runningJobIds.has(j.id)) continue;
       if (j.scheduleKind === 'cron' && j.cronExpression) {
         const lastMin = j.lastRunAt ? Math.floor(j.lastRunAt / 60000) : -1;
         if (lastMin !== nowMinute && matchesCronAt(j.cronExpression, now)) {
@@ -111,31 +112,40 @@ export class AutomationSchedulerService {
 
   async runNow(id: string): Promise<ScheduledJob[]> {
     const jobs = await this.store.listAutomations();
+    if (this.runningJobIds.has(id)) return jobs;
     const idx = jobs.findIndex((j) => j.id === id);
     if (idx === -1) return jobs;
     const job = jobs[idx];
 
-    let summary = '';
+    this.runningJobIds.add(id);
     try {
-      summary = await this.runPromptFn(job);
-    } catch (err) {
-      summary = `Error: ${err instanceof Error ? err.message : String(err)}`;
-    }
+      let summary = '';
+      try {
+        summary = await this.runPromptFn(job);
+      } catch (err) {
+        summary = `Error: ${err instanceof Error ? err.message : String(err)}`;
+      }
 
-    const updated: ScheduledJob = {
-      ...job,
-      enabled: job.scheduleKind === 'once' ? false : job.enabled,
-      lastRunAt: Date.now(),
-      lastSummary: summary.slice(0, 400),
-    };
-    const next = [...jobs];
-    next[idx] = updated;
-    await this.store.saveAutomations(next);
-    if (job.scheduleKind === 'once') {
-      await this.refreshTimers();
+      const freshJobs = await this.store.listAutomations();
+      const freshIdx = freshJobs.findIndex((j) => j.id === id);
+      if (freshIdx === -1) return freshJobs;
+      const updated: ScheduledJob = {
+        ...freshJobs[freshIdx],
+        enabled: freshJobs[freshIdx].scheduleKind === 'once' ? false : freshJobs[freshIdx].enabled,
+        lastRunAt: Date.now(),
+        lastSummary: summary.slice(0, 400),
+      };
+      const next = [...freshJobs];
+      next[freshIdx] = updated;
+      await this.store.saveAutomations(next);
+      if (job.scheduleKind === 'once') {
+        await this.refreshTimers();
+      }
+      this.emit({ type: 'automations_updated', jobs: next });
+      this.notifyFn?.(`Andy Automation: ${updated.name}`, updated.lastSummary || 'Completed');
+      return next;
+    } finally {
+      this.runningJobIds.delete(id);
     }
-    this.emit({ type: 'automations_updated', jobs: next });
-    this.notifyFn?.(`Andy Automation: ${updated.name}`, updated.lastSummary || 'Completed');
-    return next;
   }
 }

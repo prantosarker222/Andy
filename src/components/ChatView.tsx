@@ -625,6 +625,8 @@ export const ChatView: React.FC = () => {
   } = useAnddyStore();
 
   const [input, setInput] = useState('');
+  const [todaySpendUsd, setTodaySpendUsd] = useState(0);
+  const [budgetBannerDismissed, setBudgetBannerDismissed] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [droppingFileName, setDroppingFileName] = useState<string | null>(null);
   const [mentionDismissed, setMentionDismissed] = useState(false);
@@ -1196,8 +1198,70 @@ export const ChatView: React.FC = () => {
   const thinkingSupport = getThinkingControlSupport(activeProfile);
   const activeEffort = settings?.thinkingEffort ?? 'high';
 
+  useEffect(() => {
+    const limit = settings?.dailyBudgetUsd ?? 0;
+    if (limit <= 0) {
+      setTodaySpendUsd(0);
+      return;
+    }
+    if (isStreaming) return;
+    let cancelled = false;
+    void window.anddy.telemetry
+      .getSummary()
+      .then((rows) => {
+        if (cancelled) return;
+        const sum = rows.reduce((acc, r) => acc + (r.todayCostUsd ?? 0), 0);
+        setTodaySpendUsd(sum);
+        if (sum < limit) setBudgetBannerDismissed(false);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isStreaming, settings?.dailyBudgetUsd]);
+
   return (
     <main className="chat-main" data-chat-width={chatWidthMode}>
+      {(settings?.dailyBudgetUsd ?? 0) > 0 &&
+        todaySpendUsd >= (settings?.dailyBudgetUsd ?? 0) &&
+        !budgetBannerDismissed && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '6px 12px',
+              background: 'rgba(239, 68, 68, 0.14)',
+              borderBottom: '1px solid rgba(239, 68, 68, 0.35)',
+              color: '#fca5a5',
+              fontSize: 12,
+            }}
+          >
+            <span>
+              Daily budget alert reached: <strong>${todaySpendUsd.toFixed(4)}</strong> / $
+              {(settings?.dailyBudgetUsd ?? 0).toFixed(2)} today.
+            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ height: 22, fontSize: 11 }}
+                onClick={() => setShowSettings(true)}
+              >
+                Settings
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                title="Dismiss warning"
+                onClick={() => setBudgetBannerDismissed(true)}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+        )}
       {isStreaming && activeChat?.focusText && (
         <div className="focus-pill">
           <Loader2 size={12} className="spin" color="var(--teal)" />

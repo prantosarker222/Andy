@@ -53,7 +53,8 @@ describe('Natural AI Voice TTS helpers', () => {
 
       const browserRes = await synthesizeSpeech({
         text: 'Hello',
-        settings: { ...reloaded, ttsProvider: 'browser' },
+        settings: { ...reloaded, ttsProvider: 'openai' },
+        provider: 'browser',
       });
       expect(browserRes.ok).toBe(false);
 

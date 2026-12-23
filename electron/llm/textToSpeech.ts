@@ -49,11 +49,12 @@ export async function synthesizeSpeech(params: {
   text: string;
   settings: AnddySettings;
   voice?: string;
+  provider?: 'auto' | 'openai' | 'edge' | 'browser';
 }): Promise<SynthesizeSpeechResult> {
   const clean = cleanTextForSpeech(params.text);
   if (!clean) return { ok: false, error: 'Empty text.' };
 
-  const providerPref = params.settings.ttsProvider ?? 'auto';
+  const providerPref = params.provider ?? params.settings.ttsProvider ?? 'auto';
   if (providerPref === 'browser') {
     return { ok: false, error: 'Using browser speechSynthesis.' };
   }

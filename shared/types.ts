@@ -933,7 +933,7 @@ export interface AnddyApi {
     installOffline: () => Promise<OfflineVoiceStatus>;
     synthesize: (
       text: string,
-      opts?: { voice?: string; language?: 'bn' | 'en' | 'auto' },
+      opts?: { voice?: string; language?: 'bn' | 'en' | 'auto'; provider?: 'auto' | 'openai' | 'edge' | 'browser' },
     ) => Promise<{ ok: boolean; audioBase64?: string; mimeType?: string; provider?: string; error?: string }>;
   };
   mcp: {

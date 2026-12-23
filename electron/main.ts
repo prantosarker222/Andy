@@ -806,10 +806,17 @@ function registerIpc() {
       sendToRenderer('app:updateProgress', { percent: typeof percent === 'number' ? percent : 50, status }),
     ),
   );
-  ipcMain.handle('voice:synthesize', async (_e, text: string, opts?: { voice?: string; language?: 'bn' | 'en' | 'auto' }) => {
-    const s = await store.getSettings();
-    return synthesizeSpeech({ text, settings: s, voice: opts?.voice });
-  });
+  ipcMain.handle(
+    'voice:synthesize',
+    async (
+      _e,
+      text: string,
+      opts?: { voice?: string; language?: 'bn' | 'en' | 'auto'; provider?: 'auto' | 'openai' | 'edge' | 'browser' },
+    ) => {
+      const s = await store.getSettings();
+      return synthesizeSpeech({ text, settings: s, voice: opts?.voice, provider: opts?.provider });
+    },
+  );
 
   ipcMain.handle('mcp:listTools', async (_e, server: McpServerConfig) => {
     try {

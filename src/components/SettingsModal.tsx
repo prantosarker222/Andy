@@ -280,6 +280,7 @@ export const SettingsModal: React.FC = () => {
   const [telegramStatus, setTelegramStatus] = useState<TelegramBotStatus | null>(null);
   const [telegramBusy, setTelegramBusy] = useState(false);
   const [telegramMsg, setTelegramMsg] = useState('');
+  const [ttsTestMsg, setTtsTestMsg] = useState('');
 
   useEffect(() => {
     void window.anddy.app.getVersion().then(setAppVersion).catch(() => {});
@@ -803,7 +804,7 @@ export const SettingsModal: React.FC = () => {
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.3.0'}</strong>
+                Installed Version: <strong>v{appVersion || '1.3.1'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -1354,27 +1355,40 @@ export const SettingsModal: React.FC = () => {
                 </select>
               </label>
             </div>
-            <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className="btn btn-sm"
                 onClick={async () => {
+                  setTtsTestMsg('Synthesizing test voice...');
                   const sample = 'Hello! আমি আপনার Andy অ্যাসিস্ট্যান্ট। Voice test complete.';
                   const res = await window.anddy.voice.synthesize(sample, {
                     voice: draft.ttsVoice,
+                    provider: draft.ttsProvider ?? 'auto',
                     language: 'auto',
                   });
                   if (res.ok && res.audioBase64) {
+                    setTtsTestMsg(`Played via ${res.provider || 'Neural TTS'}.`);
                     const audio = new Audio(`data:${res.mimeType || 'audio/mpeg'};base64,${res.audioBase64}`);
                     await audio.play().catch(() => {});
                   } else if ('speechSynthesis' in window) {
+                    setTtsTestMsg(
+                      res.error
+                        ? `${res.error} — played via Browser speechSynthesis.`
+                        : 'Played via Browser speechSynthesis.',
+                    );
                     window.speechSynthesis.cancel();
                     window.speechSynthesis.speak(new SpeechSynthesisUtterance(sample));
+                  } else {
+                    setTtsTestMsg(res.error || 'Voice synthesis unavailable.');
                   }
                 }}
               >
                 Test Voice
               </button>
+              {ttsTestMsg && (
+                <span style={{ fontSize: 11.5, color: 'var(--teal)' }}>{ttsTestMsg}</span>
+              )}
             </div>
 
             <div style={{ fontWeight: 600, fontSize: 14, marginTop: 4 }}>
