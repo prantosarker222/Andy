@@ -449,7 +449,40 @@ async function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      webviewTag: true,
     },
+  });
+
+  // Security guard for embedded In-App Chromium Browser (<webview>)
+  mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    webPreferences.webSecurity = true;
+    webPreferences.allowRunningInsecureContent = false;
+    params.partition = 'persist:andy-browser';
+    if (params.src && !/^(https?:\/\/|about:blank)/i.test(params.src)) {
+      event.preventDefault();
+    }
+  });
+
+  // Route clicked external links & popups into the In-App Browser (instead of spawning bare Electron windows)
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      sendToRenderer('browser:openUrl', url);
+    }
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const devUrl = process.env.VITE_DEV_SERVER_URL;
+    const isOwnApp =
+      url.startsWith('file://') ||
+      (devUrl && url.startsWith(devUrl));
+    if (!isOwnApp && /^https?:\/\//i.test(url)) {
+      event.preventDefault();
+      sendToRenderer('browser:openUrl', url);
+    }
   });
 
   mainWindow.on('maximize', () => sendToRenderer('window:maximized', true));
@@ -1244,6 +1277,16 @@ app.on('before-quit', () => {
 void app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
     callback(permission === 'media' || permission === 'clipboard-read');
+  });
+  app.on('web-contents-created', (_event, contents) => {
+    if (contents.getType() === 'webview') {
+      contents.setWindowOpenHandler(({ url }) => {
+        if (/^https?:\/\//i.test(url)) {
+          void contents.loadURL(url).catch(() => {});
+        }
+        return { action: 'deny' };
+      });
+    }
   });
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([

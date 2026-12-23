@@ -605,6 +605,7 @@ export interface AnddySettings {
   promptTemplates?: PromptTemplate[];
   autoUpdateEnabled?: boolean;
   autoInstallOnQuit?: boolean;
+  linkOpenBehavior?: 'in_app' | 'external';
 }
 
 export type UpdatePhase =
@@ -1065,6 +1066,7 @@ export interface AnddyApi {
     installDownloadedUpdate: () => Promise<{ ok: boolean; error?: string }>;
     onUpdateProgress: (cb: (progress: { percent: number; status: string }) => void) => () => void;
     onUpdateStatus: (cb: (status: UpdateStatus) => void) => () => void;
+    onOpenBrowserUrl: (cb: (url: string) => void) => () => void;
     onVoiceToggle: (cb: () => void) => () => void;
     onContextOpen: (cb: (payload: { path: string; kind: 'file' | 'directory' }) => void) => () => void;
     setContextMenuEnabled: (enabled: boolean) => Promise<{ ok: boolean; enabled: boolean; error?: string }>;

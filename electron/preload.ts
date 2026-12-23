@@ -210,6 +210,7 @@ const api: AnddyApi = {
     installDownloadedUpdate: () => ipcRenderer.invoke('app:installDownloadedUpdate'),
     onUpdateProgress: (cb) => subscribe<{ percent: number; status: string }>('app:updateProgress', cb),
     onUpdateStatus: (cb) => subscribe('app:updateStatus', cb),
+    onOpenBrowserUrl: (cb) => subscribe<string>('browser:openUrl', cb),
     onVoiceToggle: (cb) => subscribe<void>('voice:toggle', cb),
     onContextOpen: (cb) => subscribe<{ path: string; kind: 'file' | 'directory' }>('app:contextOpen', cb),
     setContextMenuEnabled: (enabled: boolean) => ipcRenderer.invoke('app:setContextMenuEnabled', enabled),

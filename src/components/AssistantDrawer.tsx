@@ -45,6 +45,7 @@ import type {
   WorkspaceEntry,
 } from '../../shared/types';
 import { DrawerTab, useAnddyStore } from '../state/useAnddyStore';
+import { InAppBrowserPane } from './InAppBrowserPane';
 import { RemoteCompanionPanel } from './RemoteCompanionPanel';
 import { XtermTerminalPanel } from './XtermTerminalPanel';
 
@@ -56,6 +57,8 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     showDrawer,
     drawerTab,
     setDrawerTab,
+    browserUrl,
+    setBrowserUrl,
     tasks,
     addTask,
     toggleTask,
@@ -136,11 +139,6 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     void window.anddy.rag.getStats().then(setRagStats).catch(() => {});
   }, []);
 
-  // Preview state
-  const [previewUrl, setPreviewUrl] = useState('');
-  const [previewHtml, setPreviewHtml] = useState<string>('');
-  const [previewKey, setPreviewKey] = useState(0);
-
   useEffect(() => {
     void window.anddy.workspace.getTerminalCwd().then(setTermCwd).catch(() => {});
     return window.anddy.workspace.onTerminalOutput((chunk) => {
@@ -204,8 +202,6 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
   const [fileSearchQ, setFileSearchQ] = useState('');
   const [fileMatches, setFileMatches] = useState<ProjectSearchMatch[]>([]);
   const [searchingFiles, setSearchingFiles] = useState(false);
-  const [recordingBrowser, setRecordingBrowser] = useState(false);
-  const [recordedMsg, setRecordedMsg] = useState('');
 
   // Connected Models & Capabilities state
   const [poolRoleFilter, setPoolRoleFilter] = useState<'all' | ModelRole>('all');
@@ -348,7 +344,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     { id: 'terminal', label: 'Term', icon: <Terminal size={12} /> },
     { id: 'remote', label: 'Remote', icon: <Smartphone size={12} /> },
     { id: 'git', label: 'Git', icon: <GitBranch size={12} /> },
-    { id: 'preview', label: 'Preview', icon: <Globe size={12} /> },
+    { id: 'preview', label: 'Browser', icon: <Globe size={12} /> },
     { id: 'models', label: 'Models', icon: <Cpu size={12} />, count: (settings?.modelPool?.length ?? 0) || (settings?.profiles.length ?? 0) },
     { id: 'skills', label: 'Skills', icon: <Zap size={12} />, count: skills.length },
     { id: 'brain', label: 'Brain', icon: <Brain size={12} />, count: memories.length },
@@ -1326,118 +1322,15 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
       {drawerTab === 'remote' && <RemoteCompanionPanel />}
 
       {drawerTab === 'preview' && (
-        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-          <div style={{ padding: 8, display: 'flex', gap: 5, borderBottom: '1px solid var(--border-subtle)' }}>
-            <input
-              className="input"
-              style={{ flex: 1, fontSize: 12 }}
-              placeholder="http://localhost:3000 or load index.html..."
-              value={previewUrl}
-              onChange={(e) => {
-                setPreviewHtml('');
-                setPreviewUrl(e.target.value);
-              }}
-            />
-            <button
-              className="btn btn-sm"
-              title="Load index.html from Project Folder"
-              onClick={async () => {
-                try {
-                  const f = await window.anddy.workspace.readFile('index.html');
-                  if (!f.isBinary && f.content) {
-                    setPreviewHtml(f.content);
-                    setPreviewKey((k) => k + 1);
-                  }
-                } catch {
-                  // Ignore missing index.html
-                }
-              }}
-            >
-              index.html
-            </button>
-            <button
-              className="btn btn-sm"
-              title="Reload Preview"
-              onClick={() => setPreviewKey((k) => k + 1)}
-            >
-              <RefreshCw size={12} />
-            </button>
-            <button
-              className="btn btn-primary btn-sm"
-              disabled={recordingBrowser}
-              title="Open site in Interactive Recorder to capture clicks & form fills into a reusable Skill"
-              onClick={async () => {
-                const targetUrl = previewUrl.trim() || 'https://example.com';
-                setRecordingBrowser(true);
-                setRecordedMsg('Recorder open — interact with the site, then close the recorder window to save steps.');
-                try {
-                  const res = await window.anddy.recorder.recordSession(targetUrl);
-                  if (res.ok && res.steps.length > 0) {
-                    await saveSkill({
-                      name: `Workflow: ${targetUrl.replace(/^https?:\/\//i, '').slice(0, 26)}`,
-                      description: `Recorded ${res.steps.length} browser steps`,
-                      content: res.summaryMarkdown,
-                    });
-                    setRecordedMsg(`Saved ${res.steps.length} recorded step(s) as a Skill!`);
-                  } else {
-                    setRecordedMsg(res.error || 'No steps recorded.');
-                  }
-                } finally {
-                  setRecordingBrowser(false);
-                }
-              }}
-            >
-              {recordingBrowser ? <Loader2 size={12} className="spin" /> : <Play size={12} />} Record
-            </button>
-          </div>
-          {recordedMsg && (
-            <div style={{ padding: '4px 8px', fontSize: 11, color: 'var(--teal)', borderBottom: '1px solid var(--border-subtle)' }}>
-              {recordedMsg}
-            </div>
-          )}
-          {artifacts.filter((a) => a.kind === 'html').length > 0 && (
-            <div style={{ padding: '4px 8px', display: 'flex', gap: 4, flexWrap: 'wrap', borderBottom: '1px solid var(--border-subtle)' }}>
-              {artifacts
-                .filter((a) => a.kind === 'html')
-                .map((art) => (
-                  <button
-                    key={art.id}
-                    className="pill-btn"
-                    style={{ height: 22, fontSize: 11 }}
-                    onClick={() => {
-                      setPreviewUrl('');
-                      setPreviewHtml(art.content);
-                      setPreviewKey((k) => k + 1);
-                    }}
-                  >
-                    {art.title}
-                  </button>
-                ))}
-            </div>
-          )}
-          <div style={{ flex: 1, minHeight: 0, background: '#fff' }}>
-            {previewHtml ? (
-              <iframe
-                key={previewKey}
-                title={`${assistantName} Live Preview`}
-                sandbox="allow-scripts allow-forms allow-modals"
-                srcDoc={previewHtml}
-                style={{ width: '100%', height: '100%', border: 'none' }}
-              />
-            ) : previewUrl.trim() ? (
-              <iframe
-                key={previewKey}
-                title={`${assistantName} Live Preview`}
-                src={previewUrl.trim()}
-                style={{ width: '100%', height: '100%', border: 'none' }}
-              />
-            ) : (
-              <div style={{ padding: 16, color: '#334155', fontSize: 12.5, background: 'var(--bg-app)', height: '100%' }}>
-                Enter a local dev URL (e.g. <code>http://localhost:5173</code>), click <strong>index.html</strong>, or select an HTML artifact above to preview it live.
-              </div>
-            )}
-          </div>
-        </div>
+        <InAppBrowserPane
+          assistantName={assistantName}
+          initialUrl={browserUrl}
+          onUrlChange={setBrowserUrl}
+          artifacts={artifacts}
+          onSaveSkill={async (sk) => saveSkill(sk)}
+          onSaveNote={async (n) => saveNote(n)}
+          onSendPrompt={async (p) => sendMessage(p)}
+        />
       )}
 
       {drawerTab === 'monitor' && (

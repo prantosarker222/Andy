@@ -415,6 +415,20 @@ export const SettingsModal: React.FC = () => {
               </select>
             </label>
 
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 320 }}>
+              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Default Link Open Behavior</span>
+              <select
+                className="select"
+                value={draft.linkOpenBehavior ?? 'in_app'}
+                onChange={(e) =>
+                  setDraft({ ...draft, linkOpenBehavior: e.target.value === 'external' ? 'external' : 'in_app' })
+                }
+              >
+                <option value="in_app">In-App Browser (Sidebar Chromium — Ctrl+Click for External)</option>
+                <option value="external">External Browser (Chrome / Edge)</option>
+              </select>
+            </label>
+
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
               <input
                 type="checkbox"
@@ -471,7 +485,7 @@ export const SettingsModal: React.FC = () => {
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.2.2'}</strong>
+                Installed Version: <strong>v{appVersion || '1.2.3'}</strong>
               </span>
               <button
                 className="btn btn-sm"

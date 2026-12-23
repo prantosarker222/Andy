@@ -551,6 +551,7 @@ export const ChatView: React.FC = () => {
     continueInNewChat,
     setDrawerTab,
     setShowDrawer,
+    openInBrowser,
     setShowSettings,
     pickWorkingDirectory,
     saveSettings,
@@ -967,7 +968,24 @@ export const ChatView: React.FC = () => {
         </div>
       )}
       {activeChat?.steps && activeChat.steps.length > 0 && <StepsBar steps={activeChat.steps} />}
-      <div className="chat-scroll" ref={scrollRef} onScroll={handleChatScroll} style={{ position: 'relative' }}>
+      <div
+        className="chat-scroll"
+        ref={scrollRef}
+        onScroll={handleChatScroll}
+        onClick={(e) => {
+          const anchor = (e.target as HTMLElement | null)?.closest('a');
+          if (!anchor) return;
+          const href = anchor.getAttribute('href') || '';
+          if (!/^https?:\/\//i.test(href)) return;
+          e.preventDefault();
+          if (e.ctrlKey || e.metaKey || e.shiftKey) {
+            void window.anddy.app.openExternal(href);
+          } else {
+            openInBrowser(href);
+          }
+        }}
+        style={{ position: 'relative' }}
+      >
         {messages.length === 0 ? (
           <div
             style={{

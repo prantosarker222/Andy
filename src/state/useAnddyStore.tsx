@@ -91,6 +91,9 @@ interface AnddyContextValue {
   setShowDrawer: (v: boolean) => void;
   drawerTab: DrawerTab;
   setDrawerTab: (t: DrawerTab) => void;
+  browserUrl: string;
+  setBrowserUrl: (url: string) => void;
+  openInBrowser: (url: string) => void;
   showSettings: boolean;
   setShowSettings: (v: boolean) => void;
   showCommandPalette: boolean;
@@ -230,6 +233,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     () => typeof window !== 'undefined' && window.innerWidth > 900,
   );
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('tasks');
+  const [browserUrl, setBrowserUrl] = useState('');
   const [showSettings, setShowSettings] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [viewingArtifact, setViewingArtifact] = useState<ArtifactItem | null>(null);
@@ -387,6 +391,28 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       window.removeEventListener('andy-shared-content', onShared);
     };
   }, []);
+
+  const openInBrowser = useCallback(
+    (rawUrl: string) => {
+      const target = (rawUrl || '').trim();
+      if (!target) return;
+      if (settings?.linkOpenBehavior === 'external') {
+        void window.anddy.app.openExternal(target);
+        return;
+      }
+      const normalized = /^https?:\/\//i.test(target) ? target : `https://${target}`;
+      setBrowserUrl(normalized);
+      setDrawerTab('preview');
+      setShowDrawer(true);
+    },
+    [settings?.linkOpenBehavior],
+  );
+
+  useEffect(() => {
+    return window.anddy.app.onOpenBrowserUrl((url) => {
+      openInBrowser(url);
+    });
+  }, [openInBrowser]);
 
   useEffect(() => {
     return window.anddy.assistant.onEvent((event) => {
@@ -1227,6 +1253,9 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setShowDrawer,
         drawerTab,
         setDrawerTab,
+        browserUrl,
+        setBrowserUrl,
+        openInBrowser,
         showSettings,
         setShowSettings,
         showCommandPalette,

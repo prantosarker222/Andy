@@ -272,6 +272,7 @@ const DEFAULT_SETTINGS: AnddySettings = {
   promptTemplates: DEFAULT_PROMPT_TEMPLATES,
   autoUpdateEnabled: true,
   autoInstallOnQuit: true,
+  linkOpenBehavior: 'in_app',
 };
 
 export class AnddyStore {
@@ -541,6 +542,7 @@ export class AnddyStore {
             : DEFAULT_PROMPT_TEMPLATES,
         autoUpdateEnabled: parsed.autoUpdateEnabled ?? true,
         autoInstallOnQuit: parsed.autoInstallOnQuit ?? true,
+        linkOpenBehavior: parsed.linkOpenBehavior === 'external' ? 'external' : 'in_app',
       };
     } catch {
       const initial = structuredClone(DEFAULT_SETTINGS);
