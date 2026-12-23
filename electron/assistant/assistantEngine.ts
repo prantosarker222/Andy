@@ -37,6 +37,7 @@ import { getGitSandboxStatus, startGitSandbox } from '../github/gitSandbox';
 import { streamCompletion } from '../llm/client';
 import {
   buildProfileFromPoolEntry,
+  estimateModelContextWindow,
   isChatCompatibleRole,
   pickRoutedProfile,
 } from '../llm/modelPool';
@@ -49,6 +50,11 @@ import { RagKnowledgeBase } from '../rag/knowledgeBase';
 import { AnddyStore } from '../storage/store';
 import { analyzeImageWithNemotronPipeline, isNativelyMultimodalProfile } from '../vision/visionAnalyzer';
 import { computeLineDiff } from './diffUtil';
+import {
+  compressToolOutputForLlm,
+  getAutoCompactCharLimit,
+  pruneOldToolOutput,
+} from './contextOptimizer';
 import { downloadResponseWithProgress } from '../utils/downloadProgress';
 import { semanticSearchProject } from './semanticIndex';
 
@@ -679,6 +685,19 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
     },
   },
   {
+    name: 'search_past_chats',
+    description:
+      'Search across previous chat conversations (including archived/compacted history) in this workspace to recall earlier decisions, code, or context.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Keywords or topic to search for across past chats.' },
+        limit: { type: 'integer', description: 'Max matching snippets (default 6).' },
+      },
+      required: ['query'],
+    },
+  },
+  {
     name: 'get_current_time',
     description: 'Get the current local date, time, and timezone.',
     parameters: { type: 'object', properties: {} },
@@ -926,6 +945,7 @@ function buildSystemPrompt(params: {
   skills: SkillItem[];
   projectSnapshot?: string;
   projectRulesMd?: string;
+  crossChatContext?: string;
   configuredModelsSummary?: string;
 }): string {
   const name = params.assistantName?.trim() || 'Andy';
@@ -1011,6 +1031,10 @@ function buildSystemPrompt(params: {
     ? `\n<project_andy_md>\nFollow these project-specific rules from ANDY.md:\n${params.projectRulesMd.trim().slice(0, 8000)}\n</project_andy_md>`
     : '';
 
+  const crossChatBlock = params.crossChatContext?.trim()
+    ? `\n<relevant_past_chats>\n${params.crossChatContext.trim()}\n</relevant_past_chats>`
+    : '';
+
   const modelsBlock = params.configuredModelsSummary
     ? `\n<configured_models>\n${params.configuredModelsSummary}\nYou can orchestrate multiple models from one prompt using generate_image, generate_video, analyze_image, and call_model_profile.\n</configured_models>`
     : '';
@@ -1030,7 +1054,7 @@ ${modeBlock}
 - Available capabilities: clarifying questions (\`ask_user\`), live Chromium browsing (\`web_search\`, \`browse_url\`, \`browser_interact\`), site monitoring, scheduled automations, GitHub tools, subagents, artifacts, Windows installs, PowerShell (\`run_command\`), and file editing.
 ${autoLearnNote}
 ${reasoningInstruction}
-- Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${projectRulesBlock}${projectBlock}${modelsBlock}${memoryBlock}${skillsBlock}`;
+- Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${projectRulesBlock}${crossChatBlock}${projectBlock}${modelsBlock}${memoryBlock}${skillsBlock}`;
 }
 
 function buildLlmMessages(
@@ -1041,7 +1065,20 @@ function buildLlmMessages(
 ): LlmMessage[] {
   const out: LlmMessage[] = [{ role: 'system', content: systemPrompt }];
 
-  for (const m of chat.messages) {
+  // Keep full (compressed) tool outputs only for the most recent 2 assistant messages that used tools.
+  // Earlier tool outputs are pruned down to short summaries so long command logs don't bloat context.
+  const toolMsgIndices: number[] = [];
+  for (let i = 0; i < chat.messages.length; i++) {
+    const m = chat.messages[i];
+    if (m.role === 'assistant' && (m.toolActivities?.length ?? 0) > 0) {
+      toolMsgIndices.push(i);
+    }
+  }
+  const keepFullToolFromIdx =
+    toolMsgIndices.length > 2 ? toolMsgIndices[toolMsgIndices.length - 2] : 0;
+
+  for (let i = 0; i < chat.messages.length; i++) {
+    const m = chat.messages[i];
     if (m.role === 'user') {
       let text = m.content;
       const images: Array<{ mimeType: string; dataUrl: string }> = [];
@@ -1077,13 +1114,17 @@ function buildLlmMessages(
         content: m.content,
         toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
       });
+      const isRecentToolTurn = i >= keepFullToolFromIdx;
       for (const t of m.toolActivities ?? []) {
         if (t.status !== 'running' && t.status !== 'awaiting_approval') {
+          const content = isRecentToolTurn
+            ? compressToolOutputForLlm(t.name, t.result ?? '', t.status)
+            : pruneOldToolOutput(t.name, t.result ?? '', t.status);
           out.push({
             role: 'tool',
             toolCallId: t.id,
             toolName: t.name,
-            content: t.result ?? '',
+            content,
           });
         }
       }
@@ -1323,7 +1364,7 @@ export class AssistantEngine {
 
   async compactChat(chatId: string): Promise<ChatSession> {
     const chat = await this.deps.store.getChat(chatId);
-    if (!chat || chat.messages.length <= 4) {
+    if (!chat || chat.messages.length <= 6) {
       if (!chat) throw new Error('Chat not found.');
       return chat;
     }
@@ -1333,9 +1374,13 @@ export class AssistantEngine {
       settings.profiles.find((p) => p.id === settings.activeProfileId) ??
       settings.profiles[0];
 
-    const older = chat.messages.slice(0, -3);
-    const kept = chat.messages.slice(-3);
-    const text = older.map((m) => `${m.role.toUpperCase()}: ${m.content.slice(0, 1200)}`).join('\n\n');
+    const keepRecentCount = Math.min(8, Math.max(4, Math.floor(chat.messages.length / 2)));
+    const older = chat.messages.slice(0, -keepRecentCount);
+    const kept = chat.messages.slice(-keepRecentCount);
+    const text = older
+      .map((m) => `${m.role.toUpperCase()}: ${(m.content || '').slice(0, 3000)}`)
+      .join('\n\n')
+      .slice(-60_000);
 
     const streamFn = this.deps.llmStreamFn ?? streamCompletion;
     const res = await streamFn(
@@ -1344,7 +1389,7 @@ export class AssistantEngine {
         messages: [
           {
             role: 'user',
-            content: `Summarize this earlier conversation into concise bullet points preserving decisions, file paths, and pending tasks:\n\n${text}`,
+            content: `Summarize this earlier conversation into structured bullet points preserving: (1) key decisions & requirements, (2) exact file paths & changes made, (3) errors fixed, and (4) pending/next tasks:\n\n${text}`,
           },
         ],
         thinkingEffort: 'low',
@@ -1353,16 +1398,77 @@ export class AssistantEngine {
       AbortSignal.timeout(45000),
     );
 
+    // Non-destructive: preserve original older messages in archivedMessages (searchable via search_past_chats)
+    const existingArchive = chat.archivedMessages ?? [];
+    chat.archivedMessages = [...existingArchive, ...older].slice(-200);
+
     chat.messages = [
       {
         id: `msg_${crypto.randomUUID().slice(0, 8)}`,
         role: 'assistant',
-        content: `**Compacted Context Summary:**\n\n${res.text.trim()}`,
+        content: `**Compacted Context Summary** *(${older.length} earlier messages archived & still searchable):*\n\n${res.text.trim()}`,
         timestamp: Date.now(),
       },
       ...kept,
     ];
     return this.deps.store.saveChat(chat);
+  }
+
+  async continueInNewChat(chatId: string): Promise<ChatSession> {
+    const source = await this.deps.store.getChat(chatId);
+    if (!source) throw new Error('Chat not found.');
+    const settings = await this.deps.store.getSettings();
+    const profile: ModelProfile =
+      settings.profiles.find((p) => p.id === source.modelProfileId) ??
+      settings.profiles.find((p) => p.id === settings.activeProfileId) ??
+      settings.profiles[0];
+
+    let summary = '';
+    const transcript = source.messages
+      .slice(-24)
+      .map((m) => `${m.role.toUpperCase()}: ${(m.content || '').slice(0, 2000)}`)
+      .join('\n\n')
+      .slice(-40_000);
+
+    if (transcript.trim()) {
+      try {
+        const streamFn = this.deps.llmStreamFn ?? streamCompletion;
+        const res = await streamFn(
+          profile,
+          {
+            messages: [
+              {
+                role: 'user',
+                content: `Create a crisp handoff summary so we can continue this work seamlessly in a brand-new chat. Include: goal, decisions made, exact file paths changed, current state, and next steps:\n\n${transcript}`,
+              },
+            ],
+            thinkingEffort: 'low',
+          },
+          {},
+          AbortSignal.timeout(45000),
+        );
+        summary = res.text.trim();
+      } catch {
+        const lastAssistant = [...source.messages].reverse().find((m) => m.role === 'assistant')?.content || '';
+        summary = `Continuing from "${source.title}". Last reply excerpt:\n${lastAssistant.slice(0, 1200)}`;
+      }
+    } else {
+      summary = `Continuing from "${source.title}".`;
+    }
+
+    const nextChat = await this.deps.store.createChat(source.personaId, source.modelProfileId);
+    nextChat.title = `${source.title.slice(0, 32)} (cont.)`;
+    nextChat.mode = source.mode;
+    nextChat.steps = source.steps;
+    nextChat.messages = [
+      {
+        id: `msg_${crypto.randomUUID().slice(0, 8)}`,
+        role: 'assistant',
+        content: `**Continued from "${source.title}":**\n\n${summary}\n\n*(You can also ask me to search earlier messages anytime via \`search_past_chats\`.)*`,
+        timestamp: Date.now(),
+      },
+    ];
+    return this.deps.store.saveChat(nextChat);
   }
 
   async runAutomatedPrompt(prompt: string): Promise<string> {
@@ -1522,6 +1628,19 @@ ${transcript}`;
       settings.enableAssistantTools && (settings.mcpServers?.length ?? 0) > 0
         ? await this.mcpManager.collectEnabledTools(settings.mcpServers ?? []).catch(() => [])
         : [];
+    const lastUserMsg = [...chat.messages].reverse().find((m) => m.role === 'user');
+    let crossChatContext = '';
+    if (chat.messages.length <= 2 && lastUserMsg?.content?.trim()) {
+      const hits = await this.deps.store
+        .searchPastChats(lastUserMsg.content, chat.id, 4)
+        .catch(() => []);
+      if (hits.length > 0) {
+        crossChatContext = hits
+          .map((h) => `- [${h.title}] (${h.role}): ${h.snippet}`)
+          .join('\n');
+      }
+    }
+
     const tools = settings.enableAssistantTools ? [...ASSISTANT_TOOLS, ...mcpTools] : undefined;
     const systemPrompt = buildSystemPrompt({
       basePrompt: persona.systemPrompt,
@@ -1538,11 +1657,11 @@ ${transcript}`;
       skills,
       projectSnapshot,
       projectRulesMd: projectRules.exists ? projectRules.content : '',
+      crossChatContext,
       configuredModelsSummary,
     });
 
     const passNativeImages = isNativelyMultimodalProfile(profile);
-    const lastUserMsg = [...chat.messages].reverse().find((m) => m.role === 'user');
     if (lastUserMsg?.attachments?.some((a) => a.kind === 'image' && a.dataUrl && !a.content.startsWith('### Visual Analysis Report'))) {
       const focus = 'Analyzing image (Nemotron Graphic Elements v1 + Vision)...';
       chat.focusText = focus;
@@ -1626,19 +1745,25 @@ ${transcript}`;
 
         const latestBeforeTurn = await this.deps.store.getSettings();
 
-        // Auto-compact very long conversations before hitting model context window limits
+        // Auto-compact dynamically based on the active model's real context window (~72% of max tokens)
+        const pooledCtx = (latestBeforeTurn.modelPool ?? []).find(
+          (m) => m.id.toLowerCase() === activeCallProfileBase.model.toLowerCase(),
+        )?.contextWindow;
+        const modelCtxWindow = pooledCtx || estimateModelContextWindow(activeCallProfileBase.model);
+        const autoCompactLimitChars = getAutoCompactCharLimit(modelCtxWindow);
         const preCheckMsgs = buildLlmMessages(chat, systemPrompt, continuationTurns, passNativeImages);
         const estimatedChars = preCheckMsgs.reduce((acc, m) => acc + (m.content?.length || 0), 0);
-        if (estimatedChars > 320_000 && chat.messages.length > 6) {
+        if (estimatedChars > autoCompactLimitChars && chat.messages.length > 8) {
           this.deps.emit({
             type: 'focus_update',
             chatId: chat.id,
-            focusText: 'Auto-compacting long conversation context...',
+            focusText: `Auto-compacting long context (${Math.round(estimatedChars / 4000)}k/${Math.round(modelCtxWindow / 1000)}k tok)...`,
           });
           try {
             await this.deps.store.saveChat(chat);
             const compacted = await this.compactChat(chat.id);
             chat.messages = compacted.messages;
+            chat.archivedMessages = compacted.archivedMessages;
           } catch {
             // Non-fatal: continue with uncompacted history if summary call fails
           }
@@ -3312,6 +3437,18 @@ ${transcript}`;
               content: clipped.content.slice(0, 12000),
             })
           : clipped.error || 'Failed to clip URL.';
+        return;
+      }
+
+      case 'search_past_chats': {
+        const query = String(args.query ?? '').trim();
+        const limit = typeof args.limit === 'number' ? args.limit : 6;
+        const hits = await this.deps.store.searchPastChats(query, chat.id, limit);
+        activity.status = 'completed';
+        activity.result =
+          hits.length > 0
+            ? hits.map((h) => `[${h.title}] (${h.role}): ${h.snippet}`).join('\n\n')
+            : `No matching past chat messages found for "${query}".`;
         return;
       }
 

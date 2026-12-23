@@ -1203,14 +1203,14 @@ export function initAndroidBridge() {
       delete: async () => [],
     },
     app: {
-      getVersion: async () => '1.2.1',
+      getVersion: async () => '1.2.2',
       checkForUpdate: async () => ({
         hasUpdate: false,
-        currentVersion: '1.2.1',
-        latestVersion: '1.2.1',
+        currentVersion: '1.2.2',
+        latestVersion: '1.2.2',
         releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
       }),
-      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.2.1' }),
+      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.2.2' }),
       downloadAndInstallUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       installDownloadedUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       onUpdateProgress: () => () => {},
@@ -1311,6 +1311,11 @@ export function initAndroidBridge() {
         };
       },
       compactChat: async (chatId) => {
+        const chat = getAllChats()[chatId];
+        if (!chat) throw new Error('Chat not found.');
+        return chat;
+      },
+      continueInNewChat: async (chatId) => {
         const chat = getAllChats()[chatId];
         if (!chat) throw new Error('Chat not found.');
         return chat;

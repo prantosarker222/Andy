@@ -4,6 +4,7 @@ import {
   buildWindowsUpdateScript,
   compareSemver,
   extractSha256FromRelease,
+  extractVersionFromReleaseRedirect,
 } from '../electron/system/autoUpdater';
 
 describe('autoUpdater helpers & service', () => {
@@ -36,6 +37,7 @@ describe('autoUpdater helpers & service', () => {
     expect(scriptWithRelaunch).toContain('$targetPid = 1234');
     expect(scriptWithRelaunch).toContain("C:\\Temp\\User''s Dir\\Andy-Setup.exe");
     expect(scriptWithRelaunch).toContain("ArgumentList '/S'");
+    expect(scriptWithRelaunch).toContain('Stop-Process -Force');
     expect(scriptWithRelaunch).toContain('Start-Process -FilePath $appExe');
     expect(scriptWithRelaunch).toContain('if ($PSCommandPath)');
 
@@ -46,6 +48,34 @@ describe('autoUpdater helpers & service', () => {
       relaunch: false,
     });
     expect(scriptQuit).not.toContain('Start-Process -FilePath $appExe');
+    expect(extractVersionFromReleaseRedirect('https://github.com/prantosarker222/Andy/releases/tag/v1.2.2')).toBe('1.2.2');
+  });
+
+  it('falls back to GitHub releases redirect when REST API rate-limits (403)', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('API rate limit exceeded', { status: 403 }))
+      .mockResolvedValueOnce(
+        new Response('', {
+          status: 302,
+          headers: { location: 'https://github.com/prantosarker222/Andy/releases/tag/v1.2.5' },
+        }),
+      );
+
+    const svc = new AutoUpdaterService({
+      currentVersion: '1.2.2',
+      appExePath: 'C:\\Apps\\Andy\\Andy.exe',
+      isPackaged: false,
+      getPrefs: async () => ({ autoUpdateEnabled: true, autoInstallOnQuit: true, assistantName: 'Andy' }),
+      onStatus: () => {},
+      onProgress: () => {},
+      onNotify: () => {},
+      onQuitForUpdate: () => {},
+    });
+
+    const res = await svc.checkForUpdate({ autoDownload: false });
+    expect(res.hasUpdate).toBe(true);
+    expect(res.latestVersion).toBe('1.2.5');
+    expect(res.downloadUrl).toBe('https://github.com/prantosarker222/Andy/releases/download/v1.2.5/Andy-Setup.exe');
   });
 
   it('detects newer GitHub release via checkForUpdate', async () => {

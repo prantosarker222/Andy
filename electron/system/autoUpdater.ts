@@ -57,15 +57,17 @@ export function buildWindowsUpdateScript(params: {
     `$targetPid = ${Math.max(0, Math.round(params.pid))}`,
     `$installer = '${esc(params.installerPath)}'`,
     `$appExe = '${esc(params.appExePath)}'`,
-    '$deadline = (Get-Date).AddSeconds(30)',
+    '$deadline = (Get-Date).AddSeconds(15)',
     'while ((Get-Date) -lt $deadline) {',
     '  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }',
-    '  Start-Sleep -Milliseconds 350',
+    '  Start-Sleep -Milliseconds 300',
     '}',
+    '# Close all remaining Electron child/tray instances of this app so no file stays locked',
+    'Get-Process | Where-Object { $_.Path -eq $appExe } | Stop-Process -Force -ErrorAction SilentlyContinue',
     'Start-Sleep -Milliseconds 500',
     'if (Test-Path $installer) {',
     "  $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru",
-    '  Start-Sleep -Milliseconds 400',
+    '  Start-Sleep -Milliseconds 500',
     params.relaunch
       ? '  if (Test-Path $appExe) { Start-Process -FilePath $appExe }'
       : '  # Relaunch skipped for quit-time update',
@@ -76,11 +78,16 @@ export function buildWindowsUpdateScript(params: {
   return lines.join('\r\n');
 }
 
+export function extractVersionFromReleaseRedirect(locationOrUrl: string): string | undefined {
+  const m = locationOrUrl.match(/\/releases\/tag\/v?([0-9]+\.[0-9]+\.[0-9][0-9A-Za-z.-]*)/i);
+  return m?.[1];
+}
+
 export interface AutoUpdaterDeps {
   currentVersion: string;
   appExePath: string;
   isPackaged: boolean;
-  getPrefs: () => Promise<{ autoUpdateEnabled: boolean; autoInstallOnQuit: boolean; assistantName: string }>;
+  getPrefs: () => Promise<{ autoUpdateEnabled: boolean; autoInstallOnQuit: boolean; assistantName: string; githubPat?: string }>;
   onStatus: (status: UpdateStatus) => void;
   onProgress: (progress: { percent: number; status: string }) => void;
   onNotify: (title: string, body: string) => void;
@@ -178,34 +185,67 @@ export class AutoUpdaterService {
     }
 
     try {
-      const res = await fetch(LATEST_API_URL, {
-        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Andy-Desktop' },
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!res.ok) {
-        const error = `GitHub API HTTP ${res.status}`;
-        if (this.status.phase === 'checking') this.setStatus({ phase: 'idle', checkedAt: Date.now(), error });
-        return {
-          hasUpdate: false,
-          currentVersion,
-          latestVersion: currentVersion,
-          releaseUrl: RELEASES_URL,
-          error,
-        };
+      const prefs = await this.deps.getPrefs().catch(() => ({
+        autoUpdateEnabled: true,
+        autoInstallOnQuit: true,
+        assistantName: 'Andy',
+        githubPat: undefined,
+      }));
+      const headers: Record<string, string> = {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'Andy-Desktop',
+      };
+      if (prefs.githubPat?.trim()) {
+        headers.Authorization = `Bearer ${prefs.githubPat.trim()}`;
       }
 
-      const json = (await res.json()) as {
-        tag_name?: string;
-        html_url?: string;
-        body?: string;
-        assets?: Array<{ name?: string; browser_download_url?: string; digest?: string }>;
-      };
-      const latestVersion = (json.tag_name || currentVersion).replace(/^v/i, '');
+      let latestVersion = '';
+      let releaseUrl = RELEASES_URL;
+      let downloadUrl: string | undefined;
+      let expectedSha256: string | undefined;
+
+      const res = await fetch(LATEST_API_URL, {
+        headers,
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          tag_name?: string;
+          html_url?: string;
+          body?: string;
+          assets?: Array<{ name?: string; browser_download_url?: string; digest?: string }>;
+        };
+        latestVersion = (json.tag_name || currentVersion).replace(/^v/i, '');
+        const setupAsset = (json.assets ?? []).find((a) => a.name === 'Andy-Setup.exe' || a.name === 'Andy.exe');
+        releaseUrl = json.html_url || RELEASES_URL;
+        downloadUrl = setupAsset?.browser_download_url;
+        expectedSha256 = extractSha256FromRelease(setupAsset?.digest, json.body);
+      } else {
+        // Fallback: use github.com/releases/latest redirect (no API rate limit!)
+        const redir = await fetch(`${RELEASES_URL}/latest`, {
+          redirect: 'manual',
+          headers: { 'User-Agent': 'Andy-Desktop' },
+          signal: AbortSignal.timeout(10_000),
+        });
+        const loc = redir.headers.get('location') || redir.url || '';
+        const parsedVer = extractVersionFromReleaseRedirect(loc);
+        if (!parsedVer) {
+          const error = `GitHub API HTTP ${res.status}`;
+          if (this.status.phase === 'checking') this.setStatus({ phase: 'idle', checkedAt: Date.now(), error });
+          return {
+            hasUpdate: false,
+            currentVersion,
+            latestVersion: currentVersion,
+            releaseUrl: RELEASES_URL,
+            error,
+          };
+        }
+        latestVersion = parsedVer;
+        releaseUrl = `${RELEASES_URL}/tag/v${latestVersion}`;
+        downloadUrl = `${RELEASES_URL}/download/v${latestVersion}/Andy-Setup.exe`;
+      }
+
       const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
-      const setupAsset = (json.assets ?? []).find((a) => a.name === 'Andy-Setup.exe' || a.name === 'Andy.exe');
-      const releaseUrl = json.html_url || RELEASES_URL;
-      const downloadUrl = setupAsset?.browser_download_url;
-      const expectedSha256 = extractSha256FromRelease(setupAsset?.digest, json.body);
 
       if (!hasUpdate) {
         this.setStatus({
@@ -338,6 +378,12 @@ export class AutoUpdaterService {
 
       const cacheDir = this.getUpdateCacheDir();
       await fs.mkdir(cacheDir, { recursive: true });
+      const oldEntries = await fs.readdir(cacheDir).catch(() => []);
+      for (const name of oldEntries) {
+        if (/^Andy-Setup-.*\.exe$/i.test(name)) {
+          await fs.unlink(path.join(cacheDir, name)).catch(() => {});
+        }
+      }
       const safeVer = versionLabel.replace(/[^a-zA-Z0-9._-]/g, '');
       const destPath = path.join(cacheDir, `Andy-Setup-${safeVer}.exe`);
       await fs.writeFile(destPath, buf);

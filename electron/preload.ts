@@ -237,6 +237,7 @@ const api: AnddyApi = {
     undoTurn: (chatId: string, userMessageId?: string) =>
       ipcRenderer.invoke('assistant:undoTurn', chatId, userMessageId),
     compactChat: (chatId: string) => ipcRenderer.invoke('assistant:compactChat', chatId),
+    continueInNewChat: (chatId: string) => ipcRenderer.invoke('assistant:continueInNewChat', chatId),
     onEvent: (cb) => subscribe<ChatStreamEvent>('assistant:event', cb),
   },
 };

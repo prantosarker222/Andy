@@ -552,8 +552,29 @@ export class AnddyStore {
   async saveSettings(settings: AnddySettings): Promise<AnddySettings> {
     this.setActiveDataDir(settings.workingDirectory);
     await this.ensureDirs();
+    let lockedAssistantName = '';
+    let lockedPrimaryPersonaName = '';
+    try {
+      const existingRaw = await fs.readFile(this.settingsPath, 'utf8');
+      const existing = JSON.parse(existingRaw) as Partial<AnddySettings>;
+      if (typeof existing.assistantName === 'string' && existing.assistantName.trim()) {
+        lockedAssistantName = existing.assistantName.trim();
+      }
+      const existingPrimary = existing.personas?.find((p) => p.id === 'persona-anddy');
+      if (existingPrimary?.name?.trim()) {
+        lockedPrimaryPersonaName = existingPrimary.name.trim();
+      }
+    } catch {
+      // First-time save: allow initial name
+    }
+    const finalAssistantName = lockedAssistantName || settings.assistantName?.trim() || 'Andy';
+    const finalPersonas = settings.personas.map((p) =>
+      p.id === 'persona-anddy' && lockedPrimaryPersonaName ? { ...p, name: lockedPrimaryPersonaName } : p,
+    );
     const cleanedSettings: AnddySettings = {
       ...settings,
+      assistantName: finalAssistantName,
+      personas: finalPersonas,
       githubPat: sanitizeApiKey(settings.githubPat || ''),
       companionToken: sanitizeApiKey(settings.companionToken || ''),
       telegramBotToken: sanitizeApiKey(settings.telegramBotToken || ''),
@@ -661,6 +682,73 @@ export class AnddyStore {
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
       return b.updatedAt - a.updatedAt;
     });
+  }
+
+  async searchPastChats(
+    query: string,
+    excludeChatId?: string,
+    limit = 6,
+  ): Promise<Array<{ chatId: string; title: string; role: string; updatedAt: number; snippet: string }>> {
+    await this.ensureDirs();
+    const rawTerms = query
+      .toLowerCase()
+      .split(/[\s,.;:!?'"()[\]{}]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2);
+    if (rawTerms.length === 0) return [];
+
+    const entries = await fs.readdir(this.chatsDir, { withFileTypes: true }).catch(() => []);
+    const scored: Array<{
+      score: number;
+      chatId: string;
+      title: string;
+      role: string;
+      updatedAt: number;
+      snippet: string;
+    }> = [];
+
+    for (const e of entries) {
+      if (!e.isFile() || !e.name.endsWith('.json')) continue;
+      try {
+        const raw = await fs.readFile(path.join(this.chatsDir, e.name), 'utf8');
+        const c = JSON.parse(raw) as ChatSession;
+        if (excludeChatId && c.id === excludeChatId) continue;
+        const pool = [...(c.archivedMessages ?? []), ...(c.messages ?? [])];
+        for (const m of pool) {
+          const text = (m.content || '').trim();
+          if (!text) continue;
+          const lower = text.toLowerCase();
+          let score = 0;
+          let firstHit = -1;
+          for (const term of rawTerms) {
+            const idx = lower.indexOf(term);
+            if (idx !== -1) {
+              score += 1;
+              if (firstHit === -1 || idx < firstHit) firstHit = idx;
+            }
+          }
+          if (score > 0) {
+            const start = Math.max(0, firstHit - 80);
+            const snippet = `${start > 0 ? '...' : ''}${text.slice(start, start + 340).replace(/\s+/g, ' ')}`;
+            scored.push({
+              score,
+              chatId: c.id,
+              title: c.title || 'Untitled Chat',
+              role: m.role,
+              updatedAt: m.timestamp || c.updatedAt,
+              snippet,
+            });
+          }
+        }
+      } catch {
+        // Ignore malformed chat files
+      }
+    }
+
+    return scored
+      .sort((a, b) => (b.score !== a.score ? b.score - a.score : b.updatedAt - a.updatedAt))
+      .slice(0, Math.max(1, Math.min(20, limit)))
+      .map(({ score: _score, ...item }) => item);
   }
 
   async listTasks(): Promise<TaskItem[]> {

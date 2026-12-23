@@ -1218,6 +1218,7 @@ function registerIpc() {
     engine.undoTurn(chatId, userMessageId),
   );
   ipcMain.handle('assistant:compactChat', (_e, chatId: string) => engine.compactChat(chatId));
+  ipcMain.handle('assistant:continueInNewChat', (_e, chatId: string) => engine.continueInNewChat(chatId));
 }
 
 const isSmokeEnv = process.env.ANDY_SMOKE_TEST === '1' || process.env.ANDDY_SMOKE_TEST === '1';
@@ -1401,6 +1402,7 @@ void app.whenReady().then(async () => {
         autoUpdateEnabled: s.autoUpdateEnabled ?? true,
         autoInstallOnQuit: s.autoInstallOnQuit ?? true,
         assistantName: s.assistantName?.trim() || 'Andy',
+        githubPat: s.githubPat?.trim() || undefined,
       };
     },
     onStatus: (status) => sendToRenderer('app:updateStatus', status),

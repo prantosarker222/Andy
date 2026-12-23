@@ -399,6 +399,7 @@ export interface ChatSession {
   mode?: AgentMode;
   focusText?: string;
   messages: ChatMessage[];
+  archivedMessages?: ChatMessage[];
   steps?: AgentStep[];
   artifacts?: ArtifactItem[];
   fileChanges?: FileChangeRecord[];
@@ -1087,6 +1088,7 @@ export interface AnddyApi {
     revertFileChange: (chatId: string, changeId: string) => Promise<ChatSession>;
     undoTurn: (chatId: string, userMessageId?: string) => Promise<UndoTurnResult>;
     compactChat: (chatId: string) => Promise<ChatSession>;
+    continueInNewChat: (chatId: string) => Promise<ChatSession>;
     onEvent: (cb: (event: ChatStreamEvent) => void) => () => void;
   };
 }

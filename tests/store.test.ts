@@ -159,4 +159,17 @@ describe('AnddyStore', () => {
       expect(prof?.apiKey).toBe('test-nv-key-123');
     }
   });
+
+  it('locks assistantName and primary persona name against edits after initial save', async () => {
+    const s = await store.getSettings();
+    expect(s.assistantName).toBe('Andy');
+    await store.saveSettings({
+      ...s,
+      assistantName: 'RenamedBot',
+      personas: s.personas.map((p) => (p.id === 'persona-anddy' ? { ...p, name: 'RenamedBot' } : p)),
+    });
+    const reloaded = await store.getSettings();
+    expect(reloaded.assistantName).toBe('Andy');
+    expect(reloaded.personas.find((p) => p.id === 'persona-anddy')?.name).toBe('Andy');
+  });
 });

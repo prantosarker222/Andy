@@ -130,6 +130,7 @@ interface AnddyContextValue {
   revertFileChange: (changeId: string) => Promise<void>;
   undoTurn: (userMessageId?: string) => Promise<UndoTurnResult | null>;
   compactActiveChat: () => Promise<void>;
+  continueInNewChat: () => Promise<void>;
   openFileViewer: (filePath: string) => Promise<void>;
   saveFileViewer: () => Promise<void>;
   attachFileFromViewer: () => void;
@@ -829,6 +830,13 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setActiveChat(updated);
   }, [activeChat]);
 
+  const continueInNewChat = useCallback(async () => {
+    if (!activeChat || isStreaming) return;
+    const nextChat = await window.anddy.assistant.continueInNewChat(activeChat.id);
+    setActiveChat(nextChat);
+    await refreshChats();
+  }, [activeChat, isStreaming, refreshChats]);
+
   const openFileViewer = useCallback(async (filePath: string) => {
     const res = await window.anddy.workspace.readFile(filePath);
     if (!res.isBinary) {
@@ -1256,6 +1264,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         revertFileChange,
         undoTurn,
         compactActiveChat,
+        continueInNewChat,
         openFileViewer,
         saveFileViewer,
         attachFileFromViewer,

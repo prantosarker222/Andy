@@ -1,6 +1,6 @@
 {
   "name": "andy",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Andy — Windows Autonomous AI Agent & Assistant",
   "main": "dist-electron/main.cjs",
   "scripts": {
@@ -72,7 +72,8 @@
       "uninstallerIcon": "build/icon.ico",
       "shortcutName": "Andy",
       "uninstallDisplayName": "Andy",
-      "artifactName": "Andy-Setup.exe"
+      "artifactName": "Andy-Setup.exe",
+      "include": "build/installer.nsh"
     }
   }
 }

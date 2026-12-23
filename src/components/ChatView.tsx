@@ -548,6 +548,7 @@ export const ChatView: React.FC = () => {
     setAgentMode,
     reflectOnActiveChat,
     compactActiveChat,
+    continueInNewChat,
     setDrawerTab,
     setShowDrawer,
     setShowSettings,
@@ -624,12 +625,24 @@ export const ChatView: React.FC = () => {
 
   const estimatedContextTokens = useMemo(() => {
     const msgs = activeChat?.messages ?? [];
+    const toolIndices: number[] = [];
+    for (let i = 0; i < msgs.length; i++) {
+      if (msgs[i].role === 'assistant' && (msgs[i].toolActivities?.length ?? 0) > 0) {
+        toolIndices.push(i);
+      }
+    }
+    const keepFullFrom = toolIndices.length > 2 ? toolIndices[toolIndices.length - 2] : 0;
     let chars = 0;
-    for (const m of msgs) {
+    for (let i = 0; i < msgs.length; i++) {
+      const m = msgs[i];
       chars += m.content?.length || 0;
-      chars += m.thinking?.length || 0;
       for (const a of m.attachments ?? []) chars += a.content?.length || 0;
-      for (const t of m.toolActivities ?? []) chars += (t.result?.length || 0) + 80;
+      const isRecent = i >= keepFullFrom;
+      for (const t of m.toolActivities ?? []) {
+        const rawLen = t.result?.length || 0;
+        const llmLen = isRecent ? Math.min(rawLen, t.name === 'run_command' ? 6000 : 14000) : Math.min(rawLen, 220);
+        chars += llmLen + 80;
+      }
     }
     return Math.round(chars / 4);
   }, [activeChat?.messages]);
@@ -1517,7 +1530,7 @@ export const ChatView: React.FC = () => {
               <button
                 type="button"
                 className="toolbar-icon-btn tip-right"
-                data-tooltip={`Context: ${Math.round(estimatedContextTokens / 1000)}k/${maxContextLabel} (${contextPercent}%) — click to compact`}
+                data-tooltip={`Context (pruned): ${Math.round(estimatedContextTokens / 1000)}k/${maxContextLabel} (${contextPercent}%) — click to compact`}
                 style={
                   contextPercent >= 70
                     ? { borderColor: '#f59e0b', color: '#fcd34d' }
@@ -1526,6 +1539,16 @@ export const ChatView: React.FC = () => {
                 onClick={() => void compactActiveChat()}
               >
                 <span>{contextPercent}%</span>
+              </button>
+              <button
+                type="button"
+                className="toolbar-icon-btn tip-right"
+                disabled={isStreaming || !hasUserMessages}
+                data-tooltip="Continue in New Chat (carry summary & keep history)"
+                aria-label="Continue in New Chat"
+                onClick={() => void continueInNewChat()}
+              >
+                <Sparkles size={12} color="var(--teal)" />
               </button>
             </div>
 

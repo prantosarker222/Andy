@@ -316,13 +316,18 @@ export const SettingsModal: React.FC = () => {
             <div style={{ fontWeight: 600, fontSize: 14 }}>Identity & Workspace</div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
               <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Assistant Name (Rename)</span>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Assistant Name (Locked)</span>
                 <input
                   className="input"
-                  placeholder="Andy"
-                  value={draft.assistantName ?? 'Andy'}
-                  onChange={(e) => setDraft({ ...draft, assistantName: e.target.value })}
+                  value={draft.assistantName?.trim() || 'Andy'}
+                  readOnly
+                  disabled
+                  title="Assistant name is locked and cannot be edited."
+                  style={{ opacity: 0.72, cursor: 'not-allowed' }}
                 />
+                <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                  Fixed name — cannot be edited.
+                </span>
               </label>
               <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Project Display Name (optional)</span>
@@ -466,7 +471,7 @@ export const SettingsModal: React.FC = () => {
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.2.1'}</strong>
+                Installed Version: <strong>v{appVersion || '1.2.2'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -486,7 +491,10 @@ export const SettingsModal: React.FC = () => {
                         isExe: Boolean(res.downloadUrl?.endsWith('.exe')),
                       });
                     } else {
-                      setUpdateMsg({ text: `You are on the latest version (v${res.currentVersion}).` });
+                      const stamp = new Date().toLocaleTimeString();
+                      setUpdateMsg({
+                        text: `Up to date — Installed v${res.currentVersion}, Latest v${res.latestVersion} (checked ${stamp}).`,
+                      });
                     }
                   } finally {
                     setCheckingUpdate(false);
@@ -1218,6 +1226,7 @@ export const SettingsModal: React.FC = () => {
                       ...draft,
                       ...parsed,
                       profiles: draft.profiles,
+                      assistantName: draft.assistantName,
                       githubPat: draft.githubPat,
                       companionToken: draft.companionToken,
                       telegramBotToken: draft.telegramBotToken,
@@ -1918,11 +1927,19 @@ export const SettingsModal: React.FC = () => {
                     </button>
                   </div>
                   <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Name</span>
+                    <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                      {currentPersona.id === 'persona-anddy' ? 'Name (Locked)' : 'Name'}
+                    </span>
                     <input
                       className="input"
                       value={currentPersona.name}
-                      onChange={(e) => updatePersona({ name: e.target.value })}
+                      readOnly={currentPersona.id === 'persona-anddy'}
+                      disabled={currentPersona.id === 'persona-anddy'}
+                      style={currentPersona.id === 'persona-anddy' ? { opacity: 0.72, cursor: 'not-allowed' } : undefined}
+                      onChange={(e) => {
+                        if (currentPersona.id === 'persona-anddy') return;
+                        updatePersona({ name: e.target.value });
+                      }}
                     />
                   </label>
                   <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
