@@ -50,6 +50,10 @@ export function encodeVbsUtf16Le(content: string): Buffer {
   return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(content, 'utf16le')]);
 }
 
+export function encodePs1Utf8Bom(content: string): Buffer {
+  return Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(content, 'utf8')]);
+}
+
 export function buildWindowsVbsLauncher(scriptPath: string): string {
   const esc = (s: string) => s.replace(/"/g, '""');
   const escapedPsPath = esc(scriptPath);
@@ -110,7 +114,7 @@ export function buildWindowsUpdateScript(params: {
       ? '  } else {'
       : '  } else {',
     isSilent
-      ? '    Log "Silent install returned $exitCode — opening interactive installer fallback"'
+      ? '    Log "Silent install returned $exitCode -- opening interactive installer fallback"'
       : '    Log "Interactive installer exited with $exitCode"',
     isSilent
       ? '    Start-Process -FilePath $installer'
@@ -496,7 +500,7 @@ export class AutoUpdaterService {
       silent: true,
     });
     const vbsBody = buildWindowsVbsLauncher(scriptPath);
-    await fs.writeFile(scriptPath, scriptBody, 'utf8');
+    await fs.writeFile(scriptPath, encodePs1Utf8Bom(scriptBody));
     await fs.writeFile(vbsPath, encodeVbsUtf16Le(vbsBody));
     await this.appendUpdateLog(`Launching silent auto-updater (relaunch=${relaunch}) for: ${installerPath}`);
 
@@ -580,14 +584,15 @@ export class AutoUpdaterService {
       const vbsPath = path.join(cacheDir, 'apply-update.vbs');
       fsSync.writeFileSync(
         scriptPath,
-        buildWindowsUpdateScript({
-          pid: process.pid,
-          installerPath,
-          appExePath: this.deps.appExePath,
-          relaunch: false,
-          silent: true,
-        }),
-        'utf8',
+        encodePs1Utf8Bom(
+          buildWindowsUpdateScript({
+            pid: process.pid,
+            installerPath,
+            appExePath: this.deps.appExePath,
+            relaunch: false,
+            silent: true,
+          }),
+        ),
       );
       fsSync.writeFileSync(vbsPath, encodeVbsUtf16Le(buildWindowsVbsLauncher(scriptPath)));
       spawn('wscript.exe', [vbsPath], {

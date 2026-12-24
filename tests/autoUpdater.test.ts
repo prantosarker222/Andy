@@ -1,9 +1,14 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AutoUpdaterService,
   buildWindowsUpdateScript,
   buildWindowsVbsLauncher,
   compareSemver,
+  encodePs1Utf8Bom,
   extractSha256FromRelease,
   extractVersionFromReleaseRedirect,
 } from '../electron/system/autoUpdater';
@@ -136,5 +141,43 @@ describe('autoUpdater helpers & service', () => {
     expect(res.expectedSha256).toBe(hash);
     expect(phases).toContain('checking');
     expect(phases).toContain('available');
+  });
+
+  it('produces zero PowerShell 5.1 parser errors even with Unicode paths', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'andy-ps1-test-'));
+    const ps1Path = path.join(tmpDir, 'apply-update.ps1');
+    try {
+      const script = buildWindowsUpdateScript({
+        pid: 9999,
+        installerPath: 'C:\\Users\\বাংলা ইউজার\\AppData\\Local\\Temp\\Andy-Update\\Andy-Setup-1.3.7.exe',
+        appExePath: 'C:\\Users\\বাংলা ইউজার\\AppData\\Local\\Programs\\Andy\\Andy.exe',
+        relaunch: true,
+        silent: true,
+      });
+      // Must be pure ASCII in script template itself (no em-dash/smart quotes)
+      const encoded = encodePs1Utf8Bom(script);
+      expect(encoded[0]).toBe(0xef);
+      expect(encoded[1]).toBe(0xbb);
+      expect(encoded[2]).toBe(0xbf);
+      await fs.writeFile(ps1Path, encoded);
+
+      if (process.platform === 'win32') {
+        const out = execFileSync(
+          'powershell.exe',
+          [
+            '-NoLogo',
+            '-NoProfile',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-Command',
+            `$e=$null;$t=$null;[System.Management.Automation.Language.Parser]::ParseFile('${ps1Path.replace(/'/g, "''")}',[ref]$t,[ref]$e)|Out-Null;Write-Output $e.Count`,
+          ],
+          { encoding: 'utf8' },
+        ).trim();
+        expect(out).toBe('0');
+      }
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
   });
 });

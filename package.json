@@ -1,6 +1,6 @@
 {
   "name": "andy",
-  "version": "1.3.6",
+  "version": "1.3.7",
   "description": "Andy — Windows Autonomous AI Agent & Assistant",
   "main": "dist-electron/main.cjs",
   "scripts": {
