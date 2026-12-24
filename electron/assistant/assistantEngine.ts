@@ -59,7 +59,7 @@ import {
   getAutoCompactCharLimit,
   pruneOldToolOutput,
 } from './contextOptimizer';
-import { downloadResponseWithProgress } from '../utils/downloadProgress';
+import { downloadResponseToFileWithProgress } from '../utils/downloadProgress';
 import { buildPostEditHookCommand, checkCommandGuardrail } from './guardrails';
 import { semanticSearchProject } from './semanticIndex';
 
@@ -2672,6 +2672,29 @@ ${transcript}`;
     return 'Subagent reached step limit.';
   }
 
+  private async runPostEditHookIfConfigured(
+    filePath: string,
+    workingDir: string,
+    signal: AbortSignal,
+    cmdFn: (
+      command: string,
+      cwd: string,
+      sig: AbortSignal,
+      onOut?: (chunk: string) => void,
+    ) => Promise<{ exitCode: number; output: string; stillRunning?: boolean; backgroundTaskId?: string }>,
+  ): Promise<string> {
+    const hookSettings = await this.deps.store.getSettings();
+    const hookCmd = buildPostEditHookCommand(hookSettings.postEditHookCommand || '', filePath);
+    if (!hookCmd) return '';
+    try {
+      const hookSig = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+      const hookRes = await cmdFn(hookCmd, workingDir, hookSig);
+      return `\n[Post-Edit Hook (${hookCmd}) -> exit ${hookRes.exitCode}]\n${hookRes.output.slice(0, 3000)}`;
+    } catch (err) {
+      return `\n[Post-Edit Hook (${hookCmd}) failed]: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
   private async executeTool(ctx: {
     chat: ChatSession;
     messageId: string;
@@ -3212,14 +3235,14 @@ ${transcript}`;
         const res = await fetch(url, { signal });
         if (!res.ok) throw new Error(`Download failed (${res.status}): ${res.statusText}`);
         const label = path.basename(destPath) || 'download';
-        const { buffer: buf, finalLine } = await downloadResponseWithProgress({
+        const { finalLine } = await downloadResponseToFileWithProgress({
           response: res,
+          destPath,
           label,
           intervalMs: 1000,
+          idleTimeoutMs: 60_000,
           onProgress: (snap) => streamOutput(`${snap.barLine}\n`),
         });
-        await fs.mkdir(path.dirname(destPath), { recursive: true });
-        await fs.writeFile(destPath, buf);
         activity.status = 'completed';
         activity.result = `${finalLine}\nSaved to: ${destPath}`;
         return;
@@ -3322,19 +3345,8 @@ ${transcript}`;
         await fs.writeFile(filePath, content, 'utf8');
         const chg = recordFileChange(filePath, beforeContent, content, isNewFile);
         activity.status = 'completed';
-        let resultMsg = `Wrote ${filePath} (+${chg.additions} -${chg.deletions})`;
-        const hookSettings = await this.deps.store.getSettings();
-        const hookCmd = buildPostEditHookCommand(hookSettings.postEditHookCommand || '', filePath);
-        if (hookCmd) {
-          try {
-            const hookSig = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
-            const hookRes = await cmdFn(hookCmd, workingDir, hookSig);
-            resultMsg += `\n[Post-Edit Hook (${hookCmd}) -> exit ${hookRes.exitCode}]\n${hookRes.output.slice(0, 3000)}`;
-          } catch (err) {
-            resultMsg += `\n[Post-Edit Hook (${hookCmd}) failed]: ${err instanceof Error ? err.message : String(err)}`;
-          }
-        }
-        activity.result = resultMsg;
+        const hookSuffix = await this.runPostEditHookIfConfigured(filePath, workingDir, signal, cmdFn);
+        activity.result = `Wrote ${filePath} (+${chg.additions} -${chg.deletions})${hookSuffix}`;
         return;
       }
 
@@ -3355,19 +3367,8 @@ ${transcript}`;
         await fs.writeFile(filePath, next, 'utf8');
         const chg = recordFileChange(filePath, original, next, false);
         activity.status = 'completed';
-        let resultMsg = `Edited ${filePath} (+${chg.additions} -${chg.deletions})`;
-        const hookSettings = await this.deps.store.getSettings();
-        const hookCmd = buildPostEditHookCommand(hookSettings.postEditHookCommand || '', filePath);
-        if (hookCmd) {
-          try {
-            const hookSig = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
-            const hookRes = await cmdFn(hookCmd, workingDir, hookSig);
-            resultMsg += `\n[Post-Edit Hook (${hookCmd}) -> exit ${hookRes.exitCode}]\n${hookRes.output.slice(0, 3000)}`;
-          } catch (err) {
-            resultMsg += `\n[Post-Edit Hook (${hookCmd}) failed]: ${err instanceof Error ? err.message : String(err)}`;
-          }
-        }
-        activity.result = resultMsg;
+        const hookSuffix = await this.runPostEditHookIfConfigured(filePath, workingDir, signal, cmdFn);
+        activity.result = `Edited ${filePath} (+${chg.additions} -${chg.deletions})${hookSuffix}`;
         return;
       }
 

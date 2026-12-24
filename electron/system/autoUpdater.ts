@@ -46,6 +46,10 @@ export function extractSha256FromRelease(assetDigest?: string, releaseBody?: str
   return undefined;
 }
 
+export function encodeVbsUtf16Le(content: string): Buffer {
+  return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(content, 'utf16le')]);
+}
+
 export function buildWindowsVbsLauncher(scriptPath: string): string {
   const esc = (s: string) => s.replace(/"/g, '""');
   const escapedPsPath = esc(scriptPath);
@@ -493,7 +497,7 @@ export class AutoUpdaterService {
     });
     const vbsBody = buildWindowsVbsLauncher(scriptPath);
     await fs.writeFile(scriptPath, scriptBody, 'utf8');
-    await fs.writeFile(vbsPath, vbsBody, 'utf8');
+    await fs.writeFile(vbsPath, encodeVbsUtf16Le(vbsBody));
     await this.appendUpdateLog(`Launching silent auto-updater (relaunch=${relaunch}) for: ${installerPath}`);
 
     // Preferred: ShellExecuteW via shell.openPath so Windows Explorer owns wscript.exe (100% detached from Andy.exe)
@@ -585,7 +589,7 @@ export class AutoUpdaterService {
         }),
         'utf8',
       );
-      fsSync.writeFileSync(vbsPath, buildWindowsVbsLauncher(scriptPath), 'utf8');
+      fsSync.writeFileSync(vbsPath, encodeVbsUtf16Le(buildWindowsVbsLauncher(scriptPath)));
       spawn('wscript.exe', [vbsPath], {
         detached: true,
         stdio: 'ignore',

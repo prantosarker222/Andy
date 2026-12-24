@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Download, FileDown, MessageSquare, Pencil, Pin, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
+import { Archive, ArchiveRestore, Check, Download, FileDown, MessageSquare, Pencil, Pin, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
 import { useAnddyStore } from '../state/useAnddyStore';
 
 export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
@@ -15,15 +15,46 @@ export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
     searchAllChats,
     exportActiveChat,
     exportActiveChatPdf,
+    backupChat,
+    restoreChatBackup,
     setActivePersona,
   } = useAnddyStore();
 
   const [filter, setFilter] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
+  const [backupNotice, setBackupNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [messageHits, setMessageHits] = useState<
     Array<{ chatId: string; title: string; role: string; updatedAt: number; snippet: string }>
   >([]);
+
+  const showBackupNotice = (ok: boolean, text: string) => {
+    setBackupNotice({ ok, text });
+    setTimeout(() => setBackupNotice((cur) => (cur?.text === text ? null : cur)), 5000);
+  };
+
+  const handleBackup = async (chatId: string) => {
+    const res = await backupChat(chatId);
+    if (res.canceled) return;
+    if (res.ok) {
+      const missingNote =
+        res.missingFiles && res.missingFiles.length > 0 ? ` (${res.missingFiles.length} missing)` : '';
+      showBackupNotice(true, `Backup saved: ${res.includedCount ?? 0} file(s)${missingNote}`);
+    } else {
+      showBackupNotice(false, res.error || 'Backup failed.');
+    }
+  };
+
+  const handleRestore = async () => {
+    const res = await restoreChatBackup();
+    if (res.canceled) return;
+    if (res.ok && res.chat) {
+      const skipNote = res.skippedFiles ? `, ${res.skippedFiles} skipped` : '';
+      showBackupNotice(true, `Restored "${res.chat.title}" (${res.restoredFiles ?? 0} file(s)${skipNote})`);
+    } else {
+      showBackupNotice(false, res.error || 'Restore failed.');
+    }
+  };
 
   const q = filter.trim().toLowerCase();
   const visible = chats.filter((c) => !q || c.title.toLowerCase().includes(q));
@@ -118,6 +149,13 @@ export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
             <>
               <button
                 className="icon-btn"
+                title="Backup chat + files (.zip)"
+                onClick={() => void handleBackup(c.id)}
+              >
+                <Archive size={11} />
+              </button>
+              <button
+                className="icon-btn"
                 title="Rename chat"
                 onClick={() => {
                   setEditingId(c.id);
@@ -161,7 +199,30 @@ export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
         >
           <FileDown size={13} />
         </button>
+        <button
+          className="btn"
+          title="Restore chat backup (.andy-backup.zip)"
+          onClick={() => void handleRestore()}
+        >
+          <ArchiveRestore size={13} />
+        </button>
       </div>
+
+      {backupNotice && (
+        <div
+          style={{
+            margin: '6px 10px 0',
+            padding: '5px 8px',
+            borderRadius: 6,
+            fontSize: 11,
+            border: `1px solid ${backupNotice.ok ? 'rgba(45,212,191,0.35)' : 'rgba(248,113,113,0.4)'}`,
+            background: backupNotice.ok ? 'rgba(45,212,191,0.08)' : 'rgba(248,113,113,0.1)',
+            color: backupNotice.ok ? 'var(--teal)' : 'var(--danger, #f87171)',
+          }}
+        >
+          {backupNotice.text}
+        </div>
+      )}
 
       <div style={{ padding: '8px 10px 4px', display: 'flex', alignItems: 'center', gap: 6 }}>
         <Search size={13} color="var(--text-muted)" />

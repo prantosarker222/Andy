@@ -124,6 +124,23 @@ interface AnddyContextValue {
   ) => Promise<Array<{ chatId: string; title: string; role: string; updatedAt: number; snippet: string }>>;
   exportActiveChat: () => Promise<void>;
   exportActiveChatPdf: () => Promise<void>;
+  backupChat: (chatId: string) => Promise<{
+    ok: boolean;
+    canceled?: boolean;
+    filePath?: string;
+    includedCount?: number;
+    missingFiles?: string[];
+    error?: string;
+  }>;
+  restoreChatBackup: () => Promise<{
+    ok: boolean;
+    canceled?: boolean;
+    chat?: ChatSession;
+    restoredFiles?: number;
+    skippedFiles?: number;
+    targetDir?: string;
+    error?: string;
+  }>;
 
   sendMessage: (prompt: string) => Promise<void>;
   queuedMessages: QueuedPromptItem[];
@@ -720,6 +737,19 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       .join('\n\n---\n\n');
     await window.anddy.dialog.exportPdf(activeChat.title, `# ${activeChat.title}\n\n${md}`);
   }, [activeChat, settings?.assistantName]);
+
+  const backupChat = useCallback(async (chatId: string) => {
+    return window.anddy.chats.backup(chatId);
+  }, []);
+
+  const restoreChatBackup = useCallback(async () => {
+    const res = await window.anddy.chats.restore();
+    if (res.ok && res.chat) {
+      setActiveChat(res.chat);
+      await refreshChats();
+    }
+    return res;
+  }, [refreshChats]);
 
   const pickAttachment = useCallback(async () => {
     const att = await window.anddy.dialog.pickTextFile();
@@ -1362,6 +1392,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         searchAllChats,
         exportActiveChat,
         exportActiveChatPdf,
+        backupChat,
+        restoreChatBackup,
         sendMessage,
         queuedMessages,
         enqueueMessage,

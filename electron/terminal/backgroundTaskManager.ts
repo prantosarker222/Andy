@@ -23,10 +23,25 @@ interface ManagedTask {
 export class BackgroundTaskManager {
   private tasks = new Map<string, ManagedTask>();
   private onChange?: (tasks: BackgroundTaskInfo[]) => void;
+  private onTaskFinished?: (task: BackgroundTaskInfo) => void;
   private notifyTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(onChange?: (tasks: BackgroundTaskInfo[]) => void) {
+  constructor(
+    onChange?: (tasks: BackgroundTaskInfo[]) => void,
+    onTaskFinished?: (task: BackgroundTaskInfo) => void,
+  ) {
     this.onChange = onChange;
+    this.onTaskFinished = onTaskFinished;
+  }
+
+  private notifyFinished(task: ManagedTask) {
+    if (task.status === 'completed' || task.status === 'failed') {
+      try {
+        this.onTaskFinished?.(this.toInfo(task));
+      } catch {
+        // Ignore notification errors
+      }
+    }
   }
 
   private toInfo(t: ManagedTask): BackgroundTaskInfo {
@@ -122,16 +137,19 @@ export class BackgroundTaskManager {
         this.appendOutput(task, `\n[Error: ${err.message}]\n`);
         task.proc = null;
         this.emitNow();
+        this.notifyFinished(task);
       }
     });
     proc.on('close', (code) => {
-      if (task.status === 'running') {
+      const wasRunning = task.status === 'running';
+      if (wasRunning) {
         task.exitCode = code ?? 0;
         task.status = task.exitCode === 0 ? 'completed' : 'failed';
         task.finishedAt = Date.now();
       }
       task.proc = null;
       this.emitNow();
+      if (wasRunning) this.notifyFinished(task);
     });
 
     this.emitNow();
@@ -167,6 +185,7 @@ export class BackgroundTaskManager {
       task.finishedAt = Date.now();
       task.proc = null;
       this.emitNow();
+      this.notifyFinished(task);
       return this.toInfo(task);
     }
 
@@ -180,16 +199,19 @@ export class BackgroundTaskManager {
         this.appendOutput(task, `\n[Error: ${err.message}]\n`);
         task.proc = null;
         this.emitNow();
+        this.notifyFinished(task);
       }
     });
     proc.on('close', (code) => {
-      if (task.status === 'running') {
+      const wasRunning = task.status === 'running';
+      if (wasRunning) {
         task.exitCode = code ?? 0;
         task.status = task.exitCode === 0 ? 'completed' : 'failed';
         task.finishedAt = Date.now();
       }
       task.proc = null;
       this.emitNow();
+      if (wasRunning) this.notifyFinished(task);
     });
 
     this.appendOutput(task, `\n[Continued seamlessly in background task ${id}]\n`);

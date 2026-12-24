@@ -48,11 +48,9 @@ export class CompanionBridgeServer {
     this.onRunCommand = params.onRunCommand;
   }
 
-  private isAuthorized(req: http.IncomingMessage, url: URL): boolean {
-    const provided =
-      (typeof req.headers['x-andy-token'] === 'string' ? req.headers['x-andy-token'] : '') ||
-      url.searchParams.get('token') ||
-      '';
+  private isAuthorized(req: http.IncomingMessage, url: URL, allowQueryToken = false): boolean {
+    const headerToken = typeof req.headers['x-andy-token'] === 'string' ? req.headers['x-andy-token'] : '';
+    const provided = headerToken || (allowQueryToken ? url.searchParams.get('token') || '' : '');
     if (!provided || provided.length !== this.token.length) return false;
     try {
       return crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(this.token));
@@ -118,11 +116,12 @@ export class CompanionBridgeServer {
       if (url.pathname === '/health') {
         const s = await this.store.getSettings().catch(() => null);
         const name = s?.assistantName?.trim() || 'Andy';
-        this.sendJson(res, 200, { ok: true, name: `${name} Companion`, version: '1.3.4' });
+        this.sendJson(res, 200, { ok: true, name: `${name} Companion`, version: '1.3.5' });
         return;
       }
 
-      if (!this.isAuthorized(req, url)) {
+      const isSseEvents = req.method === 'GET' && url.pathname === '/api/events';
+      if (!this.isAuthorized(req, url, isSseEvents)) {
         this.sendJson(res, 401, { ok: false, error: 'Invalid companion token' });
         return;
       }

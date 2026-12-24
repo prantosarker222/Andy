@@ -1000,6 +1000,23 @@ export interface AnddyApi {
       query: string,
       limit?: number,
     ) => Promise<Array<{ chatId: string; title: string; role: string; updatedAt: number; snippet: string }>>;
+    backup: (chatId: string) => Promise<{
+      ok: boolean;
+      canceled?: boolean;
+      filePath?: string;
+      includedCount?: number;
+      missingFiles?: string[];
+      error?: string;
+    }>;
+    restore: () => Promise<{
+      ok: boolean;
+      canceled?: boolean;
+      chat?: ChatSession;
+      restoredFiles?: number;
+      skippedFiles?: number;
+      targetDir?: string;
+      error?: string;
+    }>;
   };
   tasks: {
     list: () => Promise<TaskItem[]>;

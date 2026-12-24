@@ -1,3 +1,7 @@
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
 export interface DownloadProgressSnapshot {
   label: string;
   percent: number; // 0..100 when totalBytes > 0, else -1
@@ -155,4 +159,147 @@ export async function downloadResponseWithProgress(params: {
   receivedBytes = buffer.byteLength;
   const finalLine = emit(true);
   return { buffer, finalLine, elapsedSec: (Date.now() - startedAt) / 1000 };
+}
+
+/**
+ * Streams a Fetch Response directly to disk with wget-style progress ticks and an
+ * idle-stall timeout (resets on every received chunk, never buffers full file in RAM).
+ */
+export async function downloadResponseToFileWithProgress(params: {
+  response: Response;
+  destPath: string;
+  label: string;
+  intervalMs?: number;
+  idleTimeoutMs?: number;
+  onProgress?: (snap: DownloadProgressSnapshot) => void;
+}): Promise<{ bytesWritten: number; finalLine: string; elapsedSec: number }> {
+  const { response, destPath, label, intervalMs = 1000, idleTimeoutMs = 60_000, onProgress } = params;
+  const totalBytes = Number(response.headers.get('content-length') || 0);
+  const startedAt = Date.now();
+  let lastEmitAt = 0;
+  let lastBytes = 0;
+  let receivedBytes = 0;
+  let lastChunkAt = Date.now();
+
+  await fs.mkdir(path.dirname(destPath), { recursive: true });
+
+  const emit = (done = false) => {
+    const now = Date.now();
+    const elapsedSec = Math.max(0.001, (now - startedAt) / 1000);
+    const intervalSec = lastEmitAt > 0 ? Math.max(0.001, (now - lastEmitAt) / 1000) : elapsedSec;
+    const avgSpeed = receivedBytes / elapsedSec;
+    const instantSpeed = lastEmitAt > 0 ? (receivedBytes - lastBytes) / intervalSec : avgSpeed;
+    const speedBytesPerSec = done ? avgSpeed : Math.max(0, instantSpeed * 0.6 + avgSpeed * 0.4);
+    const remaining = totalBytes > 0 ? Math.max(0, totalBytes - receivedBytes) : 0;
+    const etaSec = !done && totalBytes > 0 && speedBytesPerSec > 0 ? remaining / speedBytesPerSec : null;
+    const percent = done ? 100 : totalBytes > 0 ? Math.min(99, Math.floor((receivedBytes / totalBytes) * 100)) : -1;
+    const barLine = formatWgetProgressLine({
+      label,
+      receivedBytes,
+      totalBytes,
+      speedBytesPerSec,
+      etaSec,
+      elapsedSec,
+      done,
+    });
+    lastEmitAt = now;
+    lastBytes = receivedBytes;
+    onProgress?.({
+      label,
+      percent,
+      receivedBytes,
+      totalBytes,
+      speedBytesPerSec,
+      etaSec,
+      elapsedSec,
+      barLine,
+      done,
+    });
+    return barLine;
+  };
+
+  if (!response.body) {
+    const buffer = Buffer.from(await response.arrayBuffer());
+    receivedBytes = buffer.byteLength;
+    await fs.writeFile(destPath, buffer);
+    const finalLine = emit(true);
+    return { bytesWritten: receivedBytes, finalLine, elapsedSec: (Date.now() - startedAt) / 1000 };
+  }
+
+  const reader = response.body.getReader();
+  const out = fsSync.createWriteStream(destPath);
+  emit(false);
+
+  const waitForDrain = () =>
+    new Promise<void>((resolve, reject) => {
+      const onDrain = () => {
+        cleanup();
+        resolve();
+      };
+      const onError = (err: Error) => {
+        cleanup();
+        reject(err);
+      };
+      const cleanup = () => {
+        out.off('drain', onDrain);
+        out.off('error', onError);
+      };
+      out.once('drain', onDrain);
+      out.once('error', onError);
+    });
+
+  const timer = setInterval(() => {
+    emit(false);
+  }, Math.max(250, intervalMs));
+
+  let failed = false;
+  try {
+    while (true) {
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      const readPromise = reader.read();
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        idleTimer = setTimeout(() => {
+          reject(new Error(`Download stalled (no data received for ${Math.round(idleTimeoutMs / 1000)}s).`));
+        }, Math.max(1000, idleTimeoutMs));
+      });
+      let chunk: { done: boolean; value?: Uint8Array };
+      try {
+        chunk = await Promise.race([readPromise, timeoutPromise]);
+      } finally {
+        if (idleTimer) clearTimeout(idleTimer);
+      }
+      if (chunk.done) break;
+      if (chunk.value && chunk.value.byteLength > 0) {
+        lastChunkAt = Date.now();
+        receivedBytes += chunk.value.byteLength;
+        if (!out.write(Buffer.from(chunk.value))) {
+          await waitForDrain();
+        }
+        if (Date.now() - lastEmitAt >= intervalMs) {
+          emit(false);
+        }
+      }
+      if (Date.now() - lastChunkAt > idleTimeoutMs) {
+        throw new Error(`Download stalled (no data received for ${Math.round(idleTimeoutMs / 1000)}s).`);
+      }
+    }
+    await new Promise<void>((resolve, reject) => {
+      out.once('error', reject);
+      out.end(() => resolve());
+    });
+  } catch (err) {
+    failed = true;
+    out.destroy();
+    await reader.cancel().catch(() => {});
+    await fs.rm(destPath, { force: true }).catch(() => {});
+    throw err;
+  } finally {
+    clearInterval(timer);
+    if (!failed && !out.closed && !out.destroyed) {
+      out.end();
+    }
+  }
+
+  const finalLine = emit(true);
+  return { bytesWritten: receivedBytes, finalLine, elapsedSec: (Date.now() - startedAt) / 1000 };
 }

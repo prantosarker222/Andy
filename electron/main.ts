@@ -58,6 +58,7 @@ import { SiteMonitorService } from './monitor/siteMonitor';
 import { extractDocumentText } from './parsers/docReader';
 import { isMediaExtension, readMediaFile } from './parsers/mediaReader';
 import { migrateLegacyLocalStateSync } from './storage/legacyMigration';
+import { exportChatBackup, restoreChatBackup } from './storage/chatBackup';
 import { AnddyStore } from './storage/store';
 import { InteractiveShellManager } from './terminal/interactiveShell';
 import { BackgroundTaskManager } from './terminal/backgroundTaskManager';
@@ -972,6 +973,55 @@ function registerIpc() {
   ipcMain.handle('chats:search', (_e, query: string, limit?: number) =>
     store.searchPastChats(query, undefined, limit ?? 12),
   );
+  ipcMain.handle('chats:backup', async (_e, chatId: string) => {
+    const chat = await store.getChat(chatId);
+    if (!chat) return { ok: false, error: 'Chat not found.' };
+    const safeTitle = (chat.title || 'chat').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 50) || 'chat';
+    const saveRes = await dialog.showSaveDialog(mainWindow!, {
+      title: 'Backup Chat (.andy-backup.zip)',
+      defaultPath: `${safeTitle}.andy-backup.zip`,
+      filters: [{ name: 'Andy Chat Backup', extensions: ['zip'] }],
+    });
+    if (saveRes.canceled || !saveRes.filePath) {
+      return { ok: false, canceled: true };
+    }
+    const outputPath = saveRes.filePath.toLowerCase().endsWith('.zip')
+      ? saveRes.filePath
+      : `${saveRes.filePath}.andy-backup.zip`;
+    const s = await store.getSettings();
+    return exportChatBackup({
+      chat,
+      workingDirectory: s.workingDirectory,
+      outputPath,
+      appVersion: app.getVersion(),
+    });
+  });
+  ipcMain.handle('chats:restore', async () => {
+    const openRes = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Select Andy Chat Backup (.andy-backup.zip)',
+      properties: ['openFile'],
+      filters: [{ name: 'Andy Chat Backup', extensions: ['zip'] }],
+    });
+    if (openRes.canceled || openRes.filePaths.length === 0) {
+      return { ok: false, canceled: true };
+    }
+    const zipPath = openRes.filePaths[0];
+    const s = await store.getSettings();
+    const folderRes = await dialog.showOpenDialog(mainWindow!, {
+      title: 'Choose Folder to Restore Backup Files Into',
+      defaultPath: s.workingDirectory,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    const targetDir =
+      !folderRes.canceled && folderRes.filePaths.length > 0
+        ? folderRes.filePaths[0]
+        : s.workingDirectory;
+    return restoreChatBackup({
+      zipPath,
+      targetDir,
+      store,
+    });
+  });
 
   ipcMain.handle('tasks:list', () => store.listTasks());
   ipcMain.handle('tasks:add', (_e, title: string, dueHint?: string) => store.addTask(title, dueHint));
@@ -1231,14 +1281,25 @@ function registerIpc() {
     terminalController?.abort();
     terminalController = new AbortController();
     const activeCtrl = terminalController;
+    const idleTimeoutMs = Math.max(30, Math.min(1800, s.commandTimeoutSec ?? 180)) * 1000;
     try {
       const res = await runPowerShellCommand(
         command,
         terminalCwd,
         activeCtrl.signal,
         (chunk) => sendToRenderer('terminal:output', chunk),
-        120000,
+        idleTimeoutMs,
         10000,
+        {
+          adoptToBackground: (proc, initialOutput, startedAt) =>
+            bgTaskManager.adopt({
+              proc,
+              command,
+              cwd: terminalCwd,
+              initialOutput,
+              startedAt,
+            }),
+        },
       );
       return { ...res, cwd: terminalCwd };
     } finally {
@@ -1423,9 +1484,24 @@ void app.whenReady().then(async () => {
   browserController = new WebBrowserController(userDataDir, {
     onEnsureSidebarOpen: (url) => sendToRenderer('browser:openUrl', url || 'https://duckduckgo.com'),
   });
-  bgTaskManager = new BackgroundTaskManager((tasks) => {
-    sendToRenderer('bgTasks:updated', tasks);
-  });
+  bgTaskManager = new BackgroundTaskManager(
+    (tasks) => {
+      sendToRenderer('bgTasks:updated', tasks);
+    },
+    (task) => {
+      try {
+        if (Notification.isSupported()) {
+          const statusWord = task.status === 'completed' ? 'completed' : `failed (exit ${task.exitCode ?? -1})`;
+          new Notification({
+            title: `Andy — Background task ${statusWord}`,
+            body: task.label || task.command.slice(0, 80),
+          }).show();
+        }
+      } catch {
+        // Ignore if OS blocks toast notification
+      }
+    },
+  );
   swarmManager = new SwarmManager((state) => {
     sendToRenderer('swarm:updated', state);
   });

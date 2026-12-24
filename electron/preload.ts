@@ -95,6 +95,8 @@ const api: AnddyApi = {
     delete: (id: string) => ipcRenderer.invoke('chats:delete', id),
     fork: (chatId: string, upToMessageId: string) => ipcRenderer.invoke('chats:fork', chatId, upToMessageId),
     search: (query: string, limit?: number) => ipcRenderer.invoke('chats:search', query, limit),
+    backup: (chatId: string) => ipcRenderer.invoke('chats:backup', chatId),
+    restore: () => ipcRenderer.invoke('chats:restore'),
   },
   tasks: {
     list: () => ipcRenderer.invoke('tasks:list'),

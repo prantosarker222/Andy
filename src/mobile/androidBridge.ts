@@ -1068,6 +1068,14 @@ export function initAndroidBridge() {
         }
         return hits.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
       },
+      backup: async () => ({
+        ok: false,
+        error: 'Full zip backup is available on the Windows desktop app.',
+      }),
+      restore: async () => ({
+        ok: false,
+        error: 'Full zip restore is available on the Windows desktop app.',
+      }),
     },
     tasks: {
       list: async () => readJson<TaskItem[]>('tasks', []),
@@ -1272,14 +1280,14 @@ export function initAndroidBridge() {
       delete: async () => [],
     },
     app: {
-      getVersion: async () => '1.3.4',
+      getVersion: async () => '1.3.5',
       checkForUpdate: async () => ({
         hasUpdate: false,
-        currentVersion: '1.3.4',
-        latestVersion: '1.3.4',
+        currentVersion: '1.3.5',
+        latestVersion: '1.3.5',
         releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
       }),
-      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.3.4' }),
+      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.3.5' }),
       downloadAndInstallUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       installDownloadedUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       onUpdateProgress: () => () => {},

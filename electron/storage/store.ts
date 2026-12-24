@@ -308,9 +308,26 @@ export class AnddyStore {
   private triggersPath: string;
   private workflowsPath: string;
   private telemetryPath: string;
+  private telemetryChain: Promise<void> = Promise.resolve();
   private safeStorage?: SafeStorageLike;
   private migrated = false;
   private activeWorkingDir = os.homedir();
+
+  private async writeFileAtomic(filePath: string, content: string): Promise<void> {
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    const tmpPath = `${filePath}.${crypto.randomUUID().slice(0, 6)}.tmp`;
+    await fs.writeFile(tmpPath, content, 'utf8');
+    try {
+      await fs.rename(tmpPath, filePath);
+    } catch {
+      // Windows NTFS fallback if target is transiently locked or rename fails across handles
+      try {
+        await fs.copyFile(tmpPath, filePath);
+      } finally {
+        await fs.rm(tmpPath, { force: true }).catch(() => {});
+      }
+    }
+  }
 
   constructor(userDataDir: string, safeStorage?: SafeStorageLike) {
     this.userDataDir = userDataDir;
@@ -701,7 +718,7 @@ export class AnddyStore {
         apiKey: this.encryptSecret(p.apiKey),
       })),
     };
-    await fs.writeFile(this.settingsPath, JSON.stringify(payload, null, 2), 'utf8');
+    await this.writeFileAtomic(this.settingsPath, JSON.stringify(payload, null, 2));
     return cleanedSettings;
   }
 
@@ -740,7 +757,7 @@ export class AnddyStore {
   async saveChat(chat: ChatSession): Promise<ChatSession> {
     await this.ensureDirs();
     const next = { ...chat, updatedAt: Date.now() };
-    await fs.writeFile(this.chatPath(next.id), JSON.stringify(next, null, 2), 'utf8');
+    await this.writeFileAtomic(this.chatPath(next.id), JSON.stringify(next, null, 2));
     return next;
   }
 
@@ -893,7 +910,7 @@ export class AnddyStore {
 
   private async writeTasks(tasks: TaskItem[]): Promise<TaskItem[]> {
     await this.ensureDirs();
-    await fs.writeFile(this.tasksPath, JSON.stringify(tasks, null, 2), 'utf8');
+    await this.writeFileAtomic(this.tasksPath, JSON.stringify(tasks, null, 2));
     return tasks;
   }
 
@@ -942,7 +959,7 @@ export class AnddyStore {
 
   private async writeNotes(notes: NoteItem[]): Promise<NoteItem[]> {
     await this.ensureDirs();
-    await fs.writeFile(this.notesPath, JSON.stringify(notes, null, 2), 'utf8');
+    await this.writeFileAtomic(this.notesPath, JSON.stringify(notes, null, 2));
     return notes;
   }
 
@@ -1003,7 +1020,7 @@ export class AnddyStore {
 
   private async writeSkills(skills: SkillItem[]): Promise<SkillItem[]> {
     await this.ensureDirs();
-    await fs.writeFile(this.skillsPath, JSON.stringify(skills, null, 2), 'utf8');
+    await this.writeFileAtomic(this.skillsPath, JSON.stringify(skills, null, 2));
     return skills;
   }
 
@@ -1107,13 +1124,13 @@ export class AnddyStore {
 
   private async writeMemories(memories: MemoryFact[]): Promise<MemoryFact[]> {
     await this.ensureDirs();
-    await fs.writeFile(this.memoriesPath, JSON.stringify(memories, null, 2), 'utf8');
+    await this.writeFileAtomic(this.memoriesPath, JSON.stringify(memories, null, 2));
     const lines = ['# Andy Brain Memory (MEMORY.md)', ''];
     for (const m of memories) {
       const tagStr = m.tags.length > 0 ? ` [${m.tags.join(', ')}]` : '';
       lines.push(`- **${m.category}**: ${m.content}${tagStr}`);
     }
-    await fs.writeFile(this.memoryMdPath, lines.join('\n') + '\n', 'utf8');
+    await this.writeFileAtomic(this.memoryMdPath, lines.join('\n') + '\n');
     return memories;
   }
 
@@ -1171,7 +1188,7 @@ export class AnddyStore {
 
   async saveMonitors(monitors: SiteMonitor[]): Promise<SiteMonitor[]> {
     await this.ensureDirs();
-    await fs.writeFile(this.monitorsPath, JSON.stringify(monitors, null, 2), 'utf8');
+    await this.writeFileAtomic(this.monitorsPath, JSON.stringify(monitors, null, 2));
     return monitors;
   }
 
@@ -1218,7 +1235,7 @@ export class AnddyStore {
 
   async saveAutomations(jobs: ScheduledJob[]): Promise<ScheduledJob[]> {
     await this.ensureDirs();
-    await fs.writeFile(this.automationsPath, JSON.stringify(jobs, null, 2), 'utf8');
+    await this.writeFileAtomic(this.automationsPath, JSON.stringify(jobs, null, 2));
     return jobs;
   }
 
@@ -1385,7 +1402,7 @@ export class AnddyStore {
 
   async saveTriggers(triggers: EventTriggerRule[]): Promise<EventTriggerRule[]> {
     await this.ensureDirs();
-    await fs.writeFile(this.triggersPath, JSON.stringify(triggers, null, 2), 'utf8');
+    await this.writeFileAtomic(this.triggersPath, JSON.stringify(triggers, null, 2));
     return triggers;
   }
 
@@ -1420,20 +1437,25 @@ export class AnddyStore {
 
   // --- Telemetry ---
   async recordTelemetry(entry: Omit<TelemetryEntry, 'id' | 'timestamp'>): Promise<void> {
-    await fs.mkdir(this.globalBaseDir, { recursive: true });
-    let items: TelemetryEntry[] = [];
-    try {
-      const raw = await fs.readFile(this.telemetryPath, 'utf8');
-      items = JSON.parse(raw) as TelemetryEntry[];
-    } catch {
-      items = [];
-    }
-    items.unshift({
-      ...entry,
-      id: `tel_${crypto.randomUUID().slice(0, 8)}`,
-      timestamp: Date.now(),
-    });
-    await fs.writeFile(this.telemetryPath, JSON.stringify(items.slice(0, 500), null, 2), 'utf8');
+    const run = async () => {
+      await fs.mkdir(this.globalBaseDir, { recursive: true });
+      let items: TelemetryEntry[] = [];
+      try {
+        const raw = await fs.readFile(this.telemetryPath, 'utf8');
+        items = JSON.parse(raw) as TelemetryEntry[];
+      } catch {
+        items = [];
+      }
+      items.unshift({
+        ...entry,
+        id: `tel_${crypto.randomUUID().slice(0, 8)}`,
+        timestamp: Date.now(),
+      });
+      await this.writeFileAtomic(this.telemetryPath, JSON.stringify(items.slice(0, 500), null, 2));
+    };
+    const next = this.telemetryChain.then(run, run);
+    this.telemetryChain = next;
+    await next;
   }
 
   async getTelemetrySummary(): Promise<TelemetrySummaryItem[]> {
@@ -1514,7 +1536,7 @@ export class AnddyStore {
 
   async saveWorkflows(workflows: WorkflowChain[]): Promise<WorkflowChain[]> {
     await this.ensureDirs();
-    await fs.writeFile(this.workflowsPath, JSON.stringify(workflows, null, 2), 'utf8');
+    await this.writeFileAtomic(this.workflowsPath, JSON.stringify(workflows, null, 2));
     return workflows;
   }
 
