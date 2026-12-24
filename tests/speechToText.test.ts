@@ -166,4 +166,85 @@ describe('API Speech-to-Text (Bangla & English Voice Typing)', () => {
     expect(reloaded.voiceLanguage).toBe('en');
     expect(reloaded.offlineWhisperModel).toBe('base');
   });
+
+  it('skips default Ollama/LM Studio and image/video profiles without calling fetch', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('fetch failed'));
+
+    const ollamaProfile: ModelProfile = {
+      id: 'profile-ollama-local',
+      name: 'Ollama (Local)',
+      protocol: 'openai-compatible',
+      baseUrl: 'http://localhost:11434/v1',
+      apiKey: '',
+      model: 'llama3.2',
+    };
+    const lmStudioProfile: ModelProfile = {
+      id: 'profile-lmstudio',
+      name: 'LM Studio',
+      protocol: 'openai-compatible',
+      baseUrl: 'http://localhost:1234/v1',
+      apiKey: '',
+      model: 'local-model',
+    };
+    const imageProfile: ModelProfile = {
+      id: 'profile-img',
+      name: 'Image Gen',
+      protocol: 'openai-compatible',
+      capability: 'image',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-test-img',
+      model: 'gpt-image-1',
+    };
+
+    const emptyUd = await makeTempDir('andy-stt-skip-');
+    const res = await transcribeAudioWithApi({
+      audioBase64: Buffer.from('fake-wav').toString('base64'),
+      mimeType: 'audio/wav',
+      language: 'bn',
+      activeProfile: nimProfile,
+      allProfiles: [nimProfile, ollamaProfile, lmStudioProfile, imageProfile],
+      userDataDir: emptyUd,
+    });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(res.ok).toBe(false);
+    expect(res.needsOfflineInstall).toBe(true);
+  });
+
+  it('catches fetch TypeError cleanly and falls back to next candidate or offline install prompt', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: 'ফলব্যাক সফল হয়েছে।' }] } }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+
+    const res = await transcribeAudioWithApi({
+      audioBase64: Buffer.from('fake-wav').toString('base64'),
+      mimeType: 'audio/wav',
+      language: 'bn',
+      activeProfile: groqProfile,
+      allProfiles: [groqProfile, geminiProfile],
+    });
+    expect(res.ok).toBe(true);
+    expect(res.text).toBe('ফলব্যাক সফল হয়েছে।');
+
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('fetch failed'));
+    const emptyUd = await makeTempDir('andy-stt-fail-');
+    const failedRes = await transcribeAudioWithApi({
+      audioBase64: Buffer.from('fake-wav').toString('base64'),
+      mimeType: 'audio/wav',
+      language: 'bn',
+      activeProfile: groqProfile,
+      allProfiles: [groqProfile],
+      userDataDir: emptyUd,
+    });
+    expect(failedRes.ok).toBe(false);
+    expect(failedRes.needsOfflineInstall).toBe(true);
+    expect(failedRes.error).toContain('fetch failed');
+  });
 });

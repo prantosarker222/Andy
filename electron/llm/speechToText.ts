@@ -37,42 +37,47 @@ async function transcribeWithGemini(
         ? 'Transcribe the spoken English audio accurately. Return ONLY the transcribed text, no quotes or commentary.'
         : 'Transcribe the spoken audio accurately in its original language (Bangla/Bengali script or English). Return ONLY the transcribed text, no quotes or commentary.';
 
-  const res = await fetch(
-    `${baseUrl}/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(profile.customHeaders ?? {}) },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { text: instruction },
-              { inlineData: { mimeType: mimeType || 'audio/wav', data: audioBase64 } },
-            ],
-          },
-        ],
-      }),
-      signal: AbortSignal.timeout(30000),
-    },
-  );
+  try {
+    const res = await fetch(
+      `${baseUrl}/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(profile.customHeaders ?? {}) },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { text: instruction },
+                { inlineData: { mimeType: mimeType || 'audio/wav', data: audioBase64 } },
+              ],
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(30000),
+      },
+    );
 
-  if (!res.ok) {
-    const err = await res.text().catch(() => res.statusText);
-    return { ok: false, text: '', error: `Gemini STT error (${res.status}): ${err.slice(0, 180)}` };
+    if (!res.ok) {
+      const err = await res.text().catch(() => res.statusText);
+      return { ok: false, text: '', error: `Gemini STT error (${res.status}): ${err.slice(0, 180)}` };
+    }
+
+    const json = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const text = (json.candidates?.[0]?.content?.parts ?? [])
+      .map((p) => p.text || '')
+      .join('')
+      .trim();
+
+    return text
+      ? { ok: true, text, provider: `${profile.name} (${modelName})` }
+      : { ok: false, text: '', error: 'No speech detected in audio.' };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, text: '', error: `${profile.name} STT network error: ${msg}` };
   }
-
-  const json = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const text = (json.candidates?.[0]?.content?.parts ?? [])
-    .map((p) => p.text || '')
-    .join('')
-    .trim();
-
-  return text
-    ? { ok: true, text, provider: `${profile.name} (${modelName})` }
-    : { ok: false, text: '', error: 'No speech detected in audio.' };
 }
 
 async function transcribeWithOpenAiWhisper(
@@ -106,27 +111,32 @@ async function transcribeWithOpenAiWhisper(
   const headers: Record<string, string> = { ...(profile.customHeaders ?? {}) };
   if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 
-  const res = await fetch(`${baseUrl}/audio/transcriptions`, {
-    method: 'POST',
-    headers,
-    body: form,
-    signal: AbortSignal.timeout(30000),
-  });
+  try {
+    const res = await fetch(`${baseUrl}/audio/transcriptions`, {
+      method: 'POST',
+      headers,
+      body: form,
+      signal: AbortSignal.timeout(isLocal ? 6000 : 30000),
+    });
 
-  if (!res.ok) {
-    const err = await res.text().catch(() => res.statusText);
-    return {
-      ok: false,
-      text: '',
-      error: `${profile.name} STT error (${res.status}): ${err.slice(0, 180)}`,
-    };
+    if (!res.ok) {
+      const err = await res.text().catch(() => res.statusText);
+      return {
+        ok: false,
+        text: '',
+        error: `${profile.name} STT error (${res.status}): ${err.slice(0, 180)}`,
+      };
+    }
+
+    const json = (await res.json()) as { text?: string };
+    const text = (json.text || '').trim();
+    return text
+      ? { ok: true, text, provider: `${profile.name} (${whisperModel})` }
+      : { ok: false, text: '', error: 'No speech detected in audio.' };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, text: '', error: `${profile.name} STT network error: ${msg}` };
   }
-
-  const json = (await res.json()) as { text?: string };
-  const text = (json.text || '').trim();
-  return text
-    ? { ok: true, text, provider: `${profile.name} (${whisperModel})` }
-    : { ok: false, text: '', error: 'No speech detected in audio.' };
 }
 
 /**
@@ -147,32 +157,54 @@ export async function transcribeAudioWithApi(params: {
     return { ok: false, text: '', error: 'Empty audio recording.' };
   }
 
-  // Note: integrate.api.nvidia.com does not expose /v1/audio/transcriptions over REST,
-  // so skip nvidia.com endpoints and route to Gemini Audio, OpenAI Whisper, Groq Whisper, or local Whisper.
-  const isSttCapable = (p: ModelProfile) =>
-    p.protocol !== 'anthropic' &&
-    !p.baseUrl.toLowerCase().includes('nvidia.com') &&
-    (Boolean(sanitizeApiKey(p.apiKey)) || p.baseUrl.includes('localhost') || p.baseUrl.includes('127.0.0.1'));
+  // Note: NVIDIA NIM, DeepSeek, OpenRouter, Ollama (:11434), and LM Studio (:1234)
+  // do not expose /v1/audio/transcriptions over REST, so skip them and route to
+  // Gemini Audio, OpenAI Whisper, Groq Whisper, explicit audio Whisper servers, or local Offline Whisper.
+  const isSttCapable = (p: ModelProfile) => {
+    if (p.protocol === 'anthropic') return false;
+    if (p.capability === 'image' || p.capability === 'video') return false;
+    const lowerUrl = (p.baseUrl || '').toLowerCase();
+    if (lowerUrl.includes('nvidia.com')) return false;
+    if (lowerUrl.includes('deepseek.com')) return false;
+    if (lowerUrl.includes('openrouter.ai')) return false;
+    if ((lowerUrl.includes(':11434') || lowerUrl.includes(':1234')) && p.capability !== 'audio') return false;
+
+    const hasKey = Boolean(sanitizeApiKey(p.apiKey));
+    const isLocal = lowerUrl.includes('localhost') || lowerUrl.includes('127.0.0.1');
+    if (isLocal && !hasKey) {
+      return p.capability === 'audio' || /whisper|stt|transcrib/i.test(`${p.name} ${p.model}`);
+    }
+    return hasKey;
+  };
 
   const candidates = [activeProfile, ...allProfiles.filter((p) => p.id !== activeProfile.id)].filter(isSttCapable);
 
   if (candidates.length === 0) {
     if (userDataDir) {
-      const offlineRes = await transcribeWithOfflineWhisper({
-        userDataDir,
-        audioBase64,
-        language,
-      });
-      if (offlineRes.ok) return offlineRes;
-      return {
-        ok: false,
-        text: '',
-        needsOfflineInstall: true,
-        error:
-          offlineRes.error && offlineRes.error !== 'Offline Whisper engine is not installed.'
-            ? offlineRes.error
-            : 'বাংলা ভয়েস টাইপিং চালু করতে নিচের বাটন থেকে Offline Bangla Voice (~190 MB) ইনস্টল করুন অথবা Settings → API Models-এ একটি Gemini/Groq/OpenAI কী যোগ করুন।',
-      };
+      try {
+        const offlineRes = await transcribeWithOfflineWhisper({
+          userDataDir,
+          audioBase64,
+          language,
+        });
+        if (offlineRes.ok) return offlineRes;
+        return {
+          ok: false,
+          text: '',
+          needsOfflineInstall: true,
+          error:
+            offlineRes.error && offlineRes.error !== 'Offline Whisper engine is not installed.'
+              ? offlineRes.error
+              : 'বাংলা ভয়েস টাইপিং চালু করতে নিচের বাটন থেকে Offline Bangla Voice (~190 MB) ইনস্টল করুন অথবা Settings → API Models-এ একটি Gemini/Groq/OpenAI কী যোগ করুন।',
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          text: '',
+          needsOfflineInstall: true,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
     }
     return {
       ok: false,
@@ -185,21 +217,38 @@ export async function transcribeAudioWithApi(params: {
 
   let lastError = 'Voice transcription failed.';
   for (const prof of candidates) {
-    const res =
-      prof.protocol === 'gemini'
-        ? await transcribeWithGemini(prof, audioBase64, mimeType, language)
-        : await transcribeWithOpenAiWhisper(prof, audioBase64, mimeType, language);
-    if (res.ok) return res;
-    if (res.error) lastError = res.error;
+    try {
+      const res =
+        prof.protocol === 'gemini'
+          ? await transcribeWithGemini(prof, audioBase64, mimeType, language)
+          : await transcribeWithOpenAiWhisper(prof, audioBase64, mimeType, language);
+      if (res.ok) return res;
+      if (res.error) lastError = res.error;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      lastError = `${prof.name} STT error: ${msg}`;
+    }
   }
 
   if (userDataDir) {
-    const offlineRes = await transcribeWithOfflineWhisper({
-      userDataDir,
-      audioBase64,
-      language,
-    });
-    if (offlineRes.ok) return offlineRes;
+    try {
+      const offlineRes = await transcribeWithOfflineWhisper({
+        userDataDir,
+        audioBase64,
+        language,
+      });
+      if (offlineRes.ok) return offlineRes;
+      if (offlineRes.error === 'Offline Whisper engine is not installed.') {
+        return {
+          ok: false,
+          text: '',
+          needsOfflineInstall: true,
+          error: `${lastError} — অথবা নিচের বাটন থেকে Offline Bangla Voice (~190 MB) ইনস্টল করুন।`,
+        };
+      }
+    } catch {
+      // Fall through to returning lastError with offline install hint
+    }
   }
 
   return { ok: false, text: '', error: lastError };

@@ -962,16 +962,25 @@ function registerIpc() {
   ipcMain.handle(
     'llm:transcribeAudio',
     async (_e, params: { audioBase64: string; mimeType: string; language: VoiceLanguage }) => {
-      const s = await store.getSettings();
-      const activeProfile = s.profiles.find((p) => p.id === s.activeProfileId) ?? s.profiles[0];
-      return transcribeAudioWithApi({
-        audioBase64: params.audioBase64,
-        mimeType: params.mimeType,
-        language: params.language,
-        activeProfile,
-        allProfiles: s.profiles,
-        userDataDir: app.getPath('userData'),
-      });
+      try {
+        const s = await store.getSettings();
+        const activeProfile = s.profiles.find((p) => p.id === s.activeProfileId) ?? s.profiles[0];
+        return await transcribeAudioWithApi({
+          audioBase64: params.audioBase64,
+          mimeType: params.mimeType,
+          language: params.language,
+          activeProfile,
+          allProfiles: s.profiles,
+          userDataDir: app.getPath('userData'),
+        });
+      } catch (err) {
+        return {
+          ok: false,
+          text: '',
+          needsOfflineInstall: true,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
     },
   );
 
