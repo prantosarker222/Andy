@@ -189,9 +189,9 @@ export const TitleBar: React.FC = () => {
                 {updateStatus.progressStatus || updateProgress?.status || `${updateStatus.progressPercent ?? 0}%`}
               </span>
             ) : updateStatus.phase === 'installing' ? (
-              'Restarting...'
+              'Updating & restarting...'
             ) : updateStatus.phase === 'downloaded' ? (
-              `Restart & Update v${updateStatus.latestVersion}`
+              `Restart to Update v${updateStatus.latestVersion}`
             ) : updateError ? (
               'Retry Update'
             ) : (

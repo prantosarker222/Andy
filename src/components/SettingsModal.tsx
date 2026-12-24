@@ -804,7 +804,7 @@ export const SettingsModal: React.FC = () => {
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.3.3'}</strong>
+                Installed Version: <strong>v{appVersion || '1.3.4'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -866,7 +866,7 @@ export const SettingsModal: React.FC = () => {
                       }}
                     >
                       {installingUpdate && <Loader2 size={11} className="spin" />}{' '}
-                      {updateMsg.isExe ? 'Download & Install' : 'Download Update'}
+                      {updateMsg.isExe ? 'Restart & Auto-Install' : 'Download Update'}
                     </button>
                   )}
                   {updateProgress && (

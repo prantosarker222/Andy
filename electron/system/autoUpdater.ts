@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,6 +46,18 @@ export function extractSha256FromRelease(assetDigest?: string, releaseBody?: str
   return undefined;
 }
 
+export function buildWindowsVbsLauncher(scriptPath: string): string {
+  const esc = (s: string) => s.replace(/"/g, '""');
+  const escapedPsPath = esc(scriptPath);
+  return [
+    'On Error Resume Next',
+    'Set sh = CreateObject("WScript.Shell")',
+    `sh.Run "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""${escapedPsPath}""", 0, False`,
+    'Set fso = CreateObject("Scripting.FileSystemObject")',
+    'fso.DeleteFile WScript.ScriptFullName, True',
+  ].join('\r\n');
+}
+
 export function buildWindowsUpdateScript(params: {
   pid: number;
   installerPath: string;
@@ -53,9 +66,7 @@ export function buildWindowsUpdateScript(params: {
   silent?: boolean;
 }): string {
   const esc = (s: string) => s.replace(/'/g, "''");
-  const startCmd = params.silent
-    ? "  $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru"
-    : '  $proc = Start-Process -FilePath $installer -PassThru';
+  const isSilent = params.silent !== false;
   const lines = [
     "$ErrorActionPreference = 'SilentlyContinue'",
     `$targetPid = ${Math.max(0, Math.round(params.pid))}`,
@@ -63,27 +74,44 @@ export function buildWindowsUpdateScript(params: {
     `$appExe = '${esc(params.appExePath)}'`,
     "$logFile = Join-Path (Split-Path -Parent $installer) 'update.log'",
     'function Log($msg) { try { Add-Content -LiteralPath $logFile -Value ("[" + (Get-Date -Format o) + "] " + $msg) } catch {} }',
-    'Log "Waiting for PID $targetPid to exit..."',
-    '$deadline = (Get-Date).AddSeconds(15)',
+    'Log "Updater started. Waiting for PID $targetPid to exit..."',
+    '$deadline = (Get-Date).AddSeconds(20)',
     'while ((Get-Date) -lt $deadline) {',
     '  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }',
     '  Start-Sleep -Milliseconds 300',
     '}',
-    '# Close remaining Andy.exe instances without /T so the installer is never killed',
+    '# Close remaining Andy.exe instances without /T so the updater/installer is never killed',
     'Get-Process -Name Andy -ErrorAction SilentlyContinue | Where-Object { -not $appExe -or $_.Path -eq $appExe } | Stop-Process -Force -ErrorAction SilentlyContinue',
-    'Start-Sleep -Milliseconds 400',
-    'if (Test-Path $installer) {',
-    '  Log "Launching installer: $installer"',
-    startCmd,
-    params.silent
-      ? '  Start-Sleep -Milliseconds 500'
-      : '  if ($proc) { $proc.WaitForExit() }',
-    params.silent && params.relaunch
-      ? '  if (Test-Path $appExe) { Start-Process -FilePath $appExe }'
-      : '  # Interactive wizard handles relaunch choice via Finish screen',
-    params.silent
-      ? '  Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue'
-      : '  Log "Installer exited with code $($proc.ExitCode)"',
+    'Start-Sleep -Milliseconds 600',
+    'if (Test-Path -LiteralPath $installer) {',
+    isSilent
+      ? '  Log "Running silent auto-install: $installer /S"'
+      : '  Log "Launching interactive installer: $installer"',
+    isSilent
+      ? "  $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru"
+      : '  $proc = Start-Process -FilePath $installer -PassThru',
+    isSilent
+      ? '  $exitCode = if ($proc) { $proc.ExitCode } else { -1 }'
+      : '  if ($proc) { $proc.WaitForExit() }; $exitCode = if ($proc) { $proc.ExitCode } else { -1 }',
+    '  Log "Installer finished with exit code $exitCode"',
+    isSilent
+      ? '  if ($exitCode -eq 0) {'
+      : '  if ($exitCode -eq 0) {',
+    '    Start-Sleep -Milliseconds 700',
+    isSilent && params.relaunch
+      ? '    if (Test-Path -LiteralPath $appExe) { Log "Relaunching $appExe"; Start-Process -FilePath $appExe }'
+      : '    # Relaunch skipped for quit-time or interactive wizard',
+    '    Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue',
+    isSilent
+      ? '  } else {'
+      : '  } else {',
+    isSilent
+      ? '    Log "Silent install returned $exitCode — opening interactive installer fallback"'
+      : '    Log "Interactive installer exited with $exitCode"',
+    isSilent
+      ? '    Start-Process -FilePath $installer'
+      : '    # Leave installer file intact for retry',
+    '  }',
     '} else {',
     '  Log "Installer not found at $installer"',
     '}',
@@ -451,6 +479,58 @@ export class AutoUpdaterService {
     }).unref();
   }
 
+  private async launchSilentAutoUpdater(installerPath: string, relaunch: boolean): Promise<{ ok: boolean; error?: string }> {
+    const cacheDir = this.getUpdateCacheDir();
+    await fs.mkdir(cacheDir, { recursive: true });
+    const scriptPath = path.join(cacheDir, 'apply-update.ps1');
+    const vbsPath = path.join(cacheDir, 'apply-update.vbs');
+    const scriptBody = buildWindowsUpdateScript({
+      pid: process.pid,
+      installerPath,
+      appExePath: this.deps.appExePath,
+      relaunch,
+      silent: true,
+    });
+    const vbsBody = buildWindowsVbsLauncher(scriptPath);
+    await fs.writeFile(scriptPath, scriptBody, 'utf8');
+    await fs.writeFile(vbsPath, vbsBody, 'utf8');
+    await this.appendUpdateLog(`Launching silent auto-updater (relaunch=${relaunch}) for: ${installerPath}`);
+
+    // Preferred: ShellExecuteW via shell.openPath so Windows Explorer owns wscript.exe (100% detached from Andy.exe)
+    if (this.deps.onLaunchInstaller) {
+      const openErr = await this.deps.onLaunchInstaller(vbsPath);
+      if (!openErr) {
+        await this.appendUpdateLog('Launched apply-update.vbs via ShellExecuteW.');
+        return { ok: true };
+      }
+      await this.appendUpdateLog(`onLaunchInstaller(vbs) returned error: ${openErr}`);
+    }
+
+    // Fallback 1: detached wscript.exe directly
+    try {
+      spawn('wscript.exe', [vbsPath], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      }).unref();
+      await this.appendUpdateLog('Launched apply-update.vbs via detached wscript.exe.');
+      return { ok: true };
+    } catch (err) {
+      await this.appendUpdateLog(`wscript fallback error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    // Fallback 2: open the interactive installer via cmd start so user is never stuck
+    try {
+      this.launchInteractiveViaShellCmd(installerPath);
+      await this.appendUpdateLog('Fallback interactive cmd.exe start invoked.');
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await this.appendUpdateLog(`All updater launch strategies failed: ${msg}`);
+      return { ok: false, error: msg };
+    }
+  }
+
   async installDownloadedAndRestart(): Promise<{ ok: boolean; error?: string }> {
     const filePath = this.status.downloadedPath;
     if (!filePath) {
@@ -468,38 +548,19 @@ export class AutoUpdaterService {
     this.setStatus({
       phase: 'installing',
       progressPercent: 100,
-      progressStatus: 'Opening installer wizard...',
+      progressStatus: 'Installing update & restarting automatically...',
     });
-    this.deps.onProgress({ percent: 100, status: 'Opening installer wizard...' });
-    await this.appendUpdateLog(`Launching interactive installer: ${filePath}`);
+    this.deps.onProgress({ percent: 100, status: 'Installing update & restarting automatically...' });
 
-    if (this.deps.onLaunchInstaller) {
-      const launchErr = await this.deps.onLaunchInstaller(filePath);
-      if (launchErr) {
-        await this.appendUpdateLog(`onLaunchInstaller returned error: ${launchErr}`);
-        try {
-          this.launchInteractiveViaShellCmd(filePath);
-          await this.appendUpdateLog('Fallback cmd.exe start invoked.');
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : launchErr;
-          this.installLaunched = false;
-          this.setStatus({ phase: 'downloaded', error: msg, progressStatus: undefined });
-          return { ok: false, error: `Could not launch installer: ${msg}` };
-        }
-      }
-    } else {
-      try {
-        this.launchInteractiveViaShellCmd(filePath);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.installLaunched = false;
-        this.setStatus({ phase: 'downloaded', error: msg, progressStatus: undefined });
-        return { ok: false, error: `Could not launch installer: ${msg}` };
-      }
+    const launched = await this.launchSilentAutoUpdater(filePath, true);
+    if (!launched.ok) {
+      this.installLaunched = false;
+      this.setStatus({ phase: 'downloaded', error: launched.error, progressStatus: undefined });
+      return { ok: false, error: `Could not launch updater: ${launched.error}` };
     }
 
-    // Give Windows ShellExecute time to open the installer wizard / UAC prompt before Andy exits
-    setTimeout(() => this.deps.onQuitForUpdate(), 900);
+    // Give Windows Explorer/wscript time to spawn PowerShell before Andy exits
+    setTimeout(() => this.deps.onQuitForUpdate(), 700);
     return { ok: true };
   }
 
@@ -509,7 +570,27 @@ export class AutoUpdaterService {
     const installerPath = this.status.downloadedPath;
     this.installLaunched = true;
     try {
-      this.launchInteractiveViaShellCmd(installerPath);
+      const cacheDir = this.getUpdateCacheDir();
+      fsSync.mkdirSync(cacheDir, { recursive: true });
+      const scriptPath = path.join(cacheDir, 'apply-update.ps1');
+      const vbsPath = path.join(cacheDir, 'apply-update.vbs');
+      fsSync.writeFileSync(
+        scriptPath,
+        buildWindowsUpdateScript({
+          pid: process.pid,
+          installerPath,
+          appExePath: this.deps.appExePath,
+          relaunch: false,
+          silent: true,
+        }),
+        'utf8',
+      );
+      fsSync.writeFileSync(vbsPath, buildWindowsVbsLauncher(scriptPath), 'utf8');
+      spawn('wscript.exe', [vbsPath], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      }).unref();
     } catch {
       // Ignore shutdown launch error
     }

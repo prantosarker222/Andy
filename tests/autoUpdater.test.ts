@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AutoUpdaterService,
   buildWindowsUpdateScript,
+  buildWindowsVbsLauncher,
   compareSemver,
   extractSha256FromRelease,
   extractVersionFromReleaseRedirect,
@@ -27,29 +28,30 @@ describe('autoUpdater helpers & service', () => {
     expect(extractSha256FromRelease('sha256:bad', 'no hash here')).toBeUndefined();
   });
 
-  it('generates safe interactive Windows installer script by default and optional silent mode', () => {
-    const interactiveScript = buildWindowsUpdateScript({
+  it('generates Antigravity-style silent auto-update script with VBS launcher and interactive fallback', () => {
+    const silentDefault = buildWindowsUpdateScript({
       pid: 1234,
       installerPath: "C:\\Temp\\User's Dir\\Andy-Setup.exe",
       appExePath: 'C:\\Apps\\Andy\\Andy.exe',
       relaunch: true,
     });
-    expect(interactiveScript).toContain('$targetPid = 1234');
-    expect(interactiveScript).toContain("C:\\Temp\\User''s Dir\\Andy-Setup.exe");
-    expect(interactiveScript).not.toContain("ArgumentList '/S'");
-    expect(interactiveScript).toContain('Stop-Process -Force');
-    expect(interactiveScript).toContain('update.log');
-    expect(interactiveScript).toContain('if ($PSCommandPath)');
+    expect(silentDefault).toContain('$targetPid = 1234');
+    expect(silentDefault).toContain("C:\\Temp\\User''s Dir\\Andy-Setup.exe");
+    expect(silentDefault).toContain("ArgumentList '/S'");
+    expect(silentDefault).toContain('Start-Process -FilePath $appExe');
+    expect(silentDefault).toContain('opening interactive installer fallback');
+    expect(silentDefault).toContain('Stop-Process -Force');
+    expect(silentDefault).toContain('update.log');
+    expect(silentDefault).toContain('if ($PSCommandPath)');
 
-    const silentScript = buildWindowsUpdateScript({
+    const interactiveScript = buildWindowsUpdateScript({
       pid: 5678,
       installerPath: 'C:\\Temp\\Andy-Setup.exe',
       appExePath: 'C:\\Apps\\Andy\\Andy.exe',
       relaunch: true,
-      silent: true,
+      silent: false,
     });
-    expect(silentScript).toContain("ArgumentList '/S'");
-    expect(silentScript).toContain('Start-Process -FilePath $appExe');
+    expect(interactiveScript).not.toContain("ArgumentList '/S'");
 
     const scriptQuit = buildWindowsUpdateScript({
       pid: 5678,
@@ -59,6 +61,13 @@ describe('autoUpdater helpers & service', () => {
       silent: true,
     });
     expect(scriptQuit).not.toContain('Start-Process -FilePath $appExe');
+
+    const vbs = buildWindowsVbsLauncher('C:\\Temp\\Andy-Update\\apply-update.ps1');
+    expect(vbs).toContain('CreateObject("WScript.Shell")');
+    expect(vbs).toContain('powershell.exe');
+    expect(vbs).toContain('apply-update.ps1');
+    expect(vbs).toContain('DeleteFile WScript.ScriptFullName');
+
     expect(extractVersionFromReleaseRedirect('https://github.com/prantosarker222/Andy/releases/tag/v1.2.2')).toBe('1.2.2');
   });
 
