@@ -1,24 +1,49 @@
+import AdmZip from 'adm-zip';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { RemoteCatalogSkill, SkillCatalogState, SkillItem } from '../../shared/types';
 import { AnddyStore } from '../storage/store';
 import { isDiscoverableSkillFile, parseSkillFrontmatter } from './githubInspector';
 
+const DEFAULT_CATALOG_REPO = 'prantosarker222/Andy';
 const CATALOG_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const CATALOG_CACHE_FILENAME = 'skills-catalog-cache.json';
+const CATALOG_CACHE_VERSION = 2;
+
+const BANGLA_KEYWORD_EXPANSION: Array<{ match: RegExp; english: string[] }> = [
+  { match: /ডিজাইন|ইউআই|ইউএক্স|ল্যান্ডিং|সুন্দর|ওয়েব|ওয়েব|থিম/i, english: ['design', 'ui', 'ux', 'landing', 'frontend', 'css', 'tailwind'] },
+  { match: /সিভি|রিজিউমে|রিজিউমি|চাকরি|ক্যারিয়ার|ক্যারিয়ার|ইন্টারভিউ/i, english: ['resume', 'cv', 'career', 'job', 'interview'] },
+  { match: /এসইও|মার্কেটিং|কন্টেন্ট|অ্যাড|বিজ্ঞাপন|ব্র্যান্ড|সেলস/i, english: ['seo', 'marketing', 'copywriting', 'content', 'ads', 'growth', 'brand'] },
+  { match: /কোড|প্রোগ্রামিং|অ্যাপ|বাগ|রিভিউ|ডিবাগ|টেস্ট|সার্ভার|ডাটাবেস/i, english: ['code', 'engineering', 'debug', 'review', 'test', 'api', 'backend', 'database'] },
+  { match: /পিডিএফ|স্লাইড|রিপোর্ট|লেখা|রাইটিং|ডক|অনুবাদ|ইমেইল/i, english: ['pdf', 'pptx', 'docx', 'writing', 'humanizer', 'docs', 'report', 'email'] },
+  { match: /অটোমেশন|বট|ওয়ার্কফ্লো|ওয়ার্কফ্লো|স্ক্রিপ্ট|স্ক্র্যাপ/i, english: ['automation', 'workflow', 'n8n', 'script', 'scrape', 'playwright'] },
+  { match: /সিকিউরিটি|নিরাপত্তা|অডিট|হ্যাক/i, english: ['security', 'audit', 'owasp', 'scan'] },
+  { match: /গবেষণা|বিজ্ঞান|ডেটা|ডাটা|এআই|মডেল/i, english: ['research', 'science', 'data', 'ml', 'ai', 'analysis'] },
+  { match: /ভিডিও|ছবি|ইমেজ|অডিও|ভয়েস|ভয়েস/i, english: ['video', 'image', 'audio', 'voice', 'ffmpeg', 'render'] },
+  { match: /প্রোডাক্ট|প্ল্যান|রোডম্যাপ|স্ট্র্যাটেজি/i, english: ['product', 'pm', 'prd', 'roadmap', 'strategy'] },
+];
+
+let cachedBundledDir: string | null = null;
+let cachedBundledCatalog: { dir: string; entries: RemoteCatalogSkill[] } | null = null;
+let cachedBundledZip: { zipPath: string; mtimeMs: number; zip: AdmZip } | null = null;
 
 function cleanRepoSlug(raw: string): string {
-  return raw
+  const cleaned = raw
     .trim()
     .replace(/^https?:\/\/github\.com\//i, '')
     .replace(/\.git$/i, '')
     .replace(/^\/+|\/+$/g, '');
+  if (!cleaned || cleaned.toLowerCase() === 'prantosarker222/andy-skills') {
+    return DEFAULT_CATALOG_REPO;
+  }
+  return cleaned;
 }
 
 function ghHeaders(pat?: string, accept = 'application/vnd.github+json'): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: accept,
-    'User-Agent': 'Andy-Skill-Catalog/1.3.9',
+    'User-Agent': 'Andy-Skill-Catalog/1.4.0',
   };
   if (pat?.trim()) {
     headers.Authorization = `Bearer ${pat.trim()}`;
@@ -36,7 +61,7 @@ function makeSlug(raw: string): string {
       .toLowerCase()
       .replace(/[^a-z0-9_-]+/g, '-')
       .replace(/^-+|-+$/g, '')
-      .slice(0, 48) || 'skill'
+      .slice(0, 56) || 'skill'
   );
 }
 
@@ -44,7 +69,124 @@ function getCachePath(store: AnddyStore): string {
   return path.join(store.getGlobalDataDir(), CATALOG_CACHE_FILENAME);
 }
 
+function hasBundledFiles(dir: string): boolean {
+  if (!dir) return false;
+  return (
+    fsSync.existsSync(path.join(dir, 'catalog.json')) ||
+    fsSync.existsSync(path.join(dir, 'skills-pack.zip'))
+  );
+}
+
+export function resolveBundledSkillsDir(): string | null {
+  const envDir = process.env.ANDY_BUNDLED_SKILLS_DIR?.trim();
+  if (envDir) {
+    return hasBundledFiles(envDir) ? envDir : null;
+  }
+  if (cachedBundledDir && hasBundledFiles(cachedBundledDir)) {
+    return cachedBundledDir;
+  }
+  const proc = process as NodeJS.Process & { resourcesPath?: string };
+  const candidates = [
+    typeof proc.resourcesPath === 'string' ? path.join(proc.resourcesPath, 'andy-skills-backup') : '',
+    path.resolve(__dirname, '..', 'andy-skills-backup'),
+    path.resolve(process.cwd(), 'andy-skills-backup'),
+  ];
+  for (const dir of candidates) {
+    if (dir && hasBundledFiles(dir)) {
+      cachedBundledDir = dir;
+      return dir;
+    }
+  }
+  return null;
+}
+
+function normalizeCatalogItem(
+  item: Partial<RemoteCatalogSkill> & { relPath?: string },
+  fallbackRepoSlug: string,
+  fallbackBranch: string,
+): RemoteCatalogSkill {
+  const slug = makeSlug(item.slug || item.name || 'skill');
+  const relPath = item.relPath || `skills/${slug}/SKILL.md`;
+  const repoSlug = item.repoSlug ? cleanRepoSlug(item.repoSlug) : fallbackRepoSlug;
+  const branch = item.branch || fallbackBranch;
+  return {
+    slug,
+    name: (item.name || slug).trim(),
+    description: (item.description || `Skill from ${repoSlug}`).trim(),
+    category: typeof item.category === 'string' && item.category.trim() ? item.category.trim() : undefined,
+    priority: typeof item.priority === 'number' && Number.isFinite(item.priority) ? item.priority : undefined,
+    tags: Array.isArray(item.tags) ? item.tags.map(String) : undefined,
+    relPath,
+    repoSlug,
+    branch,
+    sourceUrl: item.sourceUrl || `https://github.com/${repoSlug}/blob/${branch}/${relPath}`,
+  };
+}
+
+export async function loadBundledSkillCatalog(): Promise<RemoteCatalogSkill[]> {
+  const dir = resolveBundledSkillsDir();
+  if (!dir) return [];
+  if (cachedBundledCatalog && cachedBundledCatalog.dir === dir && cachedBundledCatalog.entries.length > 0) {
+    return cachedBundledCatalog.entries;
+  }
+  const catalogPath = path.join(dir, 'catalog.json');
+  try {
+    const raw = await fs.readFile(catalogPath, 'utf8');
+    const parsed = JSON.parse(raw) as Array<Partial<RemoteCatalogSkill> & { relPath?: string }>;
+    if (!Array.isArray(parsed)) return [];
+    const entries = parsed
+      .filter((item) => item && (item.slug || item.name))
+      .map((item) => normalizeCatalogItem(item, DEFAULT_CATALOG_REPO, 'main'));
+    cachedBundledCatalog = { dir, entries };
+    return entries;
+  } catch {
+    return [];
+  }
+}
+
+export function readSkillFromBundledPack(slug: string, relPath?: string): string | null {
+  const dir = resolveBundledSkillsDir();
+  if (!dir) return null;
+  const zipPath = path.join(dir, 'skills-pack.zip');
+  if (!fsSync.existsSync(zipPath)) return null;
+
+  try {
+    const st = fsSync.statSync(zipPath);
+    if (!cachedBundledZip || cachedBundledZip.zipPath !== zipPath || cachedBundledZip.mtimeMs !== st.mtimeMs) {
+      cachedBundledZip = { zipPath, mtimeMs: st.mtimeMs, zip: new AdmZip(zipPath) };
+    }
+    const zip = cachedBundledZip.zip;
+    const candidates = [
+      relPath ? relPath.replace(/\\/g, '/').replace(/^\/+/, '') : '',
+      `skills/${slug}/SKILL.md`,
+      `andy-skills-backup/${slug}/SKILL.md`,
+    ].filter(Boolean);
+
+    for (const candidate of candidates) {
+      const entry = zip.getEntry(candidate);
+      if (entry && !entry.isDirectory) {
+        const text = entry.getData().toString('utf8');
+        if (text.trim()) return text;
+      }
+    }
+
+    // Case-insensitive fallback lookup
+    const targetLower = new Set(candidates.map((c) => c.toLowerCase()));
+    for (const entry of zip.getEntries()) {
+      if (entry.isDirectory) continue;
+      if (targetLower.has(entry.entryName.replace(/\\/g, '/').toLowerCase())) {
+        const text = entry.getData().toString('utf8');
+        if (text.trim()) return text;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 interface CatalogCacheFile {
+  cacheVersion?: number;
   repoSlug: string;
   branch: string;
   syncedAt: number;
@@ -55,25 +197,48 @@ export async function loadCachedSkillCatalog(store: AnddyStore): Promise<Catalog
   try {
     const raw = await fs.readFile(getCachePath(store), 'utf8');
     const parsed = JSON.parse(raw) as Partial<CatalogCacheFile>;
-    if (!parsed || typeof parsed.repoSlug !== 'string' || !Array.isArray(parsed.entries)) {
-      return null;
+    if (
+      parsed &&
+      parsed.cacheVersion === CATALOG_CACHE_VERSION &&
+      typeof parsed.repoSlug === 'string' &&
+      Array.isArray(parsed.entries) &&
+      parsed.entries.length > 0
+    ) {
+      return {
+        cacheVersion: CATALOG_CACHE_VERSION,
+        repoSlug: parsed.repoSlug,
+        branch: typeof parsed.branch === 'string' && parsed.branch ? parsed.branch : 'main',
+        syncedAt: typeof parsed.syncedAt === 'number' ? parsed.syncedAt : 0,
+        entries: parsed.entries,
+      };
     }
-    return {
-      repoSlug: parsed.repoSlug,
-      branch: typeof parsed.branch === 'string' && parsed.branch ? parsed.branch : 'main',
-      syncedAt: typeof parsed.syncedAt === 'number' ? parsed.syncedAt : 0,
-      entries: parsed.entries,
-    };
   } catch {
-    return null;
+    // Fall through to bundled catalog
   }
+
+  // Always fall back to the built-in 3,399-skill pack so chat auto-discovery works offline from message #1
+  const bundled = await loadBundledSkillCatalog();
+  if (bundled.length > 0) {
+    return {
+      cacheVersion: CATALOG_CACHE_VERSION,
+      repoSlug: DEFAULT_CATALOG_REPO,
+      branch: 'main',
+      syncedAt: Date.now(),
+      entries: bundled,
+    };
+  }
+  return null;
 }
 
 async function saveCatalogCache(store: AnddyStore, cache: CatalogCacheFile): Promise<void> {
   const cachePath = getCachePath(store);
   await fs.mkdir(path.dirname(cachePath), { recursive: true });
   const tmpPath = `${cachePath}.${Date.now()}.tmp`;
-  await fs.writeFile(tmpPath, JSON.stringify(cache, null, 2), 'utf8');
+  await fs.writeFile(
+    tmpPath,
+    JSON.stringify({ ...cache, cacheVersion: CATALOG_CACHE_VERSION }),
+    'utf8',
+  );
   try {
     await fs.rename(tmpPath, cachePath);
   } catch {
@@ -104,10 +269,21 @@ function inferEntryFromPath(relPath: string, repoSlug: string, branch: string): 
   };
 }
 
+function mergeCatalogEntries(base: RemoteCatalogSkill[], overlay: RemoteCatalogSkill[]): RemoteCatalogSkill[] {
+  const bySlug = new Map<string, RemoteCatalogSkill>();
+  for (const item of base) bySlug.set(item.slug.toLowerCase(), item);
+  for (const item of overlay) bySlug.set(item.slug.toLowerCase(), item);
+  return Array.from(bySlug.values()).sort(
+    (a, b) => (b.priority ?? 0) - (a.priority ?? 0) || a.slug.localeCompare(b.slug),
+  );
+}
+
 /**
- * Syncs the remote GitHub skill catalog index (supports 200-500+ skills efficiently).
- * Prefers `andy-skills-backup/catalog.json` (1 single request), then `skills.json`,
- * then falls back to scanning the GitHub Git Tree API (`?recursive=1`).
+ * Syncs the skill catalog index.
+ * - For the default repo (`prantosarker222/Andy`), serves the **built-in 3,399-skill pack**
+ *   instantly offline with zero GitHub PAT required, and merges any remote updates when `force=true`.
+ * - For custom GitHub repos, prefers `andy-skills-backup/catalog.json`, then `catalog.json`,
+ *   then `skills.json`, and falls back to scanning the GitHub Git Tree API (`?recursive=1`).
  */
 export async function syncRemoteSkillCatalog(params: {
   store: AnddyStore;
@@ -117,7 +293,7 @@ export async function syncRemoteSkillCatalog(params: {
 }): Promise<SkillCatalogState> {
   const settings = await params.store.getSettings();
   const repoSlug = cleanRepoSlug(
-    params.repoSlug ?? settings.skillsCatalogRepo ?? settings.githubRepo ?? 'prantosarker222/Andy',
+    params.repoSlug ?? settings.skillsCatalogRepo ?? settings.githubRepo ?? DEFAULT_CATALOG_REPO,
   );
   const pat = (params.pat ?? settings.githubPat ?? '').trim();
 
@@ -132,21 +308,79 @@ export async function syncRemoteSkillCatalog(params: {
     };
   }
 
-  const cached = await loadCachedSkillCatalog(params.store);
-  const isFresh =
-    !params.force &&
-    cached &&
-    cached.repoSlug.toLowerCase() === repoSlug.toLowerCase() &&
-    Date.now() - cached.syncedAt < CATALOG_CACHE_TTL_MS &&
-    cached.entries.length > 0;
+  const isDefaultRepo = repoSlug.toLowerCase() === DEFAULT_CATALOG_REPO.toLowerCase();
+  const bundledEntries = isDefaultRepo ? await loadBundledSkillCatalog() : [];
 
-  if (isFresh && cached) {
+  // Read raw cache directly to check exact repoSlug & version without triggering bundled fallback
+  let diskCache: CatalogCacheFile | null = null;
+  try {
+    const raw = await fs.readFile(getCachePath(params.store), 'utf8');
+    const parsed = JSON.parse(raw) as Partial<CatalogCacheFile>;
+    if (
+      parsed &&
+      parsed.cacheVersion === CATALOG_CACHE_VERSION &&
+      typeof parsed.repoSlug === 'string' &&
+      Array.isArray(parsed.entries) &&
+      parsed.entries.length > 0
+    ) {
+      diskCache = {
+        cacheVersion: CATALOG_CACHE_VERSION,
+        repoSlug: parsed.repoSlug,
+        branch: typeof parsed.branch === 'string' && parsed.branch ? parsed.branch : 'main',
+        syncedAt: typeof parsed.syncedAt === 'number' ? parsed.syncedAt : 0,
+        entries: parsed.entries,
+      };
+    }
+  } catch {
+    diskCache = null;
+  }
+
+  const isFreshDiskCache =
+    !params.force &&
+    diskCache &&
+    diskCache.repoSlug.toLowerCase() === repoSlug.toLowerCase() &&
+    Date.now() - diskCache.syncedAt < CATALOG_CACHE_TTL_MS &&
+    diskCache.entries.length > 0;
+
+  if (isDefaultRepo && !params.force && bundledEntries.length > 0) {
+    if (isFreshDiskCache && diskCache && diskCache.entries.length >= bundledEntries.length) {
+      return {
+        repoSlug: diskCache.repoSlug,
+        branch: diskCache.branch,
+        syncedAt: diskCache.syncedAt,
+        totalCount: diskCache.entries.length,
+        entries: diskCache.entries,
+        source: 'cache',
+        fromCache: true,
+      };
+    }
+    const cache: CatalogCacheFile = {
+      cacheVersion: CATALOG_CACHE_VERSION,
+      repoSlug: DEFAULT_CATALOG_REPO,
+      branch: 'main',
+      syncedAt: Date.now(),
+      entries: bundledEntries,
+    };
+    await saveCatalogCache(params.store, cache);
     return {
-      repoSlug: cached.repoSlug,
-      branch: cached.branch,
-      syncedAt: cached.syncedAt,
-      totalCount: cached.entries.length,
-      entries: cached.entries,
+      repoSlug: cache.repoSlug,
+      branch: cache.branch,
+      syncedAt: cache.syncedAt,
+      totalCount: bundledEntries.length,
+      entries: bundledEntries,
+      source: 'bundled',
+      fromCache: false,
+    };
+  }
+
+  if (isFreshDiskCache && diskCache) {
+    return {
+      repoSlug: diskCache.repoSlug,
+      branch: diskCache.branch,
+      syncedAt: diskCache.syncedAt,
+      totalCount: diskCache.entries.length,
+      entries: diskCache.entries,
+      source: 'cache',
       fromCache: true,
     };
   }
@@ -202,20 +436,7 @@ export async function syncRemoteSkillCatalog(params: {
         if (Array.isArray(parsed) && parsed.length > 0) {
           entries = parsed
             .filter((item) => item && (item.slug || item.name))
-            .map((item) => {
-              const slug = makeSlug(item.slug || item.name || 'skill');
-              const relPath = item.relPath || `andy-skills-backup/${slug}/SKILL.md`;
-              return {
-                slug,
-                name: (item.name || slug).trim(),
-                description: (item.description || `Skill from ${repoSlug}`).trim(),
-                tags: Array.isArray(item.tags) ? item.tags.map(String) : undefined,
-                relPath,
-                repoSlug,
-                branch,
-                sourceUrl: item.sourceUrl || `https://github.com/${repoSlug}/blob/${branch}/${relPath}`,
-              };
-            });
+            .map((item) => normalizeCatalogItem(item, repoSlug, branch));
           if (entries.length > 0) break;
         }
       } catch {
@@ -250,11 +471,17 @@ export async function syncRemoteSkillCatalog(params: {
       entries = Array.from(bySlug.values());
     }
 
+    // When syncing default repo, merge remote entries on top of bundled 3,399 pack
+    const finalEntries = isDefaultRepo && bundledEntries.length > 0
+      ? mergeCatalogEntries(bundledEntries, entries)
+      : entries;
+
     const cache: CatalogCacheFile = {
+      cacheVersion: CATALOG_CACHE_VERSION,
       repoSlug,
       branch,
       syncedAt: Date.now(),
-      entries,
+      entries: finalEntries,
     };
     await saveCatalogCache(params.store, cache);
 
@@ -262,19 +489,42 @@ export async function syncRemoteSkillCatalog(params: {
       repoSlug,
       branch,
       syncedAt: cache.syncedAt,
-      totalCount: entries.length,
-      entries,
+      totalCount: finalEntries.length,
+      entries: finalEntries,
+      source: 'github',
       fromCache: false,
     };
   } catch (err) {
-    // Graceful fallback to stale cache when offline or rate-limited
-    if (cached && cached.entries.length > 0) {
+    // Graceful fallback to built-in pack first for default repo (works fully offline!)
+    if (isDefaultRepo && bundledEntries.length > 0) {
+      const cache: CatalogCacheFile = {
+        cacheVersion: CATALOG_CACHE_VERSION,
+        repoSlug: DEFAULT_CATALOG_REPO,
+        branch: 'main',
+        syncedAt: Date.now(),
+        entries: bundledEntries,
+      };
+      await saveCatalogCache(params.store, cache).catch(() => {});
       return {
-        repoSlug: cached.repoSlug,
-        branch: cached.branch,
-        syncedAt: cached.syncedAt,
-        totalCount: cached.entries.length,
-        entries: cached.entries,
+        repoSlug: DEFAULT_CATALOG_REPO,
+        branch: 'main',
+        syncedAt: cache.syncedAt,
+        totalCount: bundledEntries.length,
+        entries: bundledEntries,
+        source: 'bundled',
+        fromCache: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+    // Otherwise fall back to stale disk cache when offline or rate-limited
+    if (diskCache && diskCache.entries.length > 0) {
+      return {
+        repoSlug: diskCache.repoSlug,
+        branch: diskCache.branch,
+        syncedAt: diskCache.syncedAt,
+        totalCount: diskCache.entries.length,
+        entries: diskCache.entries,
+        source: 'cache',
         fromCache: true,
         error: err instanceof Error ? err.message : String(err),
       };
@@ -291,8 +541,8 @@ export async function syncRemoteSkillCatalog(params: {
 }
 
 /**
- * Weighted keyword search across 200-500+ cached remote catalog skills.
- * Supports English and Bangla queries cleanly.
+ * Weighted keyword search across 3,399+ catalog skills.
+ * Includes Bangla -> English keyword expansion and priority-aware ranking.
  */
 export function searchSkillCatalogEntries(
   query: string,
@@ -300,11 +550,22 @@ export function searchSkillCatalogEntries(
   installedSlugs: Set<string>,
   limit = 8,
 ): Array<RemoteCatalogSkill & { score: number; alreadyInstalled: boolean }> {
-  const tokens = query
-    .toLowerCase()
-    .split(/[\s,.;:!?'"()[\]{}/\\|_+-]+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 2);
+  const tokenSet = new Set(
+    query
+      .toLowerCase()
+      .split(/[\s,.;:!?'"()[\]{}/\\|_+-]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2),
+  );
+
+  // Expand Bangla domain keywords to matching English tokens so Bangla chats find English skills accurately
+  for (const rule of BANGLA_KEYWORD_EXPANSION) {
+    if (rule.match.test(query)) {
+      for (const eng of rule.english) tokenSet.add(eng);
+    }
+  }
+
+  const tokens = Array.from(tokenSet);
 
   if (tokens.length === 0) {
     return entries.slice(0, limit).map((entry) => ({
@@ -320,6 +581,7 @@ export function searchSkillCatalogEntries(
     const nameLow = entry.name.toLowerCase();
     const descLow = entry.description.toLowerCase();
     const pathLow = entry.relPath.toLowerCase();
+    const catLow = (entry.category ?? '').toLowerCase();
     const tagsLow = (entry.tags ?? []).join(' ').toLowerCase();
 
     let score = 0;
@@ -327,6 +589,7 @@ export function searchSkillCatalogEntries(
       if (slugLow === tok) score += 12;
       else if (slugLow.includes(tok)) score += 7;
       if (nameLow.includes(tok)) score += 6;
+      if (catLow && catLow.includes(tok)) score += 4;
       if (tagsLow.includes(tok)) score += 5;
       if (descLow.includes(tok)) score += 3;
       if (pathLow.includes(tok)) score += 2;
@@ -341,13 +604,14 @@ export function searchSkillCatalogEntries(
   }
 
   return scored
-    .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
+    .sort((a, b) => b.score - a.score || (b.priority ?? 0) - (a.priority ?? 0) || a.name.localeCompare(b.name))
     .slice(0, Math.max(1, Math.min(30, limit)));
 }
 
 /**
- * Downloads a single skill from the GitHub catalog on-demand and saves it
- * permanently into Andy's global skills vault (`locked: true`, never auto-deleted).
+ * Installs a single skill from the built-in pack (instant, offline, zero PAT)
+ * or from GitHub (for custom repos / newly added skills) and saves it permanently
+ * into Andy's global skills vault (`locked: true`, never auto-deleted).
  */
 export async function installSkillFromCatalog(params: {
   store: AnddyStore;
@@ -396,25 +660,49 @@ export async function installSkillFromCatalog(params: {
     };
   }
 
-  const encodedPath = encodeRepoPath(entry.relPath);
-  const rawHeaders = pat ? { Authorization: `Bearer ${pat}` } : undefined;
   let raw = '';
+  let sourceLabel = entry.repoSlug;
 
-  const rawRes = await fetch(
-    `https://raw.githubusercontent.com/${entry.repoSlug}/${encodeURIComponent(entry.branch)}/${encodedPath}`,
-    { headers: rawHeaders, signal: AbortSignal.timeout(15000) },
-  ).catch(() => null);
-  if (rawRes && rawRes.ok) {
-    raw = await rawRes.text();
-  } else {
-    const apiRes = await fetch(
-      `https://api.github.com/repos/${entry.repoSlug}/contents/${encodedPath}?ref=${encodeURIComponent(entry.branch)}`,
-      { headers: ghHeaders(pat), signal: AbortSignal.timeout(15000) },
+  // Primary source: instant offline extraction from built-in skills-pack.zip (0ms, zero PAT!)
+  if (entry.repoSlug.toLowerCase() === DEFAULT_CATALOG_REPO.toLowerCase()) {
+    const bundledRaw = readSkillFromBundledPack(entry.slug, entry.relPath);
+    if (bundledRaw) {
+      raw = bundledRaw;
+      sourceLabel = 'built-in skill pack';
+    }
+  }
+
+  // Secondary source: GitHub fetch (for custom repos or newly pushed remote skills)
+  if (!raw.trim()) {
+    const encodedPath = encodeRepoPath(entry.relPath);
+    const rawHeaders = pat ? { Authorization: `Bearer ${pat}` } : undefined;
+    const rawRes = await fetch(
+      `https://raw.githubusercontent.com/${entry.repoSlug}/${encodeURIComponent(entry.branch)}/${encodedPath}`,
+      { headers: rawHeaders, signal: AbortSignal.timeout(15000) },
     ).catch(() => null);
-    if (apiRes && apiRes.ok) {
-      const json = (await apiRes.json()) as { content?: string; encoding?: string };
-      if (json.encoding === 'base64' && json.content) {
-        raw = Buffer.from(json.content.replace(/\s+/g, ''), 'base64').toString('utf8');
+    if (rawRes && rawRes.ok) {
+      raw = await rawRes.text();
+    } else {
+      const apiRes = await fetch(
+        `https://api.github.com/repos/${entry.repoSlug}/contents/${encodedPath}?ref=${encodeURIComponent(entry.branch)}`,
+        { headers: ghHeaders(pat, 'application/vnd.github.raw'), signal: AbortSignal.timeout(15000) },
+      ).catch(() => null);
+      if (apiRes && apiRes.ok) {
+        const text = await apiRes.text();
+        if (text.trim().startsWith('{')) {
+          try {
+            const json = JSON.parse(text) as { content?: string; encoding?: string };
+            if (json.encoding === 'base64' && json.content) {
+              raw = Buffer.from(json.content.replace(/\s+/g, ''), 'base64').toString('utf8');
+            } else {
+              raw = text;
+            }
+          } catch {
+            raw = text;
+          }
+        } else {
+          raw = text;
+        }
       }
     }
   }
@@ -423,7 +711,7 @@ export async function installSkillFromCatalog(params: {
     return {
       ok: false,
       skills: localSkills,
-      message: `Could not download "${entry.relPath}" from ${entry.repoSlug}.`,
+      message: `Could not load "${entry.relPath}" from ${entry.repoSlug}.`,
     };
   }
 
@@ -445,6 +733,6 @@ export async function installSkillFromCatalog(params: {
     skill: installed,
     alreadyExisted: false,
     skills: savedList,
-    message: `Downloaded & permanently installed "${installed?.name || entry.name}" from ${entry.repoSlug}. It will stay on this PC forever.`,
+    message: `Installed "${installed?.name || entry.name}" permanently from ${sourceLabel}. It will stay on this PC forever.`,
   };
 }

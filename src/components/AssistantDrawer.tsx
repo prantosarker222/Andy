@@ -1097,7 +1097,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
             </div>
             <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
               {skills.length} skill(s) stored in global vault (persist across updates & projects)
-              {catalogTotal > 0 ? ` • Catalog: ${catalogTotal} remote` : ''}
+              {catalogTotal > 0 ? ` • Catalog: ${catalogTotal} ready` : ''}
             </div>
 
             <div
@@ -1114,7 +1114,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                 <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                  Skill Catalog (200–500+ on-demand)
+                  Built-in Skill Catalog (3,399+ on-demand)
                 </span>
                 <label
                   style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10, color: 'var(--text-muted)', cursor: 'pointer' }}
@@ -1135,7 +1135,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
                 <input
                   className="input"
                   style={{ flex: 1, height: 26, fontSize: 11 }}
-                  placeholder={settings?.skillsCatalogRepo || settings?.githubRepo || 'owner/skills-repo'}
+                  placeholder={settings?.skillsCatalogRepo || settings?.githubRepo || 'prantosarker222/Andy'}
                   value={catalogRepoInput}
                   onChange={(e) => setCatalogRepoInput(e.target.value)}
                 />

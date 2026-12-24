@@ -629,7 +629,11 @@ export class AnddyStore {
             ? parsed.dailyBudgetUsd
             : 0,
         autoBackupSkillsToGitHub: Boolean(parsed.autoBackupSkillsToGitHub),
-        skillsCatalogRepo: typeof parsed.skillsCatalogRepo === 'string' ? parsed.skillsCatalogRepo.trim() : '',
+        skillsCatalogRepo:
+          typeof parsed.skillsCatalogRepo === 'string' &&
+          parsed.skillsCatalogRepo.trim().toLowerCase() !== 'prantosarker222/andy-skills'
+            ? parsed.skillsCatalogRepo.trim()
+            : 'prantosarker222/Andy',
         autoInstallCatalogSkills: parsed.autoInstallCatalogSkills ?? true,
         lastAppVersion: typeof parsed.lastAppVersion === 'string' ? parsed.lastAppVersion.trim() : undefined,
       };
@@ -704,7 +708,11 @@ export class AnddyStore {
           ? settings.dailyBudgetUsd
           : 0,
       autoBackupSkillsToGitHub: Boolean(settings.autoBackupSkillsToGitHub),
-      skillsCatalogRepo: settings.skillsCatalogRepo?.trim() || '',
+      skillsCatalogRepo:
+        settings.skillsCatalogRepo?.trim() &&
+        settings.skillsCatalogRepo.trim().toLowerCase() !== 'prantosarker222/andy-skills'
+          ? settings.skillsCatalogRepo.trim()
+          : 'prantosarker222/Andy',
       autoInstallCatalogSkills: settings.autoInstallCatalogSkills ?? true,
       lastAppVersion: settings.lastAppVersion?.trim() || undefined,
       profiles: settings.profiles.map((p) => ({

@@ -269,6 +269,8 @@ export interface RemoteCatalogSkill {
   slug: string;
   name: string;
   description: string;
+  category?: string;
+  priority?: number;
   tags?: string[];
   relPath: string;
   repoSlug: string;
@@ -284,6 +286,7 @@ export interface SkillCatalogState {
   syncedAt: number;
   totalCount: number;
   entries: RemoteCatalogSkill[];
+  source?: 'bundled' | 'github' | 'cache';
   fromCache?: boolean;
   error?: string;
 }
