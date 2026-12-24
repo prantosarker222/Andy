@@ -1117,6 +1117,17 @@ export function initAndroidBridge() {
         const next = writeJson('skills', [item, ...list]);
         return { imported: 1, skills: next, message: `Imported skill "${item.name}".` };
       },
+      backupToGitHub: async () => ({
+        ok: false,
+        committedFiles: 0,
+        message: 'GitHub skills backup is available on the Windows desktop app.',
+      }),
+      restoreFromGitHub: async () => ({
+        ok: false,
+        restoredCount: 0,
+        skills: readJson<SkillItem[]>('skills', []),
+        message: 'GitHub skills restore is available on the Windows desktop app.',
+      }),
     },
     brain: {
       listMemories: async () => readJson<MemoryFact[]>('memories', []),
@@ -1280,14 +1291,14 @@ export function initAndroidBridge() {
       delete: async () => [],
     },
     app: {
-      getVersion: async () => '1.3.5',
+      getVersion: async () => '1.3.6',
       checkForUpdate: async () => ({
         hasUpdate: false,
-        currentVersion: '1.3.5',
-        latestVersion: '1.3.5',
+        currentVersion: '1.3.6',
+        latestVersion: '1.3.6',
         releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
       }),
-      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.3.5' }),
+      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.3.6' }),
       downloadAndInstallUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       installDownloadedUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       onUpdateProgress: () => () => {},

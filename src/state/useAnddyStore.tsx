@@ -180,6 +180,8 @@ interface AnddyContextValue {
     repoOrUrl: string,
     specificPath?: string,
   ) => Promise<{ imported: number; skills: SkillItem[]; message: string }>;
+  backupSkillsToGitHub: () => Promise<{ ok: boolean; committedFiles: number; repoSlug?: string; message: string }>;
+  restoreSkillsFromGitHub: () => Promise<{ ok: boolean; restoredCount: number; skills: SkillItem[]; message: string }>;
 
   addMemory: (category: MemoryCategory, content: string, tags?: string[]) => Promise<void>;
   deleteMemory: (id: string) => Promise<void>;
@@ -989,6 +991,16 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return res;
   }, []);
 
+  const backupSkillsToGitHub = useCallback(async () => {
+    return window.anddy.skills.backupToGitHub();
+  }, []);
+
+  const restoreSkillsFromGitHub = useCallback(async () => {
+    const res = await window.anddy.skills.restoreFromGitHub();
+    if (res.ok) setSkills(res.skills);
+    return res;
+  }, []);
+
   const addMemory = useCallback(async (category: MemoryCategory, content: string, tags?: string[]) => {
     setMemories(await window.anddy.brain.addMemory(category, content, tags));
   }, []);
@@ -1420,6 +1432,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         toggleSkill,
         deleteSkill,
         importSkillsFromGitHub,
+        backupSkillsToGitHub,
+        restoreSkillsFromGitHub,
         addMemory,
         deleteMemory,
         reflectOnActiveChat,

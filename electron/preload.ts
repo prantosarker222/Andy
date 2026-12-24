@@ -117,6 +117,8 @@ const api: AnddyApi = {
     delete: (id: string) => ipcRenderer.invoke('skills:delete', id),
     importFromGitHub: (repoOrUrl: string, specificPath?: string) =>
       ipcRenderer.invoke('skills:importFromGitHub', repoOrUrl, specificPath),
+    backupToGitHub: () => ipcRenderer.invoke('skills:backupToGitHub'),
+    restoreFromGitHub: () => ipcRenderer.invoke('skills:restoreFromGitHub'),
   },
   brain: {
     listMemories: () => ipcRenderer.invoke('brain:listMemories'),

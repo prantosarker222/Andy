@@ -33,6 +33,7 @@ import {
   importSkillsFromGitHub,
   inspectGitHubRepo,
 } from '../github/githubInspector';
+import { backupSkillsToGitHub } from '../github/skillsBackup';
 import { getGitSandboxStatus, startGitSandbox } from '../github/gitSandbox';
 import { streamCompletion } from '../llm/client';
 import {
@@ -397,7 +398,7 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
   {
     name: 'import_github_skills',
     description:
-      'Download and permanently integrate SKILL.md skill(s) (or README knowledge) from a GitHub repo or skill URL into Andy.',
+      'Download and permanently integrate skills into Andy’s global persistent vault from ANY GitHub repo URL (auto-discovers SKILL.md, commands/*.md, rules/*.md, agents/*.md, prompts/*.md, workflows/*.md, AGENTS.md, CLAUDE.md, GEMINI.md, .cursorrules, or README.md). Use whenever the user shares a GitHub link and asks Andy to install/learn/self-improve from it.',
     parameters: {
       type: 'object',
       properties: {
@@ -3067,21 +3068,32 @@ ${transcript}`;
       }
 
       case 'inspect_github_repo': {
-        const info = await inspectGitHubRepo(String(args.repoOrUrl ?? ''));
+        const s = await this.deps.store.getSettings();
+        const info = await inspectGitHubRepo(String(args.repoOrUrl ?? ''), s.githubPat);
         activity.status = 'completed';
         activity.result = JSON.stringify(info, null, 2);
         return;
       }
 
       case 'import_github_skills': {
+        const s = await this.deps.store.getSettings();
         const res = await importSkillsFromGitHub(
           String(args.repoOrUrl ?? ''),
           this.deps.store,
           typeof args.specificPath === 'string' ? args.specificPath : undefined,
+          s.githubPat,
         );
         this.deps.emit({ type: 'skills_updated', skills: res.skills });
+        let backupNote = '';
+        if (res.imported > 0 && s.autoBackupSkillsToGitHub && s.githubPat?.trim()) {
+          const bk = await backupSkillsToGitHub({ store: this.deps.store }).catch((e) => ({
+            ok: false,
+            message: e instanceof Error ? e.message : String(e),
+          }));
+          backupNote = `\n[GitHub Backup]: ${bk.message}`;
+        }
         activity.status = 'completed';
-        activity.result = res.message;
+        activity.result = `${res.message}\nSaved permanently in Andy's global skills vault (persists across projects and version updates).${backupNote}`;
         return;
       }
 
@@ -3144,8 +3156,17 @@ ${transcript}`;
           enabled: true,
         });
         this.deps.emit({ type: 'skills_updated', skills });
+        const s = await this.deps.store.getSettings();
+        let backupNote = '';
+        if (s.autoBackupSkillsToGitHub && s.githubPat?.trim()) {
+          const bk = await backupSkillsToGitHub({ store: this.deps.store }).catch((e) => ({
+            ok: false,
+            message: e instanceof Error ? e.message : String(e),
+          }));
+          backupNote = ` [GitHub Backup: ${bk.message}]`;
+        }
         activity.status = 'completed';
-        activity.result = `Saved skill "${name}" permanently.`;
+        activity.result = `Saved skill "${name}" permanently to Andy's global vault.${backupNote}`;
         return;
       }
 

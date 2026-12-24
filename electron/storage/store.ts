@@ -624,6 +624,8 @@ export class AnddyStore {
           typeof parsed.dailyBudgetUsd === 'number' && parsed.dailyBudgetUsd >= 0
             ? parsed.dailyBudgetUsd
             : 0,
+        autoBackupSkillsToGitHub: Boolean(parsed.autoBackupSkillsToGitHub),
+        lastAppVersion: typeof parsed.lastAppVersion === 'string' ? parsed.lastAppVersion.trim() : undefined,
       };
     } catch {
       const initial = structuredClone(DEFAULT_SETTINGS);
@@ -695,6 +697,8 @@ export class AnddyStore {
         typeof settings.dailyBudgetUsd === 'number' && settings.dailyBudgetUsd >= 0
           ? settings.dailyBudgetUsd
           : 0,
+      autoBackupSkillsToGitHub: Boolean(settings.autoBackupSkillsToGitHub),
+      lastAppVersion: settings.lastAppVersion?.trim() || undefined,
       profiles: settings.profiles.map((p) => ({
         ...p,
         apiKey: sanitizeApiKey(p.apiKey || ''),
@@ -1007,21 +1011,142 @@ export class AnddyStore {
     return this.writeNotes(notes.filter((n) => n.id !== id));
   }
 
-  // --- Skills (SKILL.md) ---
-  async listSkills(): Promise<SkillItem[]> {
-    await this.ensureDirs();
+  // --- Global Vault & Upgrade Safety Helpers ---
+  private get globalSkillsPath(): string {
+    return path.join(this.globalBaseDir, 'skills.json');
+  }
+
+  private get globalSkillsDir(): string {
+    return path.join(this.globalBaseDir, 'skills');
+  }
+
+  private isProjectScoped(): boolean {
+    return path.resolve(this.baseDir).toLowerCase() !== path.resolve(this.globalBaseDir).toLowerCase();
+  }
+
+  private mergeSkillLists(a: SkillItem[], b: SkillItem[]): SkillItem[] {
+    const bySlug = new Map<string, SkillItem>();
+    for (const s of [...a, ...b]) {
+      if (!s || !s.slug) continue;
+      const key = s.slug.toLowerCase();
+      const prev = bySlug.get(key);
+      if (!prev || (s.updatedAt ?? 0) > (prev.updatedAt ?? 0)) {
+        bySlug.set(key, s);
+      }
+    }
+    return Array.from(bySlug.values()).sort((x, y) => (y.updatedAt ?? 0) - (x.updatedAt ?? 0));
+  }
+
+  private async readJsonArrayFile<T>(filePath: string): Promise<T[]> {
     try {
-      const raw = await fs.readFile(this.skillsPath, 'utf8');
-      return JSON.parse(raw) as SkillItem[];
+      const raw = await fs.readFile(filePath, 'utf8');
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as T[]) : [];
     } catch {
       return [];
     }
   }
 
+  /**
+   * Automatically creates a lightweight safety snapshot of settings, global skills,
+   * memories, and global chats whenever the app launches on a new version.
+   * Ensures updates/reinstalls can never lose user chats or learned skills.
+   */
+  async ensureUpgradeSafetySnapshot(currentVersion: string): Promise<{ snapshotCreated: boolean; snapshotDir?: string }> {
+    await this.ensureDirs();
+    const settings = await this.getSettings();
+    const prevVersion = settings.lastAppVersion?.trim() || '';
+    if (prevVersion === currentVersion) {
+      return { snapshotCreated: false };
+    }
+
+    const backupsRoot = path.join(this.globalBaseDir, 'backups');
+    const safePrev = (prevVersion || 'initial').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const snapshotDir = path.join(backupsRoot, `pre-${currentVersion}-from-${safePrev}-${Date.now()}`);
+    let copiedAnything = false;
+
+    try {
+      await fs.mkdir(snapshotDir, { recursive: true });
+      const filesToCopy = ['settings.json', 'skills.json', 'brain-memories.json', 'MEMORY.md'];
+      for (const name of filesToCopy) {
+        const src = path.join(this.globalBaseDir, name);
+        const exists = await fs.access(src).then(() => true).catch(() => false);
+        if (exists) {
+          await fs.copyFile(src, path.join(snapshotDir, name));
+          copiedAnything = true;
+        }
+      }
+      // Snapshot global chats directory if present
+      const globalChatsDir = path.join(this.globalBaseDir, 'chats');
+      const hasChats = await fs.access(globalChatsDir).then(() => true).catch(() => false);
+      if (hasChats) {
+        await fs.cp(globalChatsDir, path.join(snapshotDir, 'chats'), { recursive: true, force: false });
+        copiedAnything = true;
+      }
+      // Also snapshot active project skills if working in a custom folder
+      if (this.isProjectScoped()) {
+        const projSkills = await this.readJsonArrayFile<SkillItem>(this.skillsPath);
+        if (projSkills.length > 0) {
+          const globalSkills = await this.readJsonArrayFile<SkillItem>(this.globalSkillsPath);
+          const merged = this.mergeSkillLists(globalSkills, projSkills);
+          await this.writeFileAtomic(this.globalSkillsPath, JSON.stringify(merged, null, 2));
+        }
+      }
+      if (!copiedAnything) {
+        await fs.rm(snapshotDir, { recursive: true, force: true }).catch(() => {});
+      } else {
+        // Keep only the latest 5 upgrade snapshots
+        const entries = await fs.readdir(backupsRoot, { withFileTypes: true }).catch(() => []);
+        const dirs = entries
+          .filter((e) => e.isDirectory() && e.name.startsWith('pre-'))
+          .map((e) => e.name)
+          .sort()
+          .reverse();
+        for (const oldDir of dirs.slice(5)) {
+          await fs.rm(path.join(backupsRoot, oldDir), { recursive: true, force: true }).catch(() => {});
+        }
+      }
+    } catch {
+      // Never block startup on snapshot failure
+    }
+
+    await this.saveSettings({ ...settings, lastAppVersion: currentVersion });
+    return { snapshotCreated: copiedAnything, snapshotDir: copiedAnything ? snapshotDir : undefined };
+  }
+
+  // --- Skills (SKILL.md) — Dual-synced Global Vault + Active Project ---
+  async listSkills(): Promise<SkillItem[]> {
+    await this.ensureDirs();
+    const globalSkills = await this.readJsonArrayFile<SkillItem>(this.globalSkillsPath);
+    if (!this.isProjectScoped()) {
+      return globalSkills.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    }
+    const projectSkills = await this.readJsonArrayFile<SkillItem>(this.skillsPath);
+    const merged = this.mergeSkillLists(globalSkills, projectSkills);
+    // Keep both stores converged if either had newer/additional skills
+    if (merged.length !== projectSkills.length) {
+      await this.writeFileAtomic(this.skillsPath, JSON.stringify(merged, null, 2));
+    }
+    if (merged.length !== globalSkills.length) {
+      await this.writeFileAtomic(this.globalSkillsPath, JSON.stringify(merged, null, 2));
+    }
+    return merged;
+  }
+
   private async writeSkills(skills: SkillItem[]): Promise<SkillItem[]> {
     await this.ensureDirs();
     await this.writeFileAtomic(this.skillsPath, JSON.stringify(skills, null, 2));
+    if (this.isProjectScoped()) {
+      await this.writeFileAtomic(this.globalSkillsPath, JSON.stringify(skills, null, 2));
+    }
     return skills;
+  }
+
+  private async writeSkillMarkdown(baseSkillsDir: string, item: SkillItem): Promise<void> {
+    const skillFolder = path.join(baseSkillsDir, item.slug);
+    await fs.mkdir(skillFolder, { recursive: true });
+    const md = `---\nname: ${item.name}\ndescription: ${item.description}\n---\n\n${item.content}\n`;
+    await this.writeFileAtomic(path.join(skillFolder, 'SKILL.md'), md);
   }
 
   private makeSlug(raw: string): string {
@@ -1082,10 +1207,10 @@ export class AnddyStore {
     }
 
     await this.writeSkills(next);
-    const skillFolder = path.join(this.skillsDir, item.slug);
-    await fs.mkdir(skillFolder, { recursive: true });
-    const md = `---\nname: ${item.name}\ndescription: ${item.description}\n---\n\n${item.content}\n`;
-    await fs.writeFile(path.join(skillFolder, 'SKILL.md'), md, 'utf8');
+    await this.writeSkillMarkdown(this.skillsDir, item);
+    if (this.isProjectScoped()) {
+      await this.writeSkillMarkdown(this.globalSkillsDir, item);
+    }
     return next;
   }
 
@@ -1107,6 +1232,9 @@ export class AnddyStore {
     const next = await this.writeSkills(skills.filter((s) => s.id !== id));
     if (target) {
       await fs.rm(path.join(this.skillsDir, target.slug), { recursive: true, force: true });
+      if (this.isProjectScoped()) {
+        await fs.rm(path.join(this.globalSkillsDir, target.slug), { recursive: true, force: true });
+      }
     }
     return next;
   }

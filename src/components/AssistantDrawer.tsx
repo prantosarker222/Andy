@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   CheckSquare,
   Clock,
+  CloudDownload,
+  CloudUpload,
   Cpu,
   Download,
   File,
@@ -73,6 +75,8 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     toggleSkill,
     deleteSkill,
     importSkillsFromGitHub,
+    backupSkillsToGitHub,
+    restoreSkillsFromGitHub,
     memories,
     addMemory,
     deleteMemory,
@@ -169,6 +173,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
   // Skills state
   const [ghUrl, setGhUrl] = useState('');
   const [importingGh, setImportingGh] = useState(false);
+  const [syncingSkillsGh, setSyncingSkillsGh] = useState<'backup' | 'restore' | null>(null);
   const [skillMsg, setSkillMsg] = useState('');
   const [editingSkill, setEditingSkill] = useState<{
     id?: string;
@@ -311,6 +316,34 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
       setSkillMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setImportingGh(false);
+    }
+  };
+
+  const handleBackupSkillsGh = async () => {
+    if (syncingSkillsGh) return;
+    setSyncingSkillsGh('backup');
+    setSkillMsg('');
+    try {
+      const res = await backupSkillsToGitHub();
+      setSkillMsg(res.message);
+    } catch (err) {
+      setSkillMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncingSkillsGh(null);
+    }
+  };
+
+  const handleRestoreSkillsGh = async () => {
+    if (syncingSkillsGh) return;
+    setSyncingSkillsGh('restore');
+    setSkillMsg('');
+    try {
+      const res = await restoreSkillsFromGitHub();
+      setSkillMsg(res.message);
+    } catch (err) {
+      setSkillMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncingSkillsGh(null);
     }
   };
 
@@ -930,6 +963,56 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
                 <Plus size={13} />
               </button>
             </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ height: 26, fontSize: 11, padding: '0 8px' }}
+                  disabled={Boolean(syncingSkillsGh)}
+                  title={`Backup all ${skills.length} skill(s) to GitHub (andy-skills-backup/)`}
+                  onClick={() => void handleBackupSkillsGh()}
+                >
+                  {syncingSkillsGh === 'backup' ? <Loader2 size={11} className="spin" /> : <CloudUpload size={11} />}
+                  <span style={{ marginLeft: 4 }}>Backup</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ height: 26, fontSize: 11, padding: '0 8px' }}
+                  disabled={Boolean(syncingSkillsGh)}
+                  title="Restore & merge skills from GitHub (andy-skills-backup/)"
+                  onClick={() => void handleRestoreSkillsGh()}
+                >
+                  {syncingSkillsGh === 'restore' ? <Loader2 size={11} className="spin" /> : <CloudDownload size={11} />}
+                  <span style={{ marginLeft: 4 }}>Restore</span>
+                </button>
+              </div>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  fontSize: 10.5,
+                  color: 'var(--text-muted)',
+                  cursor: 'pointer',
+                }}
+                title="Automatically back up newly installed skills to your GitHub repo"
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings?.autoBackupSkillsToGitHub)}
+                  onChange={(e) => {
+                    if (!settings) return;
+                    void saveSettings({ ...settings, autoBackupSkillsToGitHub: e.target.checked });
+                  }}
+                />
+                Auto-backup
+              </label>
+            </div>
+            <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+              {skills.length} skill(s) stored in global vault (persist across updates & projects)
+            </div>
             {skillMsg && <div style={{ fontSize: 11.5, color: 'var(--teal)' }}>{skillMsg}</div>}
           </form>
 
@@ -1032,6 +1115,21 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
                   </div>
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 4 }}>{sk.description}</div>
+                {sk.sourceUrl && (
+                  <div
+                    style={{
+                      fontSize: 10,
+                      color: 'var(--teal)',
+                      marginTop: 4,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                    title={sk.sourceUrl}
+                  >
+                    Source: {sk.sourceUrl.replace(/^https?:\/\/github\.com\//i, '')}
+                  </div>
+                )}
               </div>
             ))}
           </div>

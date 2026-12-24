@@ -66,18 +66,48 @@ export function parseGitHubUrl(input: string): ParsedGitHubTarget {
   return { owner, repo };
 }
 
-function ghHeaders(): Record<string, string> {
-  return {
+function ghHeaders(pat?: string): Record<string, string> {
+  const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'Andy-Agent/0.5',
+    'User-Agent': 'Andy-Agent/1.3.6',
   };
+  if (pat?.trim()) {
+    headers.Authorization = `Bearer ${pat.trim()}`;
+  }
+  return headers;
 }
 
-export async function inspectGitHubRepo(input: string): Promise<GitHubRepoInspection> {
+function encodeRepoPath(relPath: string): string {
+  return relPath.split('/').map(encodeURIComponent).join('/');
+}
+
+const SKILL_ROOT_DOCS = new Set([
+  'agents.md',
+  'claude.md',
+  'gemini.md',
+  '.cursorrules',
+  'system_prompt.md',
+  'instructions.md',
+  '.github/copilot-instructions.md',
+]);
+
+function isDiscoverableSkillFile(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  if (/(^|\/)skill\.md$/i.test(lower)) return true;
+  if (SKILL_ROOT_DOCS.has(lower)) return true;
+  if (/(^|\/)(commands|rules|agents|prompts|workflows|skills)\/[^/]+\.md$/i.test(lower)) {
+    // Skip directory index READMEs inside those folders
+    if (/(^|\/)readme\.md$/i.test(lower)) return false;
+    return true;
+  }
+  return false;
+}
+
+export async function inspectGitHubRepo(input: string, pat?: string): Promise<GitHubRepoInspection> {
   const target = parseGitHubUrl(input);
   const apiBase = `https://api.github.com/repos/${target.owner}/${target.repo}`;
 
-  const metaRes = await fetch(apiBase, { headers: ghHeaders(), signal: AbortSignal.timeout(15000) });
+  const metaRes = await fetch(apiBase, { headers: ghHeaders(pat), signal: AbortSignal.timeout(15000) });
   if (!metaRes.ok) {
     const errText = await metaRes.text().catch(() => metaRes.statusText);
     throw new Error(`GitHub API error (${metaRes.status}): ${errText}`);
@@ -99,7 +129,7 @@ export async function inspectGitHubRepo(input: string): Promise<GitHubRepoInspec
   let hasRequirementsTxt = false;
 
   const treeRes = await fetch(`${apiBase}/git/trees/${encodeURIComponent(branch)}?recursive=1`, {
-    headers: ghHeaders(),
+    headers: ghHeaders(pat),
     signal: AbortSignal.timeout(15000),
   }).catch(() => null);
 
@@ -115,19 +145,25 @@ export async function inspectGitHubRepo(input: string): Promise<GitHubRepoInspec
     hasRequirementsTxt = items.some((i) => i.path === 'requirements.txt');
 
     const sub = target.subpath ? target.subpath.toLowerCase() : '';
-    skillFiles = items
-      .filter((i) => i.type === 'blob' && /(^|\/)SKILL\.md$/i.test(i.path))
-      .map((i) => i.path)
+    const allBlobs = items.filter((i) => i.type === 'blob').map((i) => i.path);
+    const exactSkills = allBlobs
+      .filter((p) => /(^|\/)SKILL\.md$/i.test(p))
       .filter((p) => !sub || p.toLowerCase().startsWith(sub));
+    const discovered = allBlobs
+      .filter((p) => isDiscoverableSkillFile(p))
+      .filter((p) => !sub || p.toLowerCase().startsWith(sub));
+    // Prefer SKILL.md first, then additional agent/rule/prompt/command markdown files
+    skillFiles = exactSkills.length > 0 ? exactSkills : discovered;
   }
 
   let readmePreview = '';
+  const readmeHeaders = pat?.trim() ? { Authorization: `Bearer ${pat.trim()}` } : undefined;
   const readmeRes = await fetch(
     `https://raw.githubusercontent.com/${target.owner}/${target.repo}/${encodeURIComponent(branch)}/README.md`,
-    { signal: AbortSignal.timeout(10000) },
+    { headers: readmeHeaders, signal: AbortSignal.timeout(10000) },
   ).catch(() => null);
   if (readmeRes && readmeRes.ok) {
-    readmePreview = (await readmeRes.text()).slice(0, 3000);
+    readmePreview = (await readmeRes.text()).slice(0, 12000);
   }
 
   return {
@@ -146,7 +182,10 @@ export async function inspectGitHubRepo(input: string): Promise<GitHubRepoInspec
   };
 }
 
-function parseSkillFrontmatter(raw: string, fallbackName: string): { name: string; description: string; content: string } {
+export function parseSkillFrontmatter(
+  raw: string,
+  fallbackName: string,
+): { name: string; description: string; content: string } {
   const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (!fmMatch) {
     return {
@@ -170,27 +209,35 @@ export async function importSkillsFromGitHub(
   input: string,
   store: AnddyStore,
   specificPath?: string,
+  pat?: string,
 ): Promise<{ imported: number; skills: SkillItem[]; message: string }> {
+  const settings = await store.getSettings().catch(() => null);
+  const authPat = pat ?? settings?.githubPat;
   const target = parseGitHubUrl(input);
-  const inspection = await inspectGitHubRepo(input);
+  const inspection = await inspectGitHubRepo(input, authPat);
   const branch = target.branch || inspection.defaultBranch;
 
+  const MAX_IMPORT_PER_REPO = 50;
+  let totalAvailable = 0;
   let candidates: string[] = [];
   if (specificPath) {
     candidates = [specificPath];
+    totalAvailable = 1;
   } else if (target.isBlob && target.subpath) {
     candidates = [target.subpath];
+    totalAvailable = 1;
   } else {
-    candidates = inspection.skillFiles.slice(0, 20);
+    totalAvailable = inspection.skillFiles.length;
+    candidates = inspection.skillFiles.slice(0, MAX_IMPORT_PER_REPO);
   }
 
   if (candidates.length === 0) {
-    // Fallback: import README.md as a reference skill if the repo has no SKILL.md files
+    // Fallback: import README.md as a reference skill if the repo has no skill/rule markdown files
     if (!inspection.readmePreview) {
       return {
         imported: 0,
         skills: await store.listSkills(),
-        message: `No SKILL.md files or README.md found in ${inspection.fullName}.`,
+        message: `No SKILL.md, rule/prompt markdown, or README.md found in ${inspection.fullName}.`,
       };
     }
     const skills = await store.saveSkill({
@@ -204,21 +251,42 @@ export async function importSkillsFromGitHub(
     return {
       imported: 1,
       skills,
-      message: `No SKILL.md found; saved ${inspection.fullName} README overview as a skill.`,
+      message: `No SKILL.md found; learned ${inspection.fullName} README overview as a skill.`,
     };
   }
 
+  const rawHeaders = authPat?.trim() ? { Authorization: `Bearer ${authPat.trim()}` } : undefined;
   let imported = 0;
   for (const relPath of candidates) {
-    const rawUrl = `https://raw.githubusercontent.com/${target.owner}/${target.repo}/${encodeURIComponent(branch)}/${relPath}`;
-    const res = await fetch(rawUrl, { signal: AbortSignal.timeout(12000) });
-    if (!res.ok) continue;
-    const raw = await res.text();
+    const encodedPath = encodeRepoPath(relPath);
+    const rawUrl = `https://raw.githubusercontent.com/${target.owner}/${target.repo}/${encodeURIComponent(branch)}/${encodedPath}`;
+    let res = await fetch(rawUrl, { headers: rawHeaders, signal: AbortSignal.timeout(12000) }).catch(() => null);
+    let raw = '';
+    if (res && res.ok) {
+      raw = await res.text();
+    } else if (authPat?.trim()) {
+      // Fallback to GitHub Contents API for private repos
+      const apiRes = await fetch(
+        `https://api.github.com/repos/${target.owner}/${target.repo}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`,
+        { headers: ghHeaders(authPat), signal: AbortSignal.timeout(12000) },
+      ).catch(() => null);
+      if (apiRes && apiRes.ok) {
+        const json = (await apiRes.json()) as { content?: string; encoding?: string };
+        if (json.encoding === 'base64' && json.content) {
+          raw = Buffer.from(json.content.replace(/\s+/g, ''), 'base64').toString('utf8');
+        }
+      }
+    }
+    if (!raw.trim()) continue;
     const parts = relPath.split('/');
-    const folderName = parts.length >= 2 ? parts[parts.length - 2] : target.repo;
-    const parsed = parseSkillFrontmatter(raw, folderName);
+    const fileName = parts[parts.length - 1];
+    const isGenericSkillMd = /^skill\.md$/i.test(fileName);
+    const fallbackSlug = isGenericSkillMd && parts.length >= 2
+      ? parts[parts.length - 2]
+      : `${target.repo}-${fileName.replace(/\.(md|txt)$/i, '')}`;
+    const parsed = parseSkillFrontmatter(raw, fallbackSlug);
     await store.saveSkill({
-      slug: folderName,
+      slug: fallbackSlug,
       name: parsed.name,
       description: parsed.description,
       content: parsed.content,
@@ -229,10 +297,11 @@ export async function importSkillsFromGitHub(
   }
 
   const skills = await store.listSkills();
+  const capNote = totalAvailable > MAX_IMPORT_PER_REPO ? ` (first ${MAX_IMPORT_PER_REPO} of ${totalAvailable})` : '';
   return {
     imported,
     skills,
-    message: `Imported ${imported} skill(s) from ${inspection.fullName}.`,
+    message: `Imported ${imported} skill(s) from ${inspection.fullName}${capNote}.`,
   };
 }
 

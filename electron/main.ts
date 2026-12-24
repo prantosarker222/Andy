@@ -48,6 +48,7 @@ import { TelegramBotService } from './companion/telegramBot';
 import { discardGitSandbox, getGitSandboxStatus, mergeGitSandbox, startGitSandbox } from './github/gitSandbox';
 import { getGitWorkspaceStatus, syncWorkspaceToGitHub } from './github/gitSync';
 import { importSkillsFromGitHub } from './github/githubInspector';
+import { backupSkillsToGitHub, restoreSkillsFromGitHub } from './github/skillsBackup';
 import { listModels, testConnection } from './llm/client';
 import { countPoolByRole, probeModelPoolHealth, syncModelPoolFromProfile } from './llm/modelPool';
 import { discoverLocalModels } from './llm/localDiscovery';
@@ -1053,9 +1054,20 @@ function registerIpc() {
   );
   ipcMain.handle('skills:toggle', (_e, id: string) => store.toggleSkill(id));
   ipcMain.handle('skills:delete', (_e, id: string) => store.deleteSkill(id));
-  ipcMain.handle('skills:importFromGitHub', (_e, repoOrUrl: string, specificPath?: string) =>
-    importSkillsFromGitHub(repoOrUrl, store, specificPath),
-  );
+  ipcMain.handle('skills:importFromGitHub', async (_e, repoOrUrl: string, specificPath?: string) => {
+    const s = await store.getSettings();
+    const res = await importSkillsFromGitHub(repoOrUrl, store, specificPath, s.githubPat);
+    if (res.imported > 0 && s.autoBackupSkillsToGitHub && s.githubPat?.trim()) {
+      const bk = await backupSkillsToGitHub({ store }).catch((err) => ({
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      }));
+      return { ...res, message: `${res.message} • Backup: ${bk.message}` };
+    }
+    return res;
+  });
+  ipcMain.handle('skills:backupToGitHub', () => backupSkillsToGitHub({ store }));
+  ipcMain.handle('skills:restoreFromGitHub', () => restoreSkillsFromGitHub({ store }));
 
   ipcMain.handle('brain:listMemories', () => store.listMemories());
   ipcMain.handle('brain:addMemory', (_e, category: MemoryCategory, content: string, tags?: string[]) =>
@@ -1481,6 +1493,7 @@ void app.whenReady().then(async () => {
 
   const userDataDir = app.getPath('userData');
   store = new AnddyStore(userDataDir, safeStorage);
+  await store.ensureUpgradeSafetySnapshot(app.getVersion()).catch(() => {});
   browserController = new WebBrowserController(userDataDir, {
     onEnsureSidebarOpen: (url) => sendToRenderer('browser:openUrl', url || 'https://duckduckgo.com'),
   });

@@ -627,6 +627,8 @@ export interface AnddySettings {
   fontSizePx?: number;
   chatWallpaper?: string;
   dailyBudgetUsd?: number;
+  autoBackupSkillsToGitHub?: boolean;
+  lastAppVersion?: string;
 }
 
 export type UpdatePhase =
@@ -1047,6 +1049,8 @@ export interface AnddyApi {
       repoOrUrl: string,
       specificPath?: string,
     ) => Promise<{ imported: number; skills: SkillItem[]; message: string }>;
+    backupToGitHub: () => Promise<{ ok: boolean; committedFiles: number; repoSlug?: string; message: string }>;
+    restoreFromGitHub: () => Promise<{ ok: boolean; restoredCount: number; skills: SkillItem[]; message: string }>;
   };
   brain: {
     listMemories: () => Promise<MemoryFact[]>;
