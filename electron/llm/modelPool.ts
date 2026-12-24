@@ -155,17 +155,288 @@ export function buildProfileFromPoolEntry(
   const source =
     allProfiles.find((p) => p.id === entry.sourceProfileId) ??
     allProfiles.find((p) => p.baseUrl.trim().toLowerCase() === entry.baseUrl.trim().toLowerCase() && p.apiKey.trim()) ??
+    allProfiles.find((p) => p.baseUrl.toLowerCase().includes('nvidia.com') && entry.baseUrl.toLowerCase().includes('nvidia.com') && p.apiKey.trim()) ??
     fallback;
+  const isNvidiaImage = entry.role === 'image' && entry.baseUrl.toLowerCase().includes('nvidia.com');
   return {
     ...source,
     id: `pool:${entry.id}`,
     name: `${entry.id.split('/').pop() || entry.id} [${entry.role}]`,
-    protocol: entry.protocol,
-    baseUrl: entry.baseUrl,
+    protocol: isNvidiaImage ? 'openai-compatible' : entry.protocol,
+    baseUrl: isNvidiaImage ? 'https://ai.api.nvidia.com/v1/genai' : entry.baseUrl,
     model: entry.id,
     capability: entry.role === 'vision' ? 'vision' : entry.role === 'image' ? 'image' : 'text',
     extraBody: entry.role === 'reasoning' ? source.extraBody : undefined,
   };
+}
+
+const VALID_ROLE_KEYWORDS = new Set<ModelRole>(['reasoning', 'coder', 'vision', 'image', 'fast', 'general', 'embed']);
+
+function hasProfileCredentials(p: ModelProfile): boolean {
+  return Boolean(p.apiKey?.trim()) || p.baseUrl.includes('localhost') || p.baseUrl.includes('127.0.0.1');
+}
+
+function inferRoleFromHint(hint?: string): ModelRole | undefined {
+  if (!hint) return undefined;
+  const h = hint.trim().toLowerCase();
+  if (VALID_ROLE_KEYWORDS.has(h as ModelRole)) return h as ModelRole;
+  if (/(flux|sdxl|stable-diffusion|imagen|dall-e|image\s*gen|\bimg\b|image)/i.test(h)) return 'image';
+  if (/(coder|codestral|starcoder|devstral|coding|engineer|programmer|\bcode\b)/i.test(h)) return 'coder';
+  if (/(vision|vlm|ocr|screenshot|pixtral|llava|neva)/i.test(h)) return 'vision';
+  if (/(reason|deepseek-r1|architect|planner|plan|critic|review|thinking|ultra)/i.test(h)) return 'reasoning';
+  if (/(fast|mini|flash|nano|quick|research)/i.test(h)) return 'fast';
+  return undefined;
+}
+
+function rankPoolCandidates(
+  candidates: ModelPoolEntry[],
+  priorityIds: string[],
+): ModelPoolEntry[] {
+  return [...candidates].sort((a, b) => {
+    const pa = priorityIds.indexOf(a.id);
+    const pb = priorityIds.indexOf(b.id);
+    if (pa !== -1 || pb !== -1) return (pa === -1 ? 999 : pa) - (pb === -1 ? 999 : pb);
+    const ha = a.healthStatus === 'live' ? 0 : a.healthStatus === 'rate_limited' ? 2 : 1;
+    const hb = b.healthStatus === 'live' ? 0 : b.healthStatus === 'rate_limited' ? 2 : 1;
+    if (ha !== hb) return ha - hb;
+    return (a.latencyMs ?? 99999) - (b.latencyMs ?? 99999);
+  });
+}
+
+export function resolveModelProfileByHint(params: {
+  hint?: string;
+  preferredRole?: ModelRole;
+  allProfiles: ModelProfile[];
+  pool: ModelPoolEntry[];
+  activeProfile: ModelProfile;
+  priorityIds?: string[];
+  cooldownMap?: Map<string, number>;
+  excludeModels?: Set<string>;
+}): ModelProfile | null {
+  const { hint, allProfiles, pool, activeProfile, cooldownMap, excludeModels } = params;
+  const priorityIds = params.priorityIds ?? [];
+  const normHint = (hint || '').trim().toLowerCase();
+  const effectiveRole = params.preferredRole ?? inferRoleFromHint(normHint);
+  const now = Date.now();
+
+  const isAllowed = (modelId: string) => {
+    const low = modelId.toLowerCase();
+    if (excludeModels?.has(low)) return false;
+    const cd = cooldownMap?.get(low) ?? 0;
+    return cd <= now;
+  };
+
+  // 1. Direct match inside configured settings.profiles
+  if (normHint) {
+    const profMatches = allProfiles.filter(
+      (p) =>
+        hasProfileCredentials(p) &&
+        isAllowed(p.model) &&
+        (p.name.toLowerCase().includes(normHint) || p.model.toLowerCase().includes(normHint)),
+    );
+    if (profMatches[0]) return profMatches[0];
+  }
+
+  // 2. Direct match inside synced modelPool (by exact/substring id or role keyword)
+  if (normHint && pool.length > 0) {
+    const directPool = pool.filter(
+      (e) =>
+        e.healthStatus !== 'no_access' &&
+        isAllowed(e.id) &&
+        (e.id.toLowerCase() === normHint || e.id.toLowerCase().includes(normHint)),
+    );
+    const rankedDirect = rankPoolCandidates(directPool, priorityIds);
+    if (rankedDirect[0]) {
+      return buildProfileFromPoolEntry(rankedDirect[0], allProfiles, activeProfile);
+    }
+  }
+
+  // 3. Role-based match across configured profiles & pooled models
+  if (effectiveRole) {
+    const roleProfileMatch = allProfiles.find((p) => {
+      if (!hasProfileCredentials(p) || !isAllowed(p.model)) return false;
+      if (effectiveRole === 'image') return p.capability === 'image';
+      if (effectiveRole === 'vision') return p.capability === 'vision' || classifyModelRole(p.model) === 'vision';
+      return (p.capability ?? 'text') === 'text' && classifyModelRole(p.model) === effectiveRole;
+    });
+    if (roleProfileMatch) return roleProfileMatch;
+
+    const rolePool = pool.filter(
+      (e) => e.role === effectiveRole && e.healthStatus !== 'no_access' && isAllowed(e.id),
+    );
+    const rankedRole = rankPoolCandidates(rolePool, priorityIds);
+    if (rankedRole[0]) {
+      return buildProfileFromPoolEntry(rankedRole[0], allProfiles, activeProfile);
+    }
+  }
+
+  // 4. Special single-key NVIDIA Image fallback: synthesize GenAI FLUX profile using existing NVIDIA key
+  if (effectiveRole === 'image' || (normHint && /(flux|sdxl|stable-diffusion|image)/i.test(normHint))) {
+    const nvSource = allProfiles.find(
+      (p) => p.baseUrl.toLowerCase().includes('nvidia.com') && Boolean(p.apiKey?.trim()),
+    );
+    if (nvSource) {
+      return {
+        ...nvSource,
+        id: 'pool:nvidia-flux-auto',
+        name: 'NVIDIA FLUX (Auto)',
+        protocol: 'openai-compatible',
+        baseUrl: 'https://ai.api.nvidia.com/v1/genai',
+        model: 'black-forest-labs/flux.1-dev',
+        capability: 'image',
+        extraBody: undefined,
+      };
+    }
+  }
+
+  // 5. General fallback for text/reasoning roles when resolving by role (never substitute a text model for a specific blocked vision/image model)
+  if (
+    effectiveRole &&
+    effectiveRole !== 'image' &&
+    effectiveRole !== 'vision' &&
+    effectiveRole !== 'embed' &&
+    (!normHint || VALID_ROLE_KEYWORDS.has(normHint as ModelRole))
+  ) {
+    const anyChatPool = rankPoolCandidates(
+      pool.filter((e) => isChatCompatibleRole(e.role) && e.healthStatus !== 'no_access' && isAllowed(e.id)),
+      priorityIds,
+    );
+    if (anyChatPool[0]) {
+      return buildProfileFromPoolEntry(anyChatPool[0], allProfiles, activeProfile);
+    }
+  }
+
+  return null;
+}
+
+export interface CouncilSpecialist {
+  roleLabel: string;
+  role: ModelRole;
+  profile: ModelProfile;
+}
+
+export function selectCouncilTeam(params: {
+  allProfiles: ModelProfile[];
+  pool: ModelPoolEntry[];
+  activeProfile: ModelProfile;
+  roles?: string[];
+  includeImage?: boolean;
+  priorityIds?: string[];
+  cooldownMap?: Map<string, number>;
+  maxSpecialists?: number;
+}): {
+  specialists: CouncilSpecialist[];
+  synthesizer: ModelProfile;
+  imageSpecialist?: ModelProfile;
+} {
+  const maxSpec = Math.max(2, Math.min(5, params.maxSpecialists ?? 3));
+  const usedModels = new Set<string>();
+  const requested =
+    params.roles && params.roles.length > 0
+      ? params.roles.slice(0, maxSpec)
+      : ['Architect & Planner', 'Engineer / Coder', 'Research & Edge Cases'];
+
+  const inferSpecRole = (label: string, idx: number): ModelRole => {
+    const inferred = inferRoleFromHint(label);
+    if (inferred && inferred !== 'image' && inferred !== 'embed') return inferred;
+    return idx === 0 ? 'reasoning' : idx === 1 ? 'coder' : 'fast';
+  };
+
+  const specialists: CouncilSpecialist[] = [];
+  for (let i = 0; i < requested.length; i++) {
+    const roleLabel = requested[i].trim() || `Specialist ${i + 1}`;
+    const role = inferSpecRole(roleLabel, i);
+    const chosen =
+      resolveModelProfileByHint({
+        preferredRole: role,
+        allProfiles: params.allProfiles,
+        pool: params.pool,
+        activeProfile: params.activeProfile,
+        priorityIds: params.priorityIds,
+        cooldownMap: params.cooldownMap,
+        excludeModels: usedModels,
+      }) ??
+      resolveModelProfileByHint({
+        preferredRole: 'general',
+        allProfiles: params.allProfiles,
+        pool: params.pool,
+        activeProfile: params.activeProfile,
+        priorityIds: params.priorityIds,
+        cooldownMap: params.cooldownMap,
+        excludeModels: usedModels,
+      }) ??
+      params.activeProfile;
+    usedModels.add(chosen.model.toLowerCase());
+    specialists.push({ roleLabel, role, profile: chosen });
+  }
+
+  const synthesizer =
+    resolveModelProfileByHint({
+      preferredRole: 'reasoning',
+      allProfiles: params.allProfiles,
+      pool: params.pool,
+      activeProfile: params.activeProfile,
+      priorityIds: params.priorityIds,
+      cooldownMap: params.cooldownMap,
+      excludeModels: usedModels,
+    }) ??
+    resolveModelProfileByHint({
+      preferredRole: 'general',
+      allProfiles: params.allProfiles,
+      pool: params.pool,
+      activeProfile: params.activeProfile,
+      priorityIds: params.priorityIds,
+      cooldownMap: params.cooldownMap,
+      excludeModels: usedModels,
+    }) ??
+    params.activeProfile;
+
+  const imageSpecialist = params.includeImage
+    ? resolveModelProfileByHint({
+        preferredRole: 'image',
+        allProfiles: params.allProfiles,
+        pool: params.pool,
+        activeProfile: params.activeProfile,
+        priorityIds: params.priorityIds,
+        cooldownMap: params.cooldownMap,
+      }) ?? undefined
+    : undefined;
+
+  return { specialists, synthesizer, imageSpecialist };
+}
+
+export function buildPoolRosterSummary(params: {
+  allProfiles: ModelProfile[];
+  pool: ModelPoolEntry[];
+  activeProfile: ModelProfile;
+}): string {
+  const lines: string[] = [];
+  lines.push('Configured Profiles:');
+  for (const p of params.allProfiles) {
+    const ready = hasProfileCredentials(p) ? 'READY' : 'NO_KEY';
+    lines.push(`- ${p.name} [${p.capability || 'text'}] (${p.model}) ${ready}`);
+  }
+  if (params.pool.length > 0) {
+    const roleOrder: ModelRole[] = ['reasoning', 'coder', 'vision', 'image', 'fast', 'general'];
+    const roleLines: string[] = [];
+    for (const r of roleOrder) {
+      const items = rankPoolCandidates(
+        params.pool.filter((e) => e.role === r && e.healthStatus !== 'no_access'),
+        [],
+      );
+      if (items.length === 0) continue;
+      const top = items
+        .slice(0, 3)
+        .map((e) => `${e.id}${e.healthStatus === 'live' ? ' [live]' : ''}`)
+        .join(', ');
+      roleLines.push(`- ${r} (${items.length}): ${top}`);
+    }
+    if (roleLines.length > 0) {
+      lines.push(`\nStandby Pool (${params.pool.length} models connected via same API key):`);
+      lines.push(...roleLines);
+    }
+  }
+  return lines.join('\n');
 }
 
 export async function probeModelPoolHealth(params: {

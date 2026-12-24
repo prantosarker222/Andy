@@ -17,7 +17,9 @@ import type {
   FileChangeRecord,
   MemoryCategory,
   MemoryFact,
+  ModelChainStepStatus,
   ModelProfile,
+  ModelRole,
   ReplyLanguage,
   SkillItem,
   ThinkingEffort,
@@ -43,10 +45,13 @@ import {
 import { getGitSandboxStatus, startGitSandbox } from '../github/gitSandbox';
 import { streamCompletion } from '../llm/client';
 import {
+  buildPoolRosterSummary,
   buildProfileFromPoolEntry,
   estimateModelContextWindow,
   isChatCompatibleRole,
   pickRoutedProfile,
+  resolveModelProfileByHint,
+  selectCouncilTeam,
 } from '../llm/modelPool';
 import { generateImageWithProfile, generateVideoWithProfile } from '../llm/mediaGenerator';
 import type { LlmMessage, LlmToolDefinition } from '../llm/types';
@@ -162,7 +167,7 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
   {
     name: 'run_model_chain',
     description:
-      'Execute a sequential multi-model chain (e.g. NVIDIA Research DeepSeek R1 -> NVIDIA Fast Coder Qwen 2.5 -> NVIDIA Image Gen FLUX) where each step receives the previous model output.',
+      'Execute a sequential multi-model chain using ANY connected profile or pooled model/role from the same API key (e.g. "reasoning" -> "coder" -> "image") where each step receives the previous model output. Automatically fails over on 429/5xx.',
     parameters: {
       type: 'object',
       properties: {
@@ -171,7 +176,7 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
           items: {
             type: 'object',
             properties: {
-              profileName: { type: 'string', description: 'Profile name or model ID (e.g. "Research", "Coder", "FLUX", "Nemotron").' },
+              profileName: { type: 'string', description: 'Profile name, model ID, or role keyword ("reasoning", "coder", "vision", "image", "fast").' },
               instruction: { type: 'string', description: 'Task instruction for this model in the chain.' },
             },
             required: ['profileName', 'instruction'],
@@ -179,6 +184,25 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
         },
       },
       required: ['steps'],
+    },
+  },
+  {
+    name: 'run_model_council',
+    description:
+      'Run a collaborative Multi-Model Council (3-5+ connected models from your API key working in parallel: Architect/Reasoner + Coder + Researcher + optional Image Generator -> Synthesizer/Critic) for complex, multi-faceted, or high-stakes tasks. Automatically handles 429 failover and bounded concurrency.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: 'Full task or problem statement for the council to solve together.' },
+        roles: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional specialist roles (e.g. ["Architect", "Coder", "Security Reviewer", "Researcher"]).',
+        },
+        includeImage: { type: 'boolean', description: 'When true, also generates a matching visual using a connected image model (e.g. NVIDIA FLUX).' },
+        imagePrompt: { type: 'string', description: 'Optional specific prompt for the image generator.' },
+      },
+      required: ['prompt'],
     },
   },
   {
@@ -1156,6 +1180,7 @@ function buildSystemPrompt(params: {
   projectRulesMd?: string;
   crossChatContext?: string;
   configuredModelsSummary?: string;
+  multiModelChainEnabled?: boolean;
 }): string {
   const name = params.assistantName?.trim() || 'Andy';
   const langRule =
@@ -1254,7 +1279,11 @@ function buildSystemPrompt(params: {
     : '';
 
   const modelsBlock = params.configuredModelsSummary
-    ? `\n<configured_models>\n${params.configuredModelsSummary}\nYou can orchestrate multiple models from one prompt using generate_image, generate_video, analyze_image, and call_model_profile.\n</configured_models>`
+    ? `\n<configured_models>\n${params.configuredModelsSummary}\n${
+        params.multiModelChainEnabled !== false
+          ? 'MULTI-MODEL STANDBY TEAM IS ON: Stay fast with 1 model for simple questions. For complex architecture, multi-faceted coding/research, or tasks needing visuals, proactively orchestrate multiple connected models via `run_model_council`, `run_model_chain`, `call_model_profile`, and `generate_image` (all powered by your shared API key pool).'
+          : 'You can orchestrate multiple models from one prompt using generate_image, generate_video, analyze_image, and call_model_profile.'
+      }\n</configured_models>`
     : '';
 
   return `${baseWithName}
@@ -1856,9 +1885,11 @@ ${transcript}`;
       settings.personas.find((p) => p.id === settings.activePersonaId) ??
       settings.personas[0];
 
-    const configuredModelsSummary = settings.profiles
-      .map((p) => `- ${p.name} [${p.capability || 'text'}] (${p.model}) ${p.apiKey?.trim() || p.baseUrl.includes('localhost') ? 'READY' : 'NO_KEY'}`)
-      .join('\n');
+    const configuredModelsSummary = buildPoolRosterSummary({
+      allProfiles: settings.profiles,
+      pool: settings.modelPool ?? [],
+      activeProfile: profile,
+    });
 
     const streamFn = this.deps.llmStreamFn ?? streamCompletion;
     const mcpTools =
@@ -1919,6 +1950,7 @@ ${transcript}`;
       projectRulesMd: projectRules.exists ? projectRules.content : '',
       crossChatContext,
       configuredModelsSummary,
+      multiModelChainEnabled: settings.multiModelChainEnabled ?? true,
     });
 
     const passNativeImages = isNativelyMultimodalProfile(profile);
@@ -2949,7 +2981,22 @@ ${transcript}`;
             const match = latestSettings.profiles.find((p) => p.id === assignedId);
             if (match) return match;
           }
-          return profile;
+          const inferredRole: ModelRole = lower.includes('research')
+            ? 'fast'
+            : lower.includes('code') || lower.includes('dev') || lower.includes('test')
+              ? 'coder'
+              : lower.includes('vision') || lower.includes('ui')
+                ? 'vision'
+                : 'reasoning';
+          const pooled = resolveModelProfileByHint({
+            preferredRole: inferredRole,
+            allProfiles: latestSettings.profiles,
+            pool: latestSettings.modelPool ?? [],
+            activeProfile: profile,
+            priorityIds: latestSettings.modelPriorityIds,
+            cooldownMap: this.modelCooldowns,
+          });
+          return pooled ?? profile;
         };
         const reports = await Promise.all(
           rawTasks.map(async (item, idx) => {
@@ -3658,11 +3705,15 @@ ${transcript}`;
         const hint = typeof args.profileName === 'string' ? args.profileName.trim().toLowerCase() : '';
         const pinnedImgId = latestSettings.roleAssignments?.image;
         const imgProfile =
-          (hint
-            ? latestSettings.profiles.find(
-                (p) => p.name.toLowerCase().includes(hint) || p.model.toLowerCase().includes(hint),
-              )
-            : undefined) ??
+          resolveModelProfileByHint({
+            hint,
+            preferredRole: 'image',
+            allProfiles: latestSettings.profiles,
+            pool: latestSettings.modelPool ?? [],
+            activeProfile: profile,
+            priorityIds: latestSettings.modelPriorityIds,
+            cooldownMap: this.modelCooldowns,
+          }) ??
           (pinnedImgId ? latestSettings.profiles.find((p) => p.id === pinnedImgId) : undefined) ??
           latestSettings.profiles.find(
             (p) => p.capability === 'image' && (Boolean(p.apiKey?.trim()) || p.baseUrl.includes('localhost')),
@@ -3739,23 +3790,54 @@ ${transcript}`;
       }
 
       case 'call_model_profile': {
-        const targetHint = String(args.profileName ?? '').trim().toLowerCase();
+        const targetHint = String(args.profileName ?? '').trim();
         const prompt = String(args.prompt ?? '').trim();
         if (!targetHint || !prompt) throw new Error('profileName and prompt are required.');
         const latestSettings = await this.deps.store.getSettings();
-        const targetProf = latestSettings.profiles.find(
-          (p) => p.name.toLowerCase().includes(targetHint) || p.model.toLowerCase().includes(targetHint),
-        );
-        if (!targetProf) throw new Error(`Model profile not found: "${args.profileName}"`);
+        const pool = latestSettings.modelPool ?? [];
+        const targetProf = resolveModelProfileByHint({
+          hint: targetHint,
+          allProfiles: latestSettings.profiles,
+          pool,
+          activeProfile: profile,
+          priorityIds: latestSettings.modelPriorityIds,
+          cooldownMap: this.modelCooldowns,
+        });
+        if (!targetProf) throw new Error(`Model profile or pooled model not found: "${args.profileName}"`);
         const streamFn = this.deps.llmStreamFn ?? streamCompletion;
-        const res = await streamFn(
-          targetProf,
-          { messages: [{ role: 'user', content: prompt }], thinkingEffort: 'medium' },
-          {},
-          signal,
-        );
+        let usedProf = targetProf;
+        let res;
+        try {
+          res = await streamFn(
+            usedProf,
+            { messages: [{ role: 'user', content: prompt }], thinkingEffort: 'medium' },
+            {},
+            signal,
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!/\b(429|500|502|503|504|timeout|rate limit)\b/i.test(msg)) throw err;
+          this.modelCooldowns.set(usedProf.model.toLowerCase(), Date.now() + 60_000);
+          const backup = resolveModelProfileByHint({
+            preferredRole: usedProf.capability === 'vision' ? 'vision' : 'general',
+            allProfiles: latestSettings.profiles,
+            pool,
+            activeProfile: profile,
+            priorityIds: latestSettings.modelPriorityIds,
+            cooldownMap: this.modelCooldowns,
+            excludeModels: new Set([usedProf.model.toLowerCase()]),
+          });
+          if (!backup) throw err;
+          usedProf = backup;
+          res = await streamFn(
+            usedProf,
+            { messages: [{ role: 'user', content: prompt }], thinkingEffort: 'medium' },
+            {},
+            signal,
+          );
+        }
         activity.status = 'completed';
-        activity.result = `[${targetProf.name} (${targetProf.model})]:\n${res.text.trim()}`;
+        activity.result = `[${usedProf.name} (${usedProf.model})]:\n${res.text.trim()}`;
         return;
       }
 
@@ -3763,48 +3845,339 @@ ${transcript}`;
         const rawSteps = Array.isArray(args.steps) ? args.steps : [];
         if (rawSteps.length === 0) throw new Error('steps array is required.');
         const latestSettings = await this.deps.store.getSettings();
+        const pool = latestSettings.modelPool ?? [];
         const streamFn = this.deps.llmStreamFn ?? streamCompletion;
+
+        const resolvedSteps: Array<{ hint: string; instruction: string; profile: ModelProfile; status: ModelChainStepStatus }> = [];
+        for (let i = 0; i < rawSteps.length; i++) {
+          const item = rawSteps[i] as { profileName?: unknown; instruction?: unknown };
+          const hint = String(item.profileName ?? '').trim();
+          const instruction = String(item.instruction ?? '').trim();
+          const targetProf = resolveModelProfileByHint({
+            hint,
+            allProfiles: latestSettings.profiles,
+            pool,
+            activeProfile: profile,
+            priorityIds: latestSettings.modelPriorityIds,
+            cooldownMap: this.modelCooldowns,
+          });
+          if (!targetProf) {
+            throw new Error(`Chain step ${i + 1}: model profile or pooled model "${item.profileName}" not found.`);
+          }
+          resolvedSteps.push({
+            hint,
+            instruction,
+            profile: targetProf,
+            status: {
+              id: `chain_${i}`,
+              label: hint || `Step ${i + 1}`,
+              model: targetProf.model,
+              role: targetProf.capability || 'text',
+              status: 'pending',
+            },
+          });
+        }
+
+        const emitChain = () => {
+          this.deps.emit({
+            type: 'model_chain_update',
+            chatId: chat.id,
+            steps: resolvedSteps.map((s) => ({ ...s.status })),
+          });
+        };
+        emitChain();
+
         let prevOutput = '';
         const chainLog: string[] = [];
 
-        for (let i = 0; i < rawSteps.length; i++) {
-          const item = rawSteps[i] as { profileName?: unknown; instruction?: unknown };
-          const hint = String(item.profileName ?? '').trim().toLowerCase();
-          const instruction = String(item.instruction ?? '').trim();
-          const targetProf = latestSettings.profiles.find(
-            (p) => p.name.toLowerCase().includes(hint) || p.model.toLowerCase().includes(hint),
-          );
-          if (!targetProf) {
-            throw new Error(`Chain step ${i + 1}: model profile "${item.profileName}" not found.`);
-          }
-          streamOutput(`[Chain ${i + 1}/${rawSteps.length}] Running ${targetProf.name} (${targetProf.model})...\n`);
-          if (targetProf.capability === 'image') {
-            const imgPrompt = prevOutput ? `${instruction}\n\nContext from previous model:\n${prevOutput.slice(0, 600)}` : instruction;
-            const imgRes = await generateImageWithProfile({
-              prompt: imgPrompt,
-              profile: targetProf,
-              outputDir: workingDir,
-              signal,
-            });
-            if (!imgRes.ok) throw new Error(imgRes.message);
-            prevOutput = imgRes.message;
-            chainLog.push(`### Step ${i + 1}: ${targetProf.name}\n${imgRes.message}`);
-          } else {
-            const stepPrompt = prevOutput
-              ? `${instruction}\n\nInput from previous model in chain:\n${prevOutput}`
-              : instruction;
-            const res = await streamFn(
-              targetProf,
-              { messages: [{ role: 'user', content: stepPrompt }], thinkingEffort: 'medium' },
-              {},
-              signal,
-            );
-            prevOutput = res.text.trim();
-            chainLog.push(`### Step ${i + 1}: ${targetProf.name} (${targetProf.model})\n${prevOutput}`);
+        for (let i = 0; i < resolvedSteps.length; i++) {
+          const entry = resolvedSteps[i];
+          let targetProf = entry.profile;
+          entry.status.status = 'running';
+          emitChain();
+          streamOutput(`[Chain ${i + 1}/${resolvedSteps.length}] Running ${targetProf.name} (${targetProf.model})...\n`);
+          try {
+            if (targetProf.capability === 'image') {
+              const imgPrompt = prevOutput
+                ? `${entry.instruction}\n\nContext from previous model:\n${prevOutput.slice(0, 600)}`
+                : entry.instruction;
+              const imgRes = await generateImageWithProfile({
+                prompt: imgPrompt,
+                profile: targetProf,
+                outputDir: workingDir,
+                signal,
+              });
+              if (!imgRes.ok) throw new Error(imgRes.message);
+              prevOutput = imgRes.message;
+              activity.mediaKind = 'image';
+              activity.mediaPath = imgRes.filePath;
+              if (imgRes.filePath) {
+                try {
+                  const buf = await fs.readFile(imgRes.filePath);
+                  if (buf.byteLength <= 4 * 1024 * 1024) {
+                    activity.mediaDataUrl = `data:${imgRes.mimeType || 'image/png'};base64,${buf.toString('base64')}`;
+                  }
+                } catch {
+                  // Ignore preview read failure
+                }
+              }
+              chainLog.push(`### Step ${i + 1}: ${targetProf.name}\n${imgRes.message}`);
+            } else {
+              const stepPrompt = prevOutput
+                ? `${entry.instruction}\n\nInput from previous model in chain:\n${prevOutput}`
+                : entry.instruction;
+              let res;
+              try {
+                res = await streamFn(
+                  targetProf,
+                  { messages: [{ role: 'user', content: stepPrompt }], thinkingEffort: 'medium' },
+                  {},
+                  signal,
+                );
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                if (!/\b(429|500|502|503|504|timeout|rate limit)\b/i.test(msg)) throw err;
+                this.modelCooldowns.set(targetProf.model.toLowerCase(), Date.now() + 60_000);
+                const backup = resolveModelProfileByHint({
+                  hint: entry.hint,
+                  allProfiles: latestSettings.profiles,
+                  pool,
+                  activeProfile: profile,
+                  priorityIds: latestSettings.modelPriorityIds,
+                  cooldownMap: this.modelCooldowns,
+                  excludeModels: new Set([targetProf.model.toLowerCase()]),
+                });
+                if (!backup) throw err;
+                targetProf = backup;
+                entry.status.model = backup.model;
+                entry.status.note = 'failover';
+                emitChain();
+                streamOutput(`[Chain ${i + 1}] Failover -> ${backup.model}\n`);
+                res = await streamFn(
+                  backup,
+                  { messages: [{ role: 'user', content: stepPrompt }], thinkingEffort: 'medium' },
+                  {},
+                  signal,
+                );
+              }
+              prevOutput = res.text.trim();
+              chainLog.push(`### Step ${i + 1}: ${targetProf.name} (${targetProf.model})\n${prevOutput}`);
+            }
+            entry.status.status = 'completed';
+            emitChain();
+          } catch (err) {
+            entry.status.status = 'error';
+            entry.status.note = err instanceof Error ? err.message.slice(0, 80) : String(err);
+            emitChain();
+            throw err;
           }
         }
         activity.status = 'completed';
         activity.result = chainLog.join('\n\n');
+        return;
+      }
+
+      case 'run_model_council': {
+        const prompt = String(args.prompt ?? '').trim();
+        if (!prompt) throw new Error('prompt is required.');
+        const roles = Array.isArray(args.roles)
+          ? args.roles.map((r) => String(r || '').trim()).filter(Boolean)
+          : undefined;
+        const includeImage = Boolean(args.includeImage);
+        const imagePrompt = typeof args.imagePrompt === 'string' && args.imagePrompt.trim() ? args.imagePrompt.trim() : prompt;
+
+        const latestSettings = await this.deps.store.getSettings();
+        const pool = latestSettings.modelPool ?? [];
+        const streamFn = this.deps.llmStreamFn ?? streamCompletion;
+        const team = selectCouncilTeam({
+          allProfiles: latestSettings.profiles,
+          pool,
+          activeProfile: profile,
+          roles,
+          includeImage,
+          priorityIds: latestSettings.modelPriorityIds,
+          cooldownMap: this.modelCooldowns,
+          maxSpecialists: 4,
+        });
+
+        const statuses: ModelChainStepStatus[] = team.specialists.map((spec, idx) => ({
+          id: `spec_${idx}`,
+          label: spec.roleLabel,
+          model: spec.profile.model,
+          role: spec.role,
+          status: 'pending',
+        }));
+        if (team.imageSpecialist) {
+          statuses.push({
+            id: 'spec_img',
+            label: 'Image Gen',
+            model: team.imageSpecialist.model,
+            role: 'image',
+            status: 'pending',
+          });
+        }
+        const synthStatus: ModelChainStepStatus = {
+          id: 'synth',
+          label: 'Synthesize',
+          model: team.synthesizer.model,
+          role: 'reasoning',
+          status: 'pending',
+        };
+        statuses.push(synthStatus);
+
+        const emitCouncil = () => {
+          this.deps.emit({
+            type: 'model_chain_update',
+            chatId: chat.id,
+            steps: statuses.map((s) => ({ ...s })),
+          });
+        };
+        emitCouncil();
+
+        // Bounded concurrency (max 3) so free NVIDIA NIM keys don't burst into 429
+        const specReports: string[] = new Array(team.specialists.length).fill('');
+        const MAX_CONCURRENCY = 3;
+        let nextSpec = 0;
+
+        const runOneSpecialist = async (idx: number) => {
+          const spec = team.specialists[idx];
+          const st = statuses[idx];
+          st.status = 'running';
+          emitCouncil();
+          let usedProf = spec.profile;
+          streamOutput(`[Council] ${spec.roleLabel} -> ${usedProf.model}...\n`);
+          const specPrompt =
+            `You are acting as the "${spec.roleLabel}" specialist inside a collaborative multi-model council.\n` +
+            `Focus strictly on your specialty: be concrete, accurate, and concise.\n\n` +
+            `Task:\n${prompt}`;
+          try {
+            let res;
+            try {
+              res = await streamFn(
+                usedProf,
+                { messages: [{ role: 'user', content: specPrompt }], thinkingEffort: 'medium' },
+                {},
+                signal,
+              );
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              if (!/\b(429|500|502|503|504|timeout|rate limit)\b/i.test(msg)) throw err;
+              this.modelCooldowns.set(usedProf.model.toLowerCase(), Date.now() + 60_000);
+              const backup = resolveModelProfileByHint({
+                preferredRole: spec.role,
+                allProfiles: latestSettings.profiles,
+                pool,
+                activeProfile: profile,
+                priorityIds: latestSettings.modelPriorityIds,
+                cooldownMap: this.modelCooldowns,
+                excludeModels: new Set([usedProf.model.toLowerCase()]),
+              });
+              if (!backup) throw err;
+              usedProf = backup;
+              st.model = backup.model;
+              st.note = 'failover';
+              emitCouncil();
+              streamOutput(`[Council] ${spec.roleLabel} failover -> ${backup.model}\n`);
+              res = await streamFn(
+                backup,
+                { messages: [{ role: 'user', content: specPrompt }], thinkingEffort: 'medium' },
+                {},
+                signal,
+              );
+            }
+            specReports[idx] = `### ${spec.roleLabel} (${usedProf.model})\n${res.text.trim()}`;
+            st.status = 'completed';
+            emitCouncil();
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            specReports[idx] = `### ${spec.roleLabel} (${usedProf.model}) — Error\n${msg}`;
+            st.status = 'error';
+            st.note = msg.slice(0, 80);
+            emitCouncil();
+          }
+        };
+
+        const workers = Array.from({ length: Math.min(MAX_CONCURRENCY, team.specialists.length) }, async () => {
+          while (nextSpec < team.specialists.length) {
+            const cur = nextSpec++;
+            await runOneSpecialist(cur);
+          }
+        });
+
+        let imageReport = '';
+        const imagePromise = team.imageSpecialist
+          ? (async () => {
+              const imgSt = statuses.find((s) => s.id === 'spec_img');
+              if (imgSt) {
+                imgSt.status = 'running';
+                emitCouncil();
+              }
+              streamOutput(`[Council] Image Gen -> ${team.imageSpecialist!.model}...\n`);
+              try {
+                const imgRes = await generateImageWithProfile({
+                  prompt: imagePrompt,
+                  profile: team.imageSpecialist!,
+                  outputDir: workingDir,
+                  signal,
+                });
+                if (!imgRes.ok) throw new Error(imgRes.message);
+                imageReport = `### Visual Asset (${imgRes.modelUsed})\n${imgRes.message}`;
+                activity.mediaKind = 'image';
+                activity.mediaPath = imgRes.filePath;
+                if (imgRes.filePath) {
+                  try {
+                    const buf = await fs.readFile(imgRes.filePath);
+                    if (buf.byteLength <= 4 * 1024 * 1024) {
+                      activity.mediaDataUrl = `data:${imgRes.mimeType || 'image/png'};base64,${buf.toString('base64')}`;
+                    }
+                  } catch {
+                    // Ignore preview read failure
+                  }
+                }
+                if (imgSt) imgSt.status = 'completed';
+              } catch (err) {
+                imageReport = `### Visual Asset — Error\n${err instanceof Error ? err.message : String(err)}`;
+                if (imgSt) {
+                  imgSt.status = 'error';
+                  imgSt.note = err instanceof Error ? err.message.slice(0, 80) : String(err);
+                }
+              } finally {
+                emitCouncil();
+              }
+            })()
+          : Promise.resolve();
+
+        await Promise.all([...workers, imagePromise]);
+
+        // Synthesizer / Critic pass
+        synthStatus.status = 'running';
+        emitCouncil();
+        streamOutput(`[Council] Synthesizing via ${team.synthesizer.model}...\n`);
+        let finalSynthesis = '';
+        try {
+          const synthPrompt =
+            `Synthesize and critically review the specialist council contributions below into one crisp, cohesive, actionable answer. Resolve any contradictions and fix weak spots.\n\n` +
+            `Original Task:\n${prompt}\n\n` +
+            `Specialist Contributions:\n${specReports.join('\n\n')}${imageReport ? `\n\n${imageReport}` : ''}`;
+          const synthRes = await streamFn(
+            team.synthesizer,
+            { messages: [{ role: 'user', content: synthPrompt }], thinkingEffort: 'high' },
+            {},
+            signal,
+          );
+          finalSynthesis = synthRes.text.trim();
+          synthStatus.status = 'completed';
+          emitCouncil();
+        } catch (err) {
+          finalSynthesis = `Synthesis fallback (error: ${err instanceof Error ? err.message : String(err)}). Returning specialist reports directly.`;
+          synthStatus.status = 'error';
+          emitCouncil();
+        }
+
+        activity.status = 'completed';
+        activity.result =
+          `## Council Synthesis (${team.synthesizer.model})\n${finalSynthesis}\n\n---\n` +
+          `${specReports.join('\n\n')}${imageReport ? `\n\n${imageReport}` : ''}`;
         return;
       }
 
@@ -4029,7 +4402,22 @@ ${transcript}`;
             const match = latestSettings.profiles.find((p) => p.id === assignedId);
             if (match) return match;
           }
-          return profile;
+          const inferredRole: ModelRole = lower.includes('research')
+            ? 'fast'
+            : lower.includes('code') || lower.includes('dev') || lower.includes('test')
+              ? 'coder'
+              : lower.includes('vision') || lower.includes('ui')
+                ? 'vision'
+                : 'reasoning';
+          const pooled = resolveModelProfileByHint({
+            preferredRole: inferredRole,
+            allProfiles: latestSettings.profiles,
+            pool: latestSettings.modelPool ?? [],
+            activeProfile: profile,
+            priorityIds: latestSettings.modelPriorityIds,
+            cooldownMap: this.modelCooldowns,
+          });
+          return pooled ?? profile;
         };
 
         const reports = await Promise.all(

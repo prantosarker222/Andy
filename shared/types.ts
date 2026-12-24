@@ -632,6 +632,7 @@ export interface AnddySettings {
   modelPool?: ModelPoolEntry[];
   modelPoolSyncedAt?: number;
   autoRouteModels?: boolean;
+  multiModelChainEnabled?: boolean;
   modelPriorityIds?: string[];
   secondOpinionEnabled?: boolean;
   ragEmbeddingModel?: string;
@@ -760,6 +761,15 @@ export interface ClippedContentResult {
   error?: string;
 }
 
+export interface ModelChainStepStatus {
+  id: string;
+  label: string;
+  model: string;
+  role: string;
+  status: 'pending' | 'running' | 'completed' | 'error';
+  note?: string;
+}
+
 export interface PromptTemplate {
   id: string;
   title: string;
@@ -818,6 +828,11 @@ export type ChatStreamEvent =
       type: 'focus_update';
       chatId: string;
       focusText: string;
+    }
+  | {
+      type: 'model_chain_update';
+      chatId: string;
+      steps: ModelChainStepStatus[];
     }
   | {
       type: 'artifact_created';

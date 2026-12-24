@@ -592,6 +592,7 @@ export const ChatView: React.FC = () => {
     settings,
     activeChat,
     isStreaming,
+    activeModelChain,
     sendMessage,
     templates,
     saveTemplate,
@@ -1266,6 +1267,65 @@ export const ChatView: React.FC = () => {
         <div className="focus-pill">
           <Loader2 size={12} className="spin" color="var(--teal)" />
           <span>{activeChat.focusText}</span>
+        </div>
+      )}
+      {isStreaming && activeModelChain.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            flexWrap: 'wrap',
+            padding: '5px 12px',
+            margin: '0 16px 6px',
+            borderRadius: 8,
+            background: 'var(--bg-elevated)',
+            border: '1px solid var(--border-subtle)',
+            fontSize: 11,
+          }}
+        >
+          <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>Chain:</span>
+          {activeModelChain.map((step, i) => {
+            const shortModel = step.model.split('/').pop() || step.model;
+            const color =
+              step.status === 'completed'
+                ? 'var(--success, #22c55e)'
+                : step.status === 'running'
+                  ? 'var(--teal)'
+                  : step.status === 'error'
+                    ? 'var(--danger, #f87171)'
+                    : 'var(--text-muted)';
+            return (
+              <React.Fragment key={step.id}>
+                {i > 0 && <span style={{ color: 'var(--text-muted)' }}>→</span>}
+                <span
+                  title={`${step.label} (${step.model})${step.note ? ` — ${step.note}` : ''}`}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '2px 7px',
+                    borderRadius: 999,
+                    border: `1px solid ${color}`,
+                    color,
+                    background: step.status === 'running' ? 'rgba(45,212,191,0.08)' : 'transparent',
+                  }}
+                >
+                  {step.status === 'running' ? (
+                    <Loader2 size={10} className="spin" />
+                  ) : step.status === 'completed' ? (
+                    <CheckCircle2 size={10} />
+                  ) : step.status === 'error' ? (
+                    <AlertTriangle size={10} />
+                  ) : (
+                    <Circle size={9} />
+                  )}
+                  <strong style={{ fontWeight: 600 }}>{step.label}</strong>
+                  <span style={{ opacity: 0.85 }}>{shortModel}</span>
+                </span>
+              </React.Fragment>
+            );
+          })}
         </div>
       )}
       {activeChat?.steps && activeChat.steps.length > 0 && <StepsBar steps={activeChat.steps} />}

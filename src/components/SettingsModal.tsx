@@ -804,7 +804,7 @@ export const SettingsModal: React.FC = () => {
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.4.0'}</strong>
+                Installed Version: <strong>v{appVersion || '1.5.0'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -1066,6 +1066,14 @@ export const SettingsModal: React.FC = () => {
                 onChange={(e) => setDraft({ ...draft, autoFailover: e.target.checked })}
               />
               Smart Auto-Failover (Also tries backup/same-key models on 429/5xx/timeouts)
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={draft.multiModelChainEnabled ?? true}
+                onChange={(e) => setDraft({ ...draft, multiModelChainEnabled: e.target.checked })}
+              />
+              Multi-Model Chain & Council Mode (Coordinate 3–5+ connected standby models + image gen automatically — {draft.modelPool?.length ?? 0} in pool)
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
               <input

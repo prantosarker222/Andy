@@ -267,6 +267,7 @@ const DEFAULT_SETTINGS: AnddySettings = {
   checkpointLimit: 20,
   modelPool: [],
   autoRouteModels: true,
+  multiModelChainEnabled: true,
   modelPriorityIds: [],
   secondOpinionEnabled: false,
   ragEmbeddingModel: '',
@@ -578,6 +579,7 @@ export class AnddyStore {
         modelPool: Array.isArray(parsed.modelPool) ? parsed.modelPool : [],
         modelPoolSyncedAt: typeof parsed.modelPoolSyncedAt === 'number' ? parsed.modelPoolSyncedAt : undefined,
         autoRouteModels: parsed.autoRouteModels ?? true,
+        multiModelChainEnabled: parsed.multiModelChainEnabled ?? true,
         modelPriorityIds: Array.isArray(parsed.modelPriorityIds) ? parsed.modelPriorityIds : [],
         secondOpinionEnabled: Boolean(parsed.secondOpinionEnabled),
         ragEmbeddingModel: typeof parsed.ragEmbeddingModel === 'string' ? parsed.ragEmbeddingModel.trim() : '',
@@ -686,6 +688,7 @@ export class AnddyStore {
       mcpServers: cleanedMcpServers,
       plannerProfileId: settings.plannerProfileId?.trim() || undefined,
       executorProfileId: settings.executorProfileId?.trim() || undefined,
+      multiModelChainEnabled: settings.multiModelChainEnabled ?? true,
       guardrailsEnabled: settings.guardrailsEnabled ?? true,
       blockedCommandPatterns: (settings.blockedCommandPatterns ?? [])
         .map((p) => String(p ?? '').trim())

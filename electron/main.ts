@@ -1530,6 +1530,31 @@ void app.whenReady().then(async () => {
       return undefined;
     })
     .catch(() => {});
+  // Background standby model-pool auto-sync (keeps single-key multi-model team connected & ready)
+  void store
+    .getSettings()
+    .then(async (s) => {
+      const poolStale =
+        (s.modelPool?.length ?? 0) === 0 ||
+        !s.modelPoolSyncedAt ||
+        Date.now() - s.modelPoolSyncedAt > 12 * 60 * 60 * 1000;
+      if (!poolStale) return;
+      const seedProf =
+        s.profiles.find((p) => p.id === s.activeProfileId && p.apiKey?.trim()) ??
+        s.profiles.find((p) => p.baseUrl.toLowerCase().includes('nvidia.com') && p.apiKey?.trim()) ??
+        s.profiles.find((p) => Boolean(p.apiKey?.trim()));
+      if (!seedProf) return;
+      const synced = await syncModelPoolFromProfile(seedProf);
+      if (synced.ok && synced.entries.length > 0) {
+        const latest = await store.getSettings();
+        await store.saveSettings({
+          ...latest,
+          modelPool: synced.entries,
+          modelPoolSyncedAt: Date.now(),
+        });
+      }
+    })
+    .catch(() => {});
   browserController = new WebBrowserController(userDataDir, {
     onEnsureSidebarOpen: (url) => sendToRenderer('browser:openUrl', url || 'https://duckduckgo.com'),
   });

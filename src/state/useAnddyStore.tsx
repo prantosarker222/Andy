@@ -14,6 +14,7 @@ import type {
   FileChangeRecord,
   MemoryCategory,
   MemoryFact,
+  ModelChainStepStatus,
   ModelPoolEntry,
   ModelProfile,
   NoteItem,
@@ -79,6 +80,7 @@ interface AnddyContextValue {
   workflows: WorkflowChain[];
   templates: PromptTemplate[];
   subagents: SubagentBadge[];
+  activeModelChain: ModelChainStepStatus[];
   snippingImage: ChatAttachment | null;
   setSnippingImage: (att: ChatAttachment | null) => void;
   captureSnipScreen: () => Promise<void>;
@@ -262,6 +264,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [workflows, setWorkflows] = useState<WorkflowChain[]>([]);
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [subagents, setSubagents] = useState<SubagentBadge[]>([]);
+  const [activeModelChain, setActiveModelChain] = useState<ModelChainStepStatus[]>([]);
   const [snippingImage, setSnippingImage] = useState<ChatAttachment | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const [isReflecting, setIsReflecting] = useState(false);
@@ -493,6 +496,10 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setWorkflows(event.workflows);
         return;
       }
+      if (event.type === 'model_chain_update') {
+        setActiveModelChain(event.steps);
+        return;
+      }
       if (event.type === 'subagent_update') {
         setSubagents((prev) => {
           const idx = prev.findIndex((s) => s.id === event.subagent.id);
@@ -651,6 +658,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (event.type === 'done') {
         setIsStreaming(false);
         setPendingApproval(null);
+        setActiveModelChain([]);
         setConnectionStatus((prev) =>
           prev.state === 'connected'
             ? prev
@@ -661,6 +669,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (event.type === 'error') {
         setIsStreaming(false);
         setPendingApproval(null);
+        setActiveModelChain([]);
         setQueuePausedOnError(true);
         setConnectionStatus({ state: 'error', message: event.error });
         void refreshChats();
@@ -791,6 +800,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!activeChat) setActiveChat(targetChat);
 
       setQueuePausedOnError(false);
+      setActiveModelChain([]);
       setIsStreaming(true);
 
       setActiveChat((prev) =>
@@ -1386,6 +1396,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         workflows,
         templates,
         subagents,
+        activeModelChain,
         snippingImage,
         setSnippingImage,
         captureSnipScreen,
