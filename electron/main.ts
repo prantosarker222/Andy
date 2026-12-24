@@ -1581,6 +1581,7 @@ void app.whenReady().then(async () => {
         // Ignore if OS blocks notification
       }
     },
+    onLaunchInstaller: (installerPath) => shell.openPath(installerPath),
     onQuitForUpdate: () => {
       isQuitting = true;
       app.quit();

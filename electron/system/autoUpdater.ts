@@ -50,28 +50,42 @@ export function buildWindowsUpdateScript(params: {
   installerPath: string;
   appExePath: string;
   relaunch: boolean;
+  silent?: boolean;
 }): string {
   const esc = (s: string) => s.replace(/'/g, "''");
+  const startCmd = params.silent
+    ? "  $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru"
+    : '  $proc = Start-Process -FilePath $installer -PassThru';
   const lines = [
     "$ErrorActionPreference = 'SilentlyContinue'",
     `$targetPid = ${Math.max(0, Math.round(params.pid))}`,
     `$installer = '${esc(params.installerPath)}'`,
     `$appExe = '${esc(params.appExePath)}'`,
+    "$logFile = Join-Path (Split-Path -Parent $installer) 'update.log'",
+    'function Log($msg) { try { Add-Content -LiteralPath $logFile -Value ("[" + (Get-Date -Format o) + "] " + $msg) } catch {} }',
+    'Log "Waiting for PID $targetPid to exit..."',
     '$deadline = (Get-Date).AddSeconds(15)',
     'while ((Get-Date) -lt $deadline) {',
     '  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }',
     '  Start-Sleep -Milliseconds 300',
     '}',
-    '# Close all remaining Electron child/tray instances of this app so no file stays locked',
-    'Get-Process | Where-Object { $_.Path -eq $appExe } | Stop-Process -Force -ErrorAction SilentlyContinue',
-    'Start-Sleep -Milliseconds 500',
+    '# Close remaining Andy.exe instances without /T so the installer is never killed',
+    'Get-Process -Name Andy -ErrorAction SilentlyContinue | Where-Object { -not $appExe -or $_.Path -eq $appExe } | Stop-Process -Force -ErrorAction SilentlyContinue',
+    'Start-Sleep -Milliseconds 400',
     'if (Test-Path $installer) {',
-    "  $proc = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru",
-    '  Start-Sleep -Milliseconds 500',
-    params.relaunch
+    '  Log "Launching installer: $installer"',
+    startCmd,
+    params.silent
+      ? '  Start-Sleep -Milliseconds 500'
+      : '  if ($proc) { $proc.WaitForExit() }',
+    params.silent && params.relaunch
       ? '  if (Test-Path $appExe) { Start-Process -FilePath $appExe }'
-      : '  # Relaunch skipped for quit-time update',
-    '  Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue',
+      : '  # Interactive wizard handles relaunch choice via Finish screen',
+    params.silent
+      ? '  Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue'
+      : '  Log "Installer exited with code $($proc.ExitCode)"',
+    '} else {',
+    '  Log "Installer not found at $installer"',
     '}',
     'if ($PSCommandPath) { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue }',
   ];
@@ -91,6 +105,7 @@ export interface AutoUpdaterDeps {
   onStatus: (status: UpdateStatus) => void;
   onProgress: (progress: { percent: number; status: string }) => void;
   onNotify: (title: string, body: string) => void;
+  onLaunchInstaller?: (installerPath: string) => Promise<string>;
   onQuitForUpdate: () => void;
 }
 
@@ -412,26 +427,28 @@ export class AutoUpdaterService {
     }
   }
 
-  private async launchInstallerScript(installerPath: string, relaunch: boolean): Promise<void> {
-    if (this.installLaunched) return;
-    this.installLaunched = true;
+  private async appendUpdateLog(message: string): Promise<void> {
+    try {
+      const cacheDir = this.getUpdateCacheDir();
+      await fs.mkdir(cacheDir, { recursive: true });
+      await fs.appendFile(
+        path.join(cacheDir, 'update.log'),
+        `[${new Date().toISOString()}] ${message}\r\n`,
+        'utf8',
+      );
+    } catch {
+      // Ignore logging errors
+    }
+  }
 
-    const cacheDir = this.getUpdateCacheDir();
-    await fs.mkdir(cacheDir, { recursive: true });
-    const scriptPath = path.join(cacheDir, 'apply-update.ps1');
-    const scriptBody = buildWindowsUpdateScript({
-      pid: process.pid,
-      installerPath,
-      appExePath: this.deps.appExePath,
-      relaunch,
-    });
-    await fs.writeFile(scriptPath, scriptBody, 'utf8');
-
-    spawn(
-      'powershell.exe',
-      ['-NoLogo', '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-      { detached: true, stdio: 'ignore', windowsHide: true },
-    ).unref();
+  private launchInteractiveViaShellCmd(installerPath: string): void {
+    const safePath = installerPath.replace(/"/g, '');
+    spawn('cmd.exe', ['/d', '/c', `start "" "${safePath}"`], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+    }).unref();
   }
 
   async installDownloadedAndRestart(): Promise<{ ok: boolean; error?: string }> {
@@ -444,10 +461,45 @@ export class AutoUpdaterService {
       this.setStatus({ phase: 'available', downloadedPath: undefined });
       return { ok: false, error: 'Downloaded update file was removed. Please retry download.' };
     }
-    this.setStatus({ phase: 'installing', progressPercent: 100, progressStatus: 'Installing & restarting...' });
-    this.deps.onProgress({ percent: 100, status: 'Installing & restarting...' });
-    await this.launchInstallerScript(filePath, true);
-    setTimeout(() => this.deps.onQuitForUpdate(), 450);
+    if (this.installLaunched) {
+      return { ok: true };
+    }
+    this.installLaunched = true;
+    this.setStatus({
+      phase: 'installing',
+      progressPercent: 100,
+      progressStatus: 'Opening installer wizard...',
+    });
+    this.deps.onProgress({ percent: 100, status: 'Opening installer wizard...' });
+    await this.appendUpdateLog(`Launching interactive installer: ${filePath}`);
+
+    if (this.deps.onLaunchInstaller) {
+      const launchErr = await this.deps.onLaunchInstaller(filePath);
+      if (launchErr) {
+        await this.appendUpdateLog(`onLaunchInstaller returned error: ${launchErr}`);
+        try {
+          this.launchInteractiveViaShellCmd(filePath);
+          await this.appendUpdateLog('Fallback cmd.exe start invoked.');
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : launchErr;
+          this.installLaunched = false;
+          this.setStatus({ phase: 'downloaded', error: msg, progressStatus: undefined });
+          return { ok: false, error: `Could not launch installer: ${msg}` };
+        }
+      }
+    } else {
+      try {
+        this.launchInteractiveViaShellCmd(filePath);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.installLaunched = false;
+        this.setStatus({ phase: 'downloaded', error: msg, progressStatus: undefined });
+        return { ok: false, error: `Could not launch installer: ${msg}` };
+      }
+    }
+
+    // Give Windows ShellExecute time to open the installer wizard / UAC prompt before Andy exits
+    setTimeout(() => this.deps.onQuitForUpdate(), 900);
     return { ok: true };
   }
 
@@ -456,20 +508,10 @@ export class AutoUpdaterService {
     if (this.status.phase !== 'downloaded' || !this.status.downloadedPath) return;
     const installerPath = this.status.downloadedPath;
     this.installLaunched = true;
-    const scriptPath = path.join(this.getUpdateCacheDir(), 'apply-update.ps1');
-    const scriptBody = buildWindowsUpdateScript({
-      pid: process.pid,
-      installerPath,
-      appExePath: this.deps.appExePath,
-      relaunch: false,
-    });
-    // Best-effort sync write via spawn -Command avoids losing race during app shutdown
-    const encoded = Buffer.from(scriptBody, 'utf16le').toString('base64');
-    void scriptPath;
-    spawn(
-      'powershell.exe',
-      ['-NoLogo', '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
-      { detached: true, stdio: 'ignore', windowsHide: true },
-    ).unref();
+    try {
+      this.launchInteractiveViaShellCmd(installerPath);
+    } catch {
+      // Ignore shutdown launch error
+    }
   }
 }

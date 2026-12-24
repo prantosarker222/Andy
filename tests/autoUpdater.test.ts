@@ -27,25 +27,36 @@ describe('autoUpdater helpers & service', () => {
     expect(extractSha256FromRelease('sha256:bad', 'no hash here')).toBeUndefined();
   });
 
-  it('generates safe detached Windows installer script with relaunch control', () => {
-    const scriptWithRelaunch = buildWindowsUpdateScript({
+  it('generates safe interactive Windows installer script by default and optional silent mode', () => {
+    const interactiveScript = buildWindowsUpdateScript({
       pid: 1234,
       installerPath: "C:\\Temp\\User's Dir\\Andy-Setup.exe",
       appExePath: 'C:\\Apps\\Andy\\Andy.exe',
       relaunch: true,
     });
-    expect(scriptWithRelaunch).toContain('$targetPid = 1234');
-    expect(scriptWithRelaunch).toContain("C:\\Temp\\User''s Dir\\Andy-Setup.exe");
-    expect(scriptWithRelaunch).toContain("ArgumentList '/S'");
-    expect(scriptWithRelaunch).toContain('Stop-Process -Force');
-    expect(scriptWithRelaunch).toContain('Start-Process -FilePath $appExe');
-    expect(scriptWithRelaunch).toContain('if ($PSCommandPath)');
+    expect(interactiveScript).toContain('$targetPid = 1234');
+    expect(interactiveScript).toContain("C:\\Temp\\User''s Dir\\Andy-Setup.exe");
+    expect(interactiveScript).not.toContain("ArgumentList '/S'");
+    expect(interactiveScript).toContain('Stop-Process -Force');
+    expect(interactiveScript).toContain('update.log');
+    expect(interactiveScript).toContain('if ($PSCommandPath)');
+
+    const silentScript = buildWindowsUpdateScript({
+      pid: 5678,
+      installerPath: 'C:\\Temp\\Andy-Setup.exe',
+      appExePath: 'C:\\Apps\\Andy\\Andy.exe',
+      relaunch: true,
+      silent: true,
+    });
+    expect(silentScript).toContain("ArgumentList '/S'");
+    expect(silentScript).toContain('Start-Process -FilePath $appExe');
 
     const scriptQuit = buildWindowsUpdateScript({
       pid: 5678,
       installerPath: 'C:\\Temp\\Andy-Setup.exe',
       appExePath: 'C:\\Apps\\Andy\\Andy.exe',
       relaunch: false,
+      silent: true,
     });
     expect(scriptQuit).not.toContain('Start-Process -FilePath $appExe');
     expect(extractVersionFromReleaseRedirect('https://github.com/prantosarker222/Andy/releases/tag/v1.2.2')).toBe('1.2.2');
