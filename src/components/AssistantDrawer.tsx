@@ -186,6 +186,29 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
   const [syncingCatalog, setSyncingCatalog] = useState(false);
   const [installingSlug, setInstallingSlug] = useState<string | null>(null);
   const [skillMsg, setSkillMsg] = useState('');
+
+  // Auto-hydrate cached catalog state when opening the Skills tab so counts/repo survive restarts
+  useEffect(() => {
+    if (drawerTab !== 'skills') return;
+    let cancelled = false;
+    if (settings?.skillsCatalogRepo && !catalogRepoInput) {
+      setCatalogRepoInput(settings.skillsCatalogRepo);
+    }
+    void syncSkillCatalog({ force: false })
+      .then(async (st) => {
+        if (cancelled) return;
+        setCatalogTotal(st.totalCount);
+        if (st.repoSlug && !catalogRepoInput) setCatalogRepoInput(st.repoSlug);
+        if (st.totalCount > 0) {
+          const hits = await searchSkillCatalog(catalogQuery, 10);
+          if (!cancelled) setCatalogHits(hits);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [drawerTab, settings?.skillsCatalogRepo]);
   const [editingSkill, setEditingSkill] = useState<{
     id?: string;
     name: string;

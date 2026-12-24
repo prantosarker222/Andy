@@ -15,10 +15,10 @@ function cleanRepoSlug(raw: string): string {
     .replace(/^\/+|\/+$/g, '');
 }
 
-function ghHeaders(pat?: string): Record<string, string> {
+function ghHeaders(pat?: string, accept = 'application/vnd.github+json'): Record<string, string> {
   const headers: Record<string, string> = {
-    Accept: 'application/vnd.github+json',
-    'User-Agent': 'Andy-Skill-Catalog/1.3.8',
+    Accept: accept,
+    'User-Agent': 'Andy-Skill-Catalog/1.3.9',
   };
   if (pat?.trim()) {
     headers.Authorization = `Bearer ${pat.trim()}`;
@@ -164,18 +164,40 @@ export async function syncRemoteSkillCatalog(params: {
 
     let entries: RemoteCatalogSkill[] = [];
 
-    // Strategy 1: lightweight catalog.json (1 HTTP request even for 1,000+ skills)
+    // Strategy 1: lightweight catalog.json via raw accept header (supports files >1 MB!)
     const catalogCandidates = ['andy-skills-backup/catalog.json', 'catalog.json', 'andy-skills-backup/skills.json'];
     for (const candidate of catalogCandidates) {
       const cRes = await fetch(
-        `${apiBase}/contents/${encodeRepoPath(candidate)}?ref=${encodeURIComponent(branch)}`,
-        { headers, signal: AbortSignal.timeout(12000) },
+        `https://api.github.com/repos/${repoSlug}/contents/${encodeRepoPath(candidate)}?ref=${encodeURIComponent(branch)}`,
+        { headers: ghHeaders(pat, 'application/vnd.github.raw'), signal: AbortSignal.timeout(15000) },
       ).catch(() => null);
-      if (!cRes || !cRes.ok) continue;
-      const fileJson = (await cRes.json()) as { content?: string; encoding?: string };
-      if (fileJson.encoding !== 'base64' || !fileJson.content) continue;
+      let raw = '';
+      if (cRes && cRes.ok) {
+        const text = await cRes.text();
+        if (text.trim().startsWith('{')) {
+          try {
+            const envelope = JSON.parse(text) as { content?: string; encoding?: string };
+            if (envelope && !Array.isArray(envelope) && envelope.encoding === 'base64' && typeof envelope.content === 'string') {
+              raw = Buffer.from(envelope.content.replace(/\s+/g, ''), 'base64').toString('utf8');
+            } else {
+              raw = text;
+            }
+          } catch {
+            raw = text;
+          }
+        } else {
+          raw = text;
+        }
+      } else {
+        const rawHeaders = pat ? { Authorization: `Bearer ${pat}` } : undefined;
+        const rr = await fetch(
+          `https://raw.githubusercontent.com/${repoSlug}/${encodeURIComponent(branch)}/${encodeRepoPath(candidate)}`,
+          { headers: rawHeaders, signal: AbortSignal.timeout(15000) },
+        ).catch(() => null);
+        if (rr && rr.ok) raw = await rr.text();
+      }
+      if (!raw) continue;
       try {
-        const raw = Buffer.from(fileJson.content.replace(/\s+/g, ''), 'base64').toString('utf8');
         const parsed = JSON.parse(raw) as Array<Partial<RemoteCatalogSkill> & { relPath?: string }>;
         if (Array.isArray(parsed) && parsed.length > 0) {
           entries = parsed

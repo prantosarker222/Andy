@@ -1043,7 +1043,7 @@ function registerIpc() {
   ipcMain.handle('skills:list', () => store.listSkills());
   ipcMain.handle(
     'skills:save',
-    (
+    async (
       _e,
       skill: {
         id?: string;
@@ -1054,8 +1054,17 @@ function registerIpc() {
         sourceUrl?: string;
         enabled?: boolean;
         autoLearned?: boolean;
+        locked?: boolean;
+        fromCatalog?: boolean;
       },
-    ) => store.saveSkill(skill),
+    ) => {
+      const saved = await store.saveSkill(skill);
+      const s = await store.getSettings().catch(() => null);
+      if (s?.autoBackupSkillsToGitHub && s.githubPat?.trim()) {
+        void backupSkillsToGitHub({ store }).catch(() => {});
+      }
+      return saved;
+    },
   );
   ipcMain.handle('skills:toggle', (_e, id: string) => store.toggleSkill(id));
   ipcMain.handle('skills:delete', (_e, id: string, force?: boolean) => store.deleteSkill(id, Boolean(force)));
@@ -1511,6 +1520,16 @@ void app.whenReady().then(async () => {
   const userDataDir = app.getPath('userData');
   store = new AnddyStore(userDataDir, safeStorage);
   await store.ensureUpgradeSafetySnapshot(app.getVersion()).catch(() => {});
+  // Warm the remote GitHub skill catalog cache in the background so chat auto-discovery works immediately
+  void store
+    .getSettings()
+    .then((s) => {
+      if (s.autoInstallCatalogSkills ?? true) {
+        return syncRemoteSkillCatalog({ store, force: false });
+      }
+      return undefined;
+    })
+    .catch(() => {});
   browserController = new WebBrowserController(userDataDir, {
     onEnsureSidebarOpen: (url) => sendToRenderer('browser:openUrl', url || 'https://duckduckgo.com'),
   });

@@ -1028,15 +1028,51 @@ export class AnddyStore {
     return path.join(this.globalBaseDir, 'skills');
   }
 
+  private get deletedSkillsPath(): string {
+    return path.join(this.globalBaseDir, 'deleted-skills.json');
+  }
+
+  private async readDeletedSkillSlugs(): Promise<Map<string, number>> {
+    try {
+      const raw = await fs.readFile(this.deletedSkillsPath, 'utf8');
+      const parsed = JSON.parse(raw) as Record<string, number>;
+      const map = new Map<string, number>();
+      if (parsed && typeof parsed === 'object') {
+        for (const [slug, ts] of Object.entries(parsed)) {
+          if (typeof ts === 'number') map.set(slug.toLowerCase(), ts);
+        }
+      }
+      return map;
+    } catch {
+      return new Map();
+    }
+  }
+
+  private async writeDeletedSkillSlugs(map: Map<string, number>): Promise<void> {
+    const obj: Record<string, number> = {};
+    for (const [k, v] of map.entries()) obj[k] = v;
+    await this.writeFileAtomic(this.deletedSkillsPath, JSON.stringify(obj, null, 2));
+  }
+
+  private skillListSignature(list: SkillItem[]): string {
+    return [...list]
+      .sort((a, b) => a.slug.localeCompare(b.slug))
+      .map((s) => `${s.slug}|${s.updatedAt ?? 0}|${s.enabled ? 1 : 0}|${s.locked ? 1 : 0}|${(s.content || '').length}`)
+      .join('\n');
+  }
+
   private isProjectScoped(): boolean {
     return path.resolve(this.baseDir).toLowerCase() !== path.resolve(this.globalBaseDir).toLowerCase();
   }
 
-  private mergeSkillLists(a: SkillItem[], b: SkillItem[]): SkillItem[] {
+  private mergeSkillLists(a: SkillItem[], b: SkillItem[], tombstones?: Map<string, number>): SkillItem[] {
     const bySlug = new Map<string, SkillItem>();
     for (const s of [...a, ...b]) {
       if (!s || !s.slug) continue;
       const key = s.slug.toLowerCase();
+      const deletedAt = tombstones?.get(key);
+      // Respect explicit delete tombstone unless the skill was intentionally re-saved AFTER deletion
+      if (deletedAt && (s.updatedAt ?? 0) <= deletedAt) continue;
       const prev = bySlug.get(key);
       if (!prev || (s.updatedAt ?? 0) > (prev.updatedAt ?? 0)) {
         bySlug.set(key, s);
@@ -1125,17 +1161,23 @@ export class AnddyStore {
   // --- Skills (SKILL.md) — Dual-synced Global Vault + Active Project ---
   async listSkills(): Promise<SkillItem[]> {
     await this.ensureDirs();
+    const tombstones = await this.readDeletedSkillSlugs();
     const globalSkills = await this.readJsonArrayFile<SkillItem>(this.globalSkillsPath);
     if (!this.isProjectScoped()) {
-      return globalSkills.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+      const cleaned = this.mergeSkillLists(globalSkills, [], tombstones);
+      if (this.skillListSignature(cleaned) !== this.skillListSignature(globalSkills)) {
+        await this.writeFileAtomic(this.globalSkillsPath, JSON.stringify(cleaned, null, 2));
+      }
+      return cleaned;
     }
     const projectSkills = await this.readJsonArrayFile<SkillItem>(this.skillsPath);
-    const merged = this.mergeSkillLists(globalSkills, projectSkills);
-    // Keep both stores converged if either had newer/additional skills
-    if (merged.length !== projectSkills.length) {
+    const merged = this.mergeSkillLists(globalSkills, projectSkills, tombstones);
+    const mergedSig = this.skillListSignature(merged);
+    // Converge on ANY edit, toggle, add, or tombstoned deletion — not just length mismatch!
+    if (mergedSig !== this.skillListSignature(projectSkills)) {
       await this.writeFileAtomic(this.skillsPath, JSON.stringify(merged, null, 2));
     }
-    if (merged.length !== globalSkills.length) {
+    if (mergedSig !== this.skillListSignature(globalSkills)) {
       await this.writeFileAtomic(this.globalSkillsPath, JSON.stringify(merged, null, 2));
     }
     return merged;
@@ -1221,6 +1263,11 @@ export class AnddyStore {
     }
 
     await this.writeSkills(next);
+    // Clear any prior delete tombstone if user explicitly re-saved/re-installed this slug
+    const tombstones = await this.readDeletedSkillSlugs();
+    if (tombstones.delete(item.slug.toLowerCase())) {
+      await this.writeDeletedSkillSlugs(tombstones);
+    }
     await this.writeSkillMarkdown(this.skillsDir, item);
     if (this.isProjectScoped()) {
       await this.writeSkillMarkdown(this.globalSkillsDir, item);
@@ -1249,6 +1296,9 @@ export class AnddyStore {
       return skills;
     }
     const next = await this.writeSkills(skills.filter((s) => s.id !== id));
+    const tombstones = await this.readDeletedSkillSlugs();
+    tombstones.set(target.slug.toLowerCase(), Date.now());
+    await this.writeDeletedSkillSlugs(tombstones);
     await fs.rm(path.join(this.skillsDir, target.slug), { recursive: true, force: true });
     if (this.isProjectScoped()) {
       await fs.rm(path.join(this.globalSkillsDir, target.slug), { recursive: true, force: true });

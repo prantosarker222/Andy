@@ -69,7 +69,7 @@ export function parseGitHubUrl(input: string): ParsedGitHubTarget {
 function ghHeaders(pat?: string): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'Andy-Agent/1.3.6',
+    'User-Agent': 'Andy-Agent/1.3.9',
   };
   if (pat?.trim()) {
     headers.Authorization = `Bearer ${pat.trim()}`;
@@ -247,6 +247,7 @@ export async function importSkillsFromGitHub(
       content: inspection.readmePreview,
       sourceUrl: inspection.url,
       enabled: true,
+      locked: true,
     });
     return {
       imported: 1,
@@ -292,6 +293,7 @@ export async function importSkillsFromGitHub(
       content: parsed.content,
       sourceUrl: `https://github.com/${target.owner}/${target.repo}/blob/${branch}/${relPath}`,
       enabled: true,
+      locked: true,
     });
     imported += 1;
   }
