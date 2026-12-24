@@ -141,8 +141,17 @@ export async function backupSkillsToGitHub(params: {
     };
   }
 
+  const catalogIndex = safeSkills.map((s) => ({
+    slug: s.slug,
+    name: s.name,
+    description: s.description,
+    relPath: `${BACKUP_FOLDER}/${s.slug}/SKILL.md`,
+    sourceUrl: s.sourceUrl,
+  }));
+
   const filesToUpload: Array<{ path: string; content: string }> = [
     { path: `${BACKUP_FOLDER}/skills.json`, content: JSON.stringify(safeSkills, null, 2) },
+    { path: `${BACKUP_FOLDER}/catalog.json`, content: JSON.stringify(catalogIndex, null, 2) },
   ];
   for (const s of safeSkills) {
     const md = [

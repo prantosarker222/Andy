@@ -49,6 +49,11 @@ import { discardGitSandbox, getGitSandboxStatus, mergeGitSandbox, startGitSandbo
 import { getGitWorkspaceStatus, syncWorkspaceToGitHub } from './github/gitSync';
 import { importSkillsFromGitHub } from './github/githubInspector';
 import { backupSkillsToGitHub, restoreSkillsFromGitHub } from './github/skillsBackup';
+import {
+  installSkillFromCatalog,
+  searchSkillCatalogEntries,
+  syncRemoteSkillCatalog,
+} from './github/skillCatalog';
 import { listModels, testConnection } from './llm/client';
 import { countPoolByRole, probeModelPoolHealth, syncModelPoolFromProfile } from './llm/modelPool';
 import { discoverLocalModels } from './llm/localDiscovery';
@@ -1053,7 +1058,19 @@ function registerIpc() {
     ) => store.saveSkill(skill),
   );
   ipcMain.handle('skills:toggle', (_e, id: string) => store.toggleSkill(id));
-  ipcMain.handle('skills:delete', (_e, id: string) => store.deleteSkill(id));
+  ipcMain.handle('skills:delete', (_e, id: string, force?: boolean) => store.deleteSkill(id, Boolean(force)));
+  ipcMain.handle('skills:syncCatalog', (_e, params?: { repoSlug?: string; force?: boolean }) =>
+    syncRemoteSkillCatalog({ store, repoSlug: params?.repoSlug, force: params?.force }),
+  );
+  ipcMain.handle('skills:searchCatalog', async (_e, query: string, limit = 12) => {
+    const catalog = await syncRemoteSkillCatalog({ store, force: false });
+    const installed = await store.listSkills();
+    const installedSlugs = new Set(installed.map((s) => s.slug.toLowerCase()));
+    return searchSkillCatalogEntries(query, catalog.entries, installedSlugs, limit);
+  });
+  ipcMain.handle('skills:installFromCatalog', (_e, slugOrPath: string) =>
+    installSkillFromCatalog({ store, slugOrPath }),
+  );
   ipcMain.handle('skills:importFromGitHub', async (_e, repoOrUrl: string, specificPath?: string) => {
     const s = await store.getSettings();
     const res = await importSkillsFromGitHub(repoOrUrl, store, specificPath, s.githubPat);

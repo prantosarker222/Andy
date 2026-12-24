@@ -175,13 +175,22 @@ interface AnddyContextValue {
     content: string;
   }) => Promise<void>;
   toggleSkill: (id: string) => Promise<void>;
-  deleteSkill: (id: string) => Promise<void>;
+  deleteSkill: (id: string, force?: boolean) => Promise<void>;
   importSkillsFromGitHub: (
     repoOrUrl: string,
     specificPath?: string,
   ) => Promise<{ imported: number; skills: SkillItem[]; message: string }>;
   backupSkillsToGitHub: () => Promise<{ ok: boolean; committedFiles: number; repoSlug?: string; message: string }>;
   restoreSkillsFromGitHub: () => Promise<{ ok: boolean; restoredCount: number; skills: SkillItem[]; message: string }>;
+  syncSkillCatalog: (params?: { repoSlug?: string; force?: boolean }) => Promise<import('../../shared/types').SkillCatalogState>;
+  searchSkillCatalog: (query: string, limit?: number) => Promise<import('../../shared/types').RemoteCatalogSkill[]>;
+  installSkillFromCatalog: (slugOrPath: string) => Promise<{
+    ok: boolean;
+    skill?: SkillItem;
+    alreadyExisted?: boolean;
+    skills: SkillItem[];
+    message: string;
+  }>;
 
   addMemory: (category: MemoryCategory, content: string, tags?: string[]) => Promise<void>;
   deleteMemory: (id: string) => Promise<void>;
@@ -981,8 +990,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setSkills(await window.anddy.skills.toggle(id));
   }, []);
 
-  const deleteSkill = useCallback(async (id: string) => {
-    setSkills(await window.anddy.skills.delete(id));
+  const deleteSkill = useCallback(async (id: string, force = false) => {
+    setSkills(await window.anddy.skills.delete(id, force));
   }, []);
 
   const importSkillsFromGitHub = useCallback(async (repoOrUrl: string, specificPath?: string) => {
@@ -997,6 +1006,20 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const restoreSkillsFromGitHub = useCallback(async () => {
     const res = await window.anddy.skills.restoreFromGitHub();
+    if (res.ok) setSkills(res.skills);
+    return res;
+  }, []);
+
+  const syncSkillCatalog = useCallback(async (params?: { repoSlug?: string; force?: boolean }) => {
+    return window.anddy.skills.syncCatalog(params);
+  }, []);
+
+  const searchSkillCatalog = useCallback(async (query: string, limit = 12) => {
+    return window.anddy.skills.searchCatalog(query, limit);
+  }, []);
+
+  const installSkillFromCatalog = useCallback(async (slugOrPath: string) => {
+    const res = await window.anddy.skills.installFromCatalog(slugOrPath);
     if (res.ok) setSkills(res.skills);
     return res;
   }, []);
@@ -1434,6 +1457,9 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         importSkillsFromGitHub,
         backupSkillsToGitHub,
         restoreSkillsFromGitHub,
+        syncSkillCatalog,
+        searchSkillCatalog,
+        installSkillFromCatalog,
         addMemory,
         deleteMemory,
         reflectOnActiveChat,

@@ -373,6 +373,10 @@ export class AnddyStore {
     return this.baseDir;
   }
 
+  getGlobalDataDir(): string {
+    return this.globalBaseDir;
+  }
+
   getWorkingDirectory(): string {
     return this.activeWorkingDir;
   }
@@ -625,6 +629,8 @@ export class AnddyStore {
             ? parsed.dailyBudgetUsd
             : 0,
         autoBackupSkillsToGitHub: Boolean(parsed.autoBackupSkillsToGitHub),
+        skillsCatalogRepo: typeof parsed.skillsCatalogRepo === 'string' ? parsed.skillsCatalogRepo.trim() : '',
+        autoInstallCatalogSkills: parsed.autoInstallCatalogSkills ?? true,
         lastAppVersion: typeof parsed.lastAppVersion === 'string' ? parsed.lastAppVersion.trim() : undefined,
       };
     } catch {
@@ -698,6 +704,8 @@ export class AnddyStore {
           ? settings.dailyBudgetUsd
           : 0,
       autoBackupSkillsToGitHub: Boolean(settings.autoBackupSkillsToGitHub),
+      skillsCatalogRepo: settings.skillsCatalogRepo?.trim() || '',
+      autoInstallCatalogSkills: settings.autoInstallCatalogSkills ?? true,
       lastAppVersion: settings.lastAppVersion?.trim() || undefined,
       profiles: settings.profiles.map((p) => ({
         ...p,
@@ -1168,6 +1176,8 @@ export class AnddyStore {
     sourceUrl?: string;
     enabled?: boolean;
     autoLearned?: boolean;
+    locked?: boolean;
+    fromCatalog?: boolean;
   }): Promise<SkillItem[]> {
     const skills = await this.listSkills();
     const slug = this.makeSlug(input.slug || input.name);
@@ -1187,6 +1197,8 @@ export class AnddyStore {
         sourceUrl: input.sourceUrl ?? prev.sourceUrl,
         enabled: input.enabled ?? prev.enabled,
         autoLearned: input.autoLearned ?? prev.autoLearned,
+        locked: input.locked ?? prev.locked,
+        fromCatalog: input.fromCatalog ?? prev.fromCatalog,
         updatedAt: now,
       };
       next = [...skills];
@@ -1201,6 +1213,8 @@ export class AnddyStore {
         sourceUrl: input.sourceUrl,
         enabled: input.enabled ?? true,
         autoLearned: input.autoLearned,
+        locked: input.locked,
+        fromCatalog: input.fromCatalog,
         updatedAt: now,
       };
       next = [item, ...skills];
@@ -1226,15 +1240,18 @@ export class AnddyStore {
     return this.writeSkills(next);
   }
 
-  async deleteSkill(id: string): Promise<SkillItem[]> {
+  async deleteSkill(id: string, force = false): Promise<SkillItem[]> {
     const skills = await this.listSkills();
     const target = skills.find((s) => s.id === id);
+    if (!target) return skills;
+    // Permanent skills downloaded from the GitHub catalog are protected unless explicitly forced
+    if (target.locked && !force) {
+      return skills;
+    }
     const next = await this.writeSkills(skills.filter((s) => s.id !== id));
-    if (target) {
-      await fs.rm(path.join(this.skillsDir, target.slug), { recursive: true, force: true });
-      if (this.isProjectScoped()) {
-        await fs.rm(path.join(this.globalSkillsDir, target.slug), { recursive: true, force: true });
-      }
+    await fs.rm(path.join(this.skillsDir, target.slug), { recursive: true, force: true });
+    if (this.isProjectScoped()) {
+      await fs.rm(path.join(this.globalSkillsDir, target.slug), { recursive: true, force: true });
     }
     return next;
   }

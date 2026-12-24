@@ -22,6 +22,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Shield,
   Smartphone,
   Sparkles,
   Square,
@@ -35,6 +36,7 @@ import type {
   EventTriggerKind,
   GitSandboxStatus,
   GitWorkspaceStatus,
+  RemoteCatalogSkill,
   MemoryCategory,
   ModelRole,
   ProjectSearchMatch,
@@ -77,6 +79,9 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     importSkillsFromGitHub,
     backupSkillsToGitHub,
     restoreSkillsFromGitHub,
+    syncSkillCatalog,
+    searchSkillCatalog,
+    installSkillFromCatalog,
     memories,
     addMemory,
     deleteMemory,
@@ -174,6 +179,12 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
   const [ghUrl, setGhUrl] = useState('');
   const [importingGh, setImportingGh] = useState(false);
   const [syncingSkillsGh, setSyncingSkillsGh] = useState<'backup' | 'restore' | null>(null);
+  const [catalogRepoInput, setCatalogRepoInput] = useState('');
+  const [catalogQuery, setCatalogQuery] = useState('');
+  const [catalogTotal, setCatalogTotal] = useState<number>(0);
+  const [catalogHits, setCatalogHits] = useState<RemoteCatalogSkill[]>([]);
+  const [syncingCatalog, setSyncingCatalog] = useState(false);
+  const [installingSlug, setInstallingSlug] = useState<string | null>(null);
   const [skillMsg, setSkillMsg] = useState('');
   const [editingSkill, setEditingSkill] = useState<{
     id?: string;
@@ -344,6 +355,57 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
       setSkillMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setSyncingSkillsGh(null);
+    }
+  };
+
+  const handleSyncCatalog = async (force = true) => {
+    if (syncingCatalog) return;
+    setSyncingCatalog(true);
+    setSkillMsg('');
+    try {
+      const targetRepo = (catalogRepoInput || settings?.skillsCatalogRepo || settings?.githubRepo || '').trim();
+      if (targetRepo && settings && targetRepo !== (settings.skillsCatalogRepo || '')) {
+        await saveSettings({ ...settings, skillsCatalogRepo: targetRepo });
+      }
+      const st = await syncSkillCatalog({ repoSlug: targetRepo || undefined, force });
+      setCatalogTotal(st.totalCount);
+      if (st.error) {
+        setSkillMsg(`Catalog: ${st.error}${st.totalCount > 0 ? ` (showing ${st.totalCount} cached)` : ''}`);
+      } else {
+        setSkillMsg(`Catalog synced: ${st.totalCount} skill(s) indexed from ${st.repoSlug}.`);
+      }
+      const hits = await searchSkillCatalog(catalogQuery, 10);
+      setCatalogHits(hits);
+    } catch (err) {
+      setSkillMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncingCatalog(false);
+    }
+  };
+
+  const handleSearchCatalog = async (q: string) => {
+    setCatalogQuery(q);
+    try {
+      const hits = await searchSkillCatalog(q, 10);
+      setCatalogHits(hits);
+    } catch {
+      setCatalogHits([]);
+    }
+  };
+
+  const handleInstallCatalogSkill = async (slug: string) => {
+    if (installingSlug) return;
+    setInstallingSlug(slug);
+    setSkillMsg('');
+    try {
+      const res = await installSkillFromCatalog(slug);
+      setSkillMsg(res.message);
+      const hits = await searchSkillCatalog(catalogQuery, 10);
+      setCatalogHits(hits);
+    } catch (err) {
+      setSkillMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInstallingSlug(null);
     }
   };
 
@@ -1012,6 +1074,107 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
             </div>
             <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
               {skills.length} skill(s) stored in global vault (persist across updates & projects)
+              {catalogTotal > 0 ? ` • Catalog: ${catalogTotal} remote` : ''}
+            </div>
+
+            <div
+              style={{
+                marginTop: 2,
+                padding: 7,
+                borderRadius: 8,
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-elevated)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 5,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                  Skill Catalog (200–500+ on-demand)
+                </span>
+                <label
+                  style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10, color: 'var(--text-muted)', cursor: 'pointer' }}
+                  title="Let Andy auto-discover and install matching skills from the GitHub catalog during chat"
+                >
+                  <input
+                    type="checkbox"
+                    checked={settings?.autoInstallCatalogSkills ?? true}
+                    onChange={(e) => {
+                      if (!settings) return;
+                      void saveSettings({ ...settings, autoInstallCatalogSkills: e.target.checked });
+                    }}
+                  />
+                  Auto in chat
+                </label>
+              </div>
+              <div style={{ display: 'flex', gap: 5 }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, height: 26, fontSize: 11 }}
+                  placeholder={settings?.skillsCatalogRepo || settings?.githubRepo || 'owner/skills-repo'}
+                  value={catalogRepoInput}
+                  onChange={(e) => setCatalogRepoInput(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ height: 26, padding: '0 8px' }}
+                  disabled={syncingCatalog}
+                  title="Sync catalog index from GitHub"
+                  onClick={() => void handleSyncCatalog(true)}
+                >
+                  {syncingCatalog ? <Loader2 size={11} className="spin" /> : <RefreshCw size={11} />}
+                </button>
+              </div>
+              <input
+                className="input"
+                style={{ height: 26, fontSize: 11 }}
+                placeholder="Search catalog skills (e.g. react, python, seo)..."
+                value={catalogQuery}
+                onChange={(e) => void handleSearchCatalog(e.target.value)}
+              />
+              {catalogHits.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 150, overflowY: 'auto' }}>
+                  {catalogHits.map((hit) => (
+                    <div
+                      key={`${hit.repoSlug}-${hit.relPath}`}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 6,
+                        padding: '4px 6px',
+                        borderRadius: 6,
+                        background: 'var(--bg-surface)',
+                        fontSize: 11,
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {hit.name}
+                        </div>
+                        <div style={{ fontSize: 10, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {hit.description}
+                        </div>
+                      </div>
+                      {hit.alreadyInstalled ? (
+                        <span className="badge" style={{ fontSize: 9.5, color: 'var(--success)' }}>Saved</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          style={{ height: 22, fontSize: 10, padding: '0 7px' }}
+                          disabled={installingSlug === hit.slug}
+                          onClick={() => void handleInstallCatalogSkill(hit.slug)}
+                        >
+                          {installingSlug === hit.slug ? <Loader2 size={10} className="spin" /> : 'Install'}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
             {skillMsg && <div style={{ fontSize: 11.5, color: 'var(--teal)' }}>{skillMsg}</div>}
           </form>
@@ -1102,12 +1265,25 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
                     </span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    {sk.locked && (
+                      <span
+                        className="badge"
+                        title="Permanent skill (protected from deletion & updates)"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: 'var(--teal)' }}
+                      >
+                        <Shield size={9} /> Permanent
+                      </span>
+                    )}
                     {sk.autoLearned && <span className="badge">Learned</span>}
                     <button
                       className="icon-btn"
+                      title={sk.locked ? 'Permanent skill — click to force remove' : 'Delete skill'}
                       onClick={(e) => {
                         e.stopPropagation();
-                        void deleteSkill(sk.id);
+                        if (sk.locked && !window.confirm(`"${sk.name}" is marked Permanent. Remove it from this PC?`)) {
+                          return;
+                        }
+                        void deleteSkill(sk.id, Boolean(sk.locked));
                       }}
                     >
                       <Trash2 size={12} />

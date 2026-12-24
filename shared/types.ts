@@ -260,7 +260,32 @@ export interface SkillItem {
   sourceUrl?: string;
   enabled: boolean;
   autoLearned?: boolean;
+  locked?: boolean;
+  fromCatalog?: boolean;
   updatedAt: number;
+}
+
+export interface RemoteCatalogSkill {
+  slug: string;
+  name: string;
+  description: string;
+  tags?: string[];
+  relPath: string;
+  repoSlug: string;
+  branch: string;
+  sourceUrl: string;
+  alreadyInstalled?: boolean;
+  score?: number;
+}
+
+export interface SkillCatalogState {
+  repoSlug: string;
+  branch: string;
+  syncedAt: number;
+  totalCount: number;
+  entries: RemoteCatalogSkill[];
+  fromCache?: boolean;
+  error?: string;
 }
 
 export type MemoryCategory = 'preference' | 'environment' | 'workflow' | 'lesson' | 'fact';
@@ -628,6 +653,8 @@ export interface AnddySettings {
   chatWallpaper?: string;
   dailyBudgetUsd?: number;
   autoBackupSkillsToGitHub?: boolean;
+  skillsCatalogRepo?: string;
+  autoInstallCatalogSkills?: boolean;
   lastAppVersion?: string;
 }
 
@@ -1042,15 +1069,26 @@ export interface AnddyApi {
       sourceUrl?: string;
       enabled?: boolean;
       autoLearned?: boolean;
+      locked?: boolean;
+      fromCatalog?: boolean;
     }) => Promise<SkillItem[]>;
     toggle: (id: string) => Promise<SkillItem[]>;
-    delete: (id: string) => Promise<SkillItem[]>;
+    delete: (id: string, force?: boolean) => Promise<SkillItem[]>;
     importFromGitHub: (
       repoOrUrl: string,
       specificPath?: string,
     ) => Promise<{ imported: number; skills: SkillItem[]; message: string }>;
     backupToGitHub: () => Promise<{ ok: boolean; committedFiles: number; repoSlug?: string; message: string }>;
     restoreFromGitHub: () => Promise<{ ok: boolean; restoredCount: number; skills: SkillItem[]; message: string }>;
+    syncCatalog: (params?: { repoSlug?: string; force?: boolean }) => Promise<SkillCatalogState>;
+    searchCatalog: (query: string, limit?: number) => Promise<RemoteCatalogSkill[]>;
+    installFromCatalog: (slugOrPath: string) => Promise<{
+      ok: boolean;
+      skill?: SkillItem;
+      alreadyExisted?: boolean;
+      skills: SkillItem[];
+      message: string;
+    }>;
   };
   brain: {
     listMemories: () => Promise<MemoryFact[]>;

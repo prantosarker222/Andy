@@ -91,7 +91,7 @@ const SKILL_ROOT_DOCS = new Set([
   '.github/copilot-instructions.md',
 ]);
 
-function isDiscoverableSkillFile(filePath: string): boolean {
+export function isDiscoverableSkillFile(filePath: string): boolean {
   const lower = filePath.toLowerCase();
   if (/(^|\/)skill\.md$/i.test(lower)) return true;
   if (SKILL_ROOT_DOCS.has(lower)) return true;

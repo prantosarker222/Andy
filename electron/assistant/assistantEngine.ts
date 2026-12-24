@@ -34,6 +34,12 @@ import {
   inspectGitHubRepo,
 } from '../github/githubInspector';
 import { backupSkillsToGitHub } from '../github/skillsBackup';
+import {
+  installSkillFromCatalog,
+  loadCachedSkillCatalog,
+  searchSkillCatalogEntries,
+  syncRemoteSkillCatalog,
+} from '../github/skillCatalog';
 import { getGitSandboxStatus, startGitSandbox } from '../github/gitSandbox';
 import { streamCompletion } from '../llm/client';
 import {
@@ -419,6 +425,31 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
         installCommand: { type: 'string' },
       },
       required: ['repoOrUrl'],
+    },
+  },
+  {
+    name: 'search_github_skill_catalog',
+    description:
+      'Search Andy’s remote GitHub skill catalog (supports 200-500+ skills using instant local cache) to find relevant specialized skills for the current conversation/task.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Keywords describing the task or domain (e.g. react, python, seo, docker, scraping).' },
+        limit: { type: 'integer', description: 'Max results to return (default 8).' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'install_catalog_skill',
+    description:
+      'Download a skill on-demand from Andy’s GitHub skill catalog and save it PERMANENTLY on this PC (locked so it is never auto-deleted). Immediately returns its full instructions so you can apply it right away.',
+    parameters: {
+      type: 'object',
+      properties: {
+        slugOrPath: { type: 'string', description: 'Skill slug, name, or relPath returned by search_github_skill_catalog or <matching_remote_skills>.' },
+      },
+      required: ['slugOrPath'],
     },
   },
   {
@@ -1119,6 +1150,8 @@ function buildSystemPrompt(params: {
   globalInstructions?: string;
   memories: MemoryFact[];
   skills: SkillItem[];
+  matchingRemoteSkills?: Array<{ slug: string; name: string; description: string }>;
+  catalogTotalCount?: number;
   projectSnapshot?: string;
   projectRulesMd?: string;
   crossChatContext?: string;
@@ -1195,6 +1228,15 @@ function buildSystemPrompt(params: {
           .join('\n')}\nCall read_skill(slug) whenever a task matches one of these skills.\n</installed_skills>`
       : '';
 
+  const remoteSkillsBlock =
+    params.matchingRemoteSkills && params.matchingRemoteSkills.length > 0
+      ? `\n<matching_remote_skills catalog_total="${params.catalogTotalCount ?? 0}">\nThese skills are available in your GitHub skill catalog but NOT downloaded yet:\n${params.matchingRemoteSkills
+          .map((s) => `- ${s.slug} (${s.name}): ${s.description}`)
+          .join('\n')}\nWhen a task clearly benefits from one of these, call \`install_catalog_skill(slug)\` to download & permanently store it on this PC (never auto-deleted), then follow its instructions!\n</matching_remote_skills>`
+      : params.catalogTotalCount && params.catalogTotalCount > 0
+        ? `\n<remote_skill_catalog total="${params.catalogTotalCount}">Use \`search_github_skill_catalog(query)\` whenever a specialized skill could improve your answer, then \`install_catalog_skill(slug)\` to install it permanently.</remote_skill_catalog>`
+        : '';
+
   const autoLearnNote = params.autoLearnBrain
     ? '- HERMES SELF-LEARNING LOOP IS ON: Save durable user preferences/fixes via `remember_fact` and reusable workflows via `save_skill`.'
     : '';
@@ -1231,7 +1273,7 @@ ${modeBlock}
 - LONG-RUNNING COMMAND RULE: Actively running commands are NOT killed at 90s. If a command returns \`[Still Running — moved to Background Task bg_xxxx]\`, it has NOT failed — do NOT restart it! Poll \`get_background_task_output(taskId="...")\` (or \`list_background_tasks\`) until it completes, then inspect its actual exit code.
 ${autoLearnNote}
 ${reasoningInstruction}
-- Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${projectRulesBlock}${crossChatBlock}${projectBlock}${modelsBlock}${memoryBlock}${skillsBlock}`;
+- Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${projectRulesBlock}${crossChatBlock}${projectBlock}${modelsBlock}${memoryBlock}${skillsBlock}${remoteSkillsBlock}`;
 }
 
 function buildLlmMessages(
@@ -1836,6 +1878,27 @@ ${transcript}`;
       }
     }
 
+    // Lazy on-demand lookup against cached 200-500+ GitHub skill catalog (0ms local cache)
+    let matchingRemoteSkills: Array<{ slug: string; name: string; description: string }> = [];
+    let catalogTotalCount = 0;
+    if (settings.enableAssistantTools && (settings.autoInstallCatalogSkills ?? true)) {
+      const cachedCatalog = await loadCachedSkillCatalog(this.deps.store).catch(() => null);
+      if (cachedCatalog && cachedCatalog.entries.length > 0) {
+        catalogTotalCount = cachedCatalog.entries.length;
+        const installedSlugs = new Set(skills.map((sk) => sk.slug.toLowerCase()));
+        if (lastUserMsg?.content?.trim()) {
+          matchingRemoteSkills = searchSkillCatalogEntries(
+            lastUserMsg.content,
+            cachedCatalog.entries,
+            installedSlugs,
+            5,
+          )
+            .filter((e) => !e.alreadyInstalled)
+            .map((e) => ({ slug: e.slug, name: e.name, description: e.description }));
+        }
+      }
+    }
+
     const tools = settings.enableAssistantTools ? [...ASSISTANT_TOOLS, ...mcpTools] : undefined;
     const systemPrompt = buildSystemPrompt({
       basePrompt: persona.systemPrompt,
@@ -1850,6 +1913,8 @@ ${transcript}`;
       globalInstructions: settings.globalInstructions,
       memories,
       skills,
+      matchingRemoteSkills,
+      catalogTotalCount,
       projectSnapshot,
       projectRulesMd: projectRules.exists ? projectRules.content : '',
       crossChatContext,
@@ -3121,6 +3186,57 @@ ${transcript}`;
         }
         activity.status = 'completed';
         activity.result = `Installed ${inspection.fullName} into ${installedDir}${cmdOutput}`;
+        return;
+      }
+
+      case 'search_github_skill_catalog': {
+        const query = String(args.query ?? '').trim();
+        const limit = typeof args.limit === 'number' ? Math.max(1, Math.min(20, args.limit)) : 8;
+        const catalog = await syncRemoteSkillCatalog({ store: this.deps.store, force: false });
+        if (catalog.entries.length === 0) {
+          activity.status = 'completed';
+          activity.result = catalog.error
+            ? `Catalog unavailable: ${catalog.error}`
+            : `No skills found in catalog repo ${catalog.repoSlug}.`;
+          return;
+        }
+        const localSkills = await this.deps.store.listSkills();
+        const installedSlugs = new Set(localSkills.map((s) => s.slug.toLowerCase()));
+        const matches = searchSkillCatalogEntries(query, catalog.entries, installedSlugs, limit);
+        activity.status = 'completed';
+        activity.result = JSON.stringify(
+          {
+            repo: catalog.repoSlug,
+            totalIndexed: catalog.totalCount,
+            matches: matches.map((m) => ({
+              slug: m.slug,
+              name: m.name,
+              description: m.description,
+              relPath: m.relPath,
+              alreadyInstalled: m.alreadyInstalled,
+            })),
+          },
+          null,
+          2,
+        );
+        return;
+      }
+
+      case 'install_catalog_skill': {
+        const slugOrPath = String(args.slugOrPath ?? '').trim();
+        if (!slugOrPath) throw new Error('slugOrPath is required.');
+        const res = await installSkillFromCatalog({
+          store: this.deps.store,
+          slugOrPath,
+        });
+        if (!res.ok || !res.skill) {
+          activity.status = 'error';
+          activity.result = res.message;
+          return;
+        }
+        this.deps.emit({ type: 'skills_updated', skills: res.skills });
+        activity.status = 'completed';
+        activity.result = `${res.message}\n\n# ${res.skill.name}\n${res.skill.description}\n\n${res.skill.content}`;
         return;
       }
 

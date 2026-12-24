@@ -114,11 +114,17 @@ const api: AnddyApi = {
     list: () => ipcRenderer.invoke('skills:list'),
     save: (skill) => ipcRenderer.invoke('skills:save', skill),
     toggle: (id: string) => ipcRenderer.invoke('skills:toggle', id),
-    delete: (id: string) => ipcRenderer.invoke('skills:delete', id),
+    delete: (id: string, force?: boolean) => ipcRenderer.invoke('skills:delete', id, force),
     importFromGitHub: (repoOrUrl: string, specificPath?: string) =>
       ipcRenderer.invoke('skills:importFromGitHub', repoOrUrl, specificPath),
     backupToGitHub: () => ipcRenderer.invoke('skills:backupToGitHub'),
     restoreFromGitHub: () => ipcRenderer.invoke('skills:restoreFromGitHub'),
+    syncCatalog: (params?: { repoSlug?: string; force?: boolean }) =>
+      ipcRenderer.invoke('skills:syncCatalog', params),
+    searchCatalog: (query: string, limit?: number) =>
+      ipcRenderer.invoke('skills:searchCatalog', query, limit),
+    installFromCatalog: (slugOrPath: string) =>
+      ipcRenderer.invoke('skills:installFromCatalog', slugOrPath),
   },
   brain: {
     listMemories: () => ipcRenderer.invoke('brain:listMemories'),
