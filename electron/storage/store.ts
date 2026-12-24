@@ -261,7 +261,7 @@ const DEFAULT_SETTINGS: AnddySettings = {
   autoExpandErrors: false,
   clarificationPolicy: 'when_ambiguous',
   maxCommandRetries: 3,
-  commandTimeoutSec: 90,
+  commandTimeoutSec: 180,
   replyLanguage: 'auto',
   globalInstructions: '',
   checkpointLimit: 20,
@@ -542,9 +542,9 @@ export class AnddyStore {
             ? Math.round(parsed.maxCommandRetries)
             : 3,
         commandTimeoutSec:
-          typeof parsed.commandTimeoutSec === 'number' && parsed.commandTimeoutSec >= 15 && parsed.commandTimeoutSec <= 600
+          typeof parsed.commandTimeoutSec === 'number' && parsed.commandTimeoutSec >= 30 && parsed.commandTimeoutSec <= 1800
             ? Math.round(parsed.commandTimeoutSec)
-            : 90,
+            : 180,
         replyLanguage:
           parsed.replyLanguage === 'bn' || parsed.replyLanguage === 'en' || parsed.replyLanguage === 'auto'
             ? parsed.replyLanguage

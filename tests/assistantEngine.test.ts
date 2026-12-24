@@ -6,6 +6,7 @@ import type { ChatStreamEvent } from '../shared/types';
 import { AssistantEngine, buildProjectSnapshot, runPowerShellCommand } from '../electron/assistant/assistantEngine';
 import type { LlmResponse } from '../electron/llm/types';
 import { AnddyStore } from '../electron/storage/store';
+import { BackgroundTaskManager } from '../electron/terminal/backgroundTaskManager';
 
 describe('AssistantEngine', () => {
   let tmpDir = '';
@@ -259,4 +260,39 @@ describe('AssistantEngine', () => {
     expect(res.exitCode).toBe(124);
     expect(res.output).toContain('timed out');
   }, 15000);
+
+  it('promotes still-running commands to BackgroundTaskManager instead of killing them', async () => {
+    const controller = new AbortController();
+    const bgMgr = new BackgroundTaskManager();
+    try {
+      const res = await runPowerShellCommand(
+        'Start-Sleep -Seconds 4; Write-Output "AFTER_HANDOFF"',
+        os.tmpdir(),
+        controller.signal,
+        undefined,
+        2200,
+        1000,
+        {
+          adoptToBackground: (proc, initialOutput, startedAt) =>
+            bgMgr.adopt({ proc, command: 'slow-test', cwd: os.tmpdir(), initialOutput, startedAt }),
+        },
+      );
+      expect(res.exitCode).toBe(0);
+      expect(res.stillRunning).toBe(true);
+      expect(res.backgroundTaskId).toBeTruthy();
+      expect(res.output).toContain('Still Running');
+
+      // Wait for the adopted background process to finish cleanly
+      const deadline = Date.now() + 10000;
+      let done = bgMgr.getOutput(res.backgroundTaskId!);
+      while (Date.now() < deadline && done.task?.status === 'running') {
+        await new Promise((r) => setTimeout(r, 150));
+        done = bgMgr.getOutput(res.backgroundTaskId!);
+      }
+      expect(done.task?.status).toBe('completed');
+      expect(done.output).toContain('AFTER_HANDOFF');
+    } finally {
+      bgMgr.dispose();
+    }
+  }, 20000);
 });

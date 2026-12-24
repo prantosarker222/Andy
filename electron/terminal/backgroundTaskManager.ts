@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import type { BackgroundTaskInfo, BackgroundTaskStatus } from '../../shared/types';
@@ -17,7 +17,7 @@ interface ManagedTask {
   startedAt: number;
   finishedAt?: number;
   output: string;
-  proc: ChildProcessWithoutNullStreams | null;
+  proc: ChildProcess | null;
 }
 
 export class BackgroundTaskManager {
@@ -138,11 +138,73 @@ export class BackgroundTaskManager {
     return this.toInfo(task);
   }
 
+  adopt(params: {
+    proc: ChildProcess;
+    command: string;
+    cwd: string;
+    label?: string;
+    initialOutput?: string;
+    startedAt?: number;
+  }): BackgroundTaskInfo {
+    const cleanCmd = params.command.trim();
+    const id = `bg_${crypto.randomUUID().slice(0, 8)}`;
+    const task: ManagedTask = {
+      id,
+      label: params.label?.trim() || cleanCmd.slice(0, 48) || 'Running Command',
+      command: cleanCmd,
+      cwd: params.cwd.trim() || os.homedir(),
+      status: 'running',
+      startedAt: params.startedAt ?? Date.now(),
+      output: (params.initialOutput || '').slice(-MAX_OUTPUT_BYTES),
+      proc: params.proc,
+    };
+    this.tasks.set(id, task);
+
+    const proc = params.proc;
+    if (proc.exitCode !== null) {
+      task.exitCode = proc.exitCode;
+      task.status = proc.exitCode === 0 ? 'completed' : 'failed';
+      task.finishedAt = Date.now();
+      task.proc = null;
+      this.emitNow();
+      return this.toInfo(task);
+    }
+
+    proc.stdout?.on('data', (d: Buffer) => this.appendOutput(task, d.toString('utf8')));
+    proc.stderr?.on('data', (d: Buffer) => this.appendOutput(task, d.toString('utf8')));
+    proc.on('error', (err) => {
+      if (task.status === 'running') {
+        task.status = 'failed';
+        task.exitCode = -1;
+        task.finishedAt = Date.now();
+        this.appendOutput(task, `\n[Error: ${err.message}]\n`);
+        task.proc = null;
+        this.emitNow();
+      }
+    });
+    proc.on('close', (code) => {
+      if (task.status === 'running') {
+        task.exitCode = code ?? 0;
+        task.status = task.exitCode === 0 ? 'completed' : 'failed';
+        task.finishedAt = Date.now();
+      }
+      task.proc = null;
+      this.emitNow();
+    });
+
+    this.appendOutput(task, `\n[Continued seamlessly in background task ${id}]\n`);
+    this.emitNow();
+    return this.toInfo(task);
+  }
+
   sendInput(taskId: string, input: string): { ok: boolean; error?: string } {
     const task = this.tasks.get(taskId);
     if (!task) return { ok: false, error: `Background task not found: ${taskId}` };
     if (task.status !== 'running' || !task.proc || task.proc.killed) {
       return { ok: false, error: 'Task is not running.' };
+    }
+    if (!task.proc.stdin) {
+      return { ok: false, error: 'This task was promoted from a non-interactive command and does not accept stdin.' };
     }
     try {
       const payload = input.endsWith('\n') ? input : `${input}\n`;

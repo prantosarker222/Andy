@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -839,7 +839,7 @@ export interface AssistantEngineDeps {
     cwd: string,
     signal: AbortSignal,
     onOutputDelta?: (chunk: string) => void,
-  ) => Promise<{ exitCode: number; output: string }>;
+  ) => Promise<{ exitCode: number; output: string; stillRunning?: boolean; backgroundTaskId?: string }>;
   openTargetFn?: (target: string) => Promise<void>;
   browserController?: WebBrowserController;
   bgTaskManager?: BackgroundTaskManager;
@@ -863,14 +863,23 @@ const POWERSHELL_PRELUDE = [
   'if (Get-Command npx.cmd -ErrorAction SilentlyContinue) { Set-Alias -Name npx -Value npx.cmd -Scope Script }',
 ].join('; ');
 
+export interface RunCommandOptions {
+  adoptToBackground?: (
+    proc: ChildProcess,
+    initialOutput: string,
+    startedAt: number,
+  ) => { id: string };
+}
+
 export async function runPowerShellCommand(
   command: string,
   cwd: string,
   signal: AbortSignal,
   onOutputDelta?: (chunk: string) => void,
-  timeoutMs = 90000,
+  timeoutMs = 180000,
   checkIntervalMs = 10000,
-): Promise<{ exitCode: number; output: string }> {
+  options?: RunCommandOptions,
+): Promise<{ exitCode: number; output: string; stillRunning?: boolean; backgroundTaskId?: string }> {
   return new Promise((resolve, reject) => {
     const fullCommand = `${POWERSHELL_PRELUDE}; ${command}`;
     const proc = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-Command', fullCommand], {
@@ -889,9 +898,14 @@ export async function runPowerShellCommand(
     const append = (cur: string, chunk: Buffer) =>
       cur.length >= maxBytes ? cur : (cur + chunk.toString('utf8')).slice(0, maxBytes);
 
+    const buildOutput = (extraNote?: string) =>
+      [stdout.trimEnd(), stderr.trimEnd() ? `STDERR:\n${stderr.trimEnd()}` : '', extraNote || '']
+        .filter(Boolean)
+        .join('\n\n');
+
     const cleanup = () => {
       signal.removeEventListener('abort', onAbort);
-      clearTimeout(hardTimer);
+      clearTimeout(wallTimer);
       clearInterval(checkTimer);
       if (postExitTimer) clearTimeout(postExitTimer);
     };
@@ -900,13 +914,38 @@ export async function runPowerShellCommand(
       if (settled) return;
       settled = true;
       cleanup();
-      const output = [stdout.trimEnd(), stderr.trimEnd() ? `STDERR:\n${stderr.trimEnd()}` : '', extraNote || '']
-        .filter(Boolean)
-        .join('\n\n');
       resolve({
         exitCode,
-        output: output || '(command exited with no output)',
+        output: buildOutput(extraNote) || '(command exited with no output)',
       });
+    };
+
+    const handoffOrTimeout = (reason: string) => {
+      if (settled) return;
+      if (options?.adoptToBackground && proc.exitCode === null && !proc.killed) {
+        settled = true;
+        cleanup();
+        proc.stdout?.removeListener('data', onStdout);
+        proc.stderr?.removeListener('data', onStderr);
+        proc.removeListener('error', onProcError);
+        proc.removeListener('exit', onProcExit);
+        proc.removeListener('close', onProcClose);
+        const partial = buildOutput();
+        const task = options.adoptToBackground(proc, partial, startedAt);
+        const note =
+          `[Still Running — moved to Background Task ${task.id}] (${reason})\n` +
+          `Command did NOT fail and was NOT killed. Continue checking it with get_background_task_output(taskId="${task.id}") or kill_background_task(taskId="${task.id}").`;
+        onOutputDelta?.(`\n${note}\n`);
+        resolve({
+          exitCode: 0,
+          stillRunning: true,
+          backgroundTaskId: task.id,
+          output: [partial, note].filter(Boolean).join('\n\n'),
+        });
+        return;
+      }
+      killTree();
+      finish(124, `[${reason} — partial output returned]`);
     };
 
     const killTree = () => {
@@ -917,18 +956,22 @@ export async function runPowerShellCommand(
       }
     };
 
-    proc.stdout.on('data', (d: Buffer) => {
+    const onStdout = (d: Buffer) => {
       lastOutputAt = Date.now();
       stdout = append(stdout, d);
       onOutputDelta?.(d.toString('utf8'));
-    });
-    proc.stderr.on('data', (d: Buffer) => {
+    };
+    const onStderr = (d: Buffer) => {
       lastOutputAt = Date.now();
       stderr = append(stderr, d);
       onOutputDelta?.(d.toString('utf8'));
-    });
+    };
 
-    // Every 10 seconds: check if process already exited or is stalled with no output
+    proc.stdout.on('data', onStdout);
+    proc.stderr.on('data', onStderr);
+
+    // Every checkIntervalMs (default 10s): report heartbeat; only act on true idle silence >= timeoutMs
+    const idleLimitMs = Math.max(2000, timeoutMs);
     const checkTimer = setInterval(() => {
       if (settled) return;
       if (proc.exitCode !== null) {
@@ -938,18 +981,19 @@ export async function runPowerShellCommand(
       const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
       const idleMs = Date.now() - lastOutputAt;
       onOutputDelta?.(`\n[10s check @ ${elapsedSec}s: running...]\n`);
-      // If completely silent for 2 consecutive 10s checks (20s idle) and timeoutMs <= 30s, or idle >= 30s
-      const idleLimitMs = Math.max(checkIntervalMs * 2, Math.min(timeoutMs, 30000));
       if (idleMs >= idleLimitMs) {
-        killTree();
-        finish(124, `[10s check: command idle for ${Math.round(idleMs / 1000)}s — timed out cleanly]`);
+        handoffOrTimeout(`command quiet for ${Math.round(idleMs / 1000)}s`);
       }
     }, Math.max(1000, checkIntervalMs));
 
-    const hardTimer = setTimeout(() => {
-      killTree();
-      finish(124, `[Command timed out after ${Math.round(timeoutMs / 1000)}s — partial output returned]`);
-    }, Math.max(2000, timeoutMs));
+    // When adoptToBackground is available, NEVER kill an actively producing command at 90s;
+    // allow up to 15 min (or 4x idle timeout) before promoting cleanly to a background task.
+    const wallLimitMs = options?.adoptToBackground
+      ? Math.max(idleLimitMs * 4, 15 * 60 * 1000)
+      : idleLimitMs;
+    const wallTimer = setTimeout(() => {
+      handoffOrTimeout(`Command timed out / still running after ${Math.round(wallLimitMs / 1000)}s`);
+    }, Math.max(2000, wallLimitMs));
 
     const onAbort = () => {
       if (settled) return;
@@ -965,24 +1009,26 @@ export async function runPowerShellCommand(
     }
     signal.addEventListener('abort', onAbort, { once: true });
 
-    proc.on('error', (err) => {
+    const onProcError = (err: Error) => {
       if (settled) return;
       settled = true;
       cleanup();
       reject(err);
-    });
-
-    proc.on('exit', (code) => {
+    };
+    const onProcExit = (code: number | null) => {
       if (settled || postExitTimer) return;
       // If a spawned background child keeps stdout/stderr open, don't hang forever after PowerShell exits.
       postExitTimer = setTimeout(() => {
         finish(code ?? 0, '[Process exited; detached child output stream closed]');
       }, 1500);
-    });
-
-    proc.on('close', (code) => {
+    };
+    const onProcClose = (code: number | null) => {
       finish(code ?? 0);
-    });
+    };
+
+    proc.on('error', onProcError);
+    proc.on('exit', onProcExit);
+    proc.on('close', onProcClose);
   });
 }
 
@@ -1181,6 +1227,7 @@ ${modeBlock}
   2. NO CLUTTER OR DUPLICATE FILES: Prefer \`edit_file\` on existing files rather than creating duplicate versions.
   3. CLEANUP & VERIFY: Remove temporary files and run relevant checks via \`run_command\` before finishing an implementation task.
 - Available capabilities: clarifying questions (\`ask_user\`), live Chromium browsing (\`web_search\`, \`browse_url\`, \`browser_interact\`), Windows native desktop control (\`list_desktop_windows\`, \`desktop_action\`), site monitoring, scheduled automations (interval, cron, one-shot), GitHub tools, subagents, parallel swarm (\`run_swarm\`), background tasks (\`run_background_command\`, \`list_background_tasks\`, \`get_background_task_output\`, \`send_task_input\`, \`kill_background_task\`), multimodal reader (\`read_media_file\` for PDF/DOCX/PPTX/XLSX/CSV/TSV/Audio/Video), artifacts, interactive inline \`\`\`widget\`\`\` HTML/JS UI blocks, \`\`\`mermaid\`\`\` (\`flowchart\` & \`sequenceDiagram\`), Windows installs, PowerShell (\`run_command\`), and file editing.
+- LONG-RUNNING COMMAND RULE: Actively running commands are NOT killed at 90s. If a command returns \`[Still Running — moved to Background Task bg_xxxx]\`, it has NOT failed — do NOT restart it! Poll \`get_background_task_output(taskId="...")\` (or \`list_background_tasks\`) until it completes, then inspect its actual exit code.
 ${autoLearnNote}
 ${reasoningInstruction}
 - Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${projectRulesBlock}${crossChatBlock}${projectBlock}${modelsBlock}${memoryBlock}${skillsBlock}`;
@@ -2295,7 +2342,7 @@ ${transcript}`;
                 activity,
                 workingDir: latestSettings.workingDirectory,
                 autoApprove: latestSettings.autoApproveActions,
-                commandTimeoutMs: (latestSettings.commandTimeoutSec ?? 90) * 1000,
+                commandTimeoutMs: (latestSettings.commandTimeoutSec ?? 180) * 1000,
                 profile,
                 signal: controller.signal,
                 onPlanArtifact: (artifactId) => {
@@ -2642,7 +2689,26 @@ ${transcript}`;
     const cmdFn =
       this.deps.commandRunnerFn ??
       ((command: string, cwd: string, sig: AbortSignal, onOut?: (chunk: string) => void) =>
-        runPowerShellCommand(command, cwd, sig, onOut, commandTimeoutMs ?? 90000));
+        runPowerShellCommand(
+          command,
+          cwd,
+          sig,
+          onOut,
+          commandTimeoutMs ?? 180000,
+          10000,
+          this.deps.bgTaskManager
+            ? {
+                adoptToBackground: (proc, initialOutput, startedAt) =>
+                  this.deps.bgTaskManager!.adopt({
+                    proc,
+                    command,
+                    cwd,
+                    initialOutput,
+                    startedAt,
+                  }),
+              }
+            : undefined,
+        ));
 
     const streamOutput = (chunk: string) => {
       this.deps.emit({
@@ -3130,8 +3196,10 @@ ${transcript}`;
         const allowed = await this.requestApproval(chat.id, messageId, activity, installCmd, workingDir, autoApprove);
         if (!allowed) return;
         const res = await cmdFn(installCmd, workingDir, signal, streamOutput);
-        activity.status = res.exitCode === 0 ? 'completed' : 'error';
-        activity.result = `Exit code: ${res.exitCode}\n${res.output}`;
+        activity.status = res.stillRunning ? 'completed' : res.exitCode === 0 ? 'completed' : 'error';
+        activity.result = res.stillRunning
+          ? res.output
+          : `Exit code: ${res.exitCode}\n${res.output}`;
         return;
       }
 
@@ -3171,8 +3239,10 @@ ${transcript}`;
         const allowed = await this.requestApproval(chat.id, messageId, activity, command, cwd, autoApprove);
         if (!allowed) return;
         const res = await cmdFn(command, cwd, signal, streamOutput);
-        activity.status = res.exitCode === 0 ? 'completed' : 'error';
-        activity.result = `Exit code: ${res.exitCode}\n${res.output}`;
+        activity.status = res.stillRunning ? 'completed' : res.exitCode === 0 ? 'completed' : 'error';
+        activity.result = res.stillRunning
+          ? res.output
+          : `Exit code: ${res.exitCode}\n${res.output}`;
         return;
       }
 

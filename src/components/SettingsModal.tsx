@@ -804,7 +804,7 @@ export const SettingsModal: React.FC = () => {
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.3.2'}</strong>
+                Installed Version: <strong>v{appVersion || '1.3.3'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -1023,14 +1023,14 @@ export const SettingsModal: React.FC = () => {
                 />
               </label>
               <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Command Timeout (seconds)</span>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Idle Timeout (sec, resets on output; 30–1800)</span>
                 <input
                   className="input"
                   type="number"
-                  min={15}
-                  max={600}
-                  value={draft.commandTimeoutSec ?? 90}
-                  onChange={(e) => setDraft({ ...draft, commandTimeoutSec: Math.max(15, Math.min(600, Number(e.target.value) || 90)) })}
+                  min={30}
+                  max={1800}
+                  value={draft.commandTimeoutSec ?? 180}
+                  onChange={(e) => setDraft({ ...draft, commandTimeoutSec: Math.max(30, Math.min(1800, Number(e.target.value) || 180)) })}
                 />
               </label>
             </div>
