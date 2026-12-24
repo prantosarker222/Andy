@@ -37,7 +37,9 @@ import {
 } from '../github/githubInspector';
 import { backupSkillsToGitHub } from '../github/skillsBackup';
 import {
+  getBuiltInSkillBySlug,
   installSkillFromCatalog,
+  loadBundledSkillCatalog,
   loadCachedSkillCatalog,
   searchSkillCatalogEntries,
   syncRemoteSkillCatalog,
@@ -483,7 +485,8 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
   },
   {
     name: 'read_skill',
-    description: 'Read the full instructions of an installed skill by slug or name.',
+    description:
+      'Read the full SKILL.md instructions of ANY custom skill OR any of the 3,399 built-in pre-installed skills instantly by slug or name.',
     parameters: {
       type: 'object',
       properties: { slug: { type: 'string' } },
@@ -1255,11 +1258,11 @@ function buildSystemPrompt(params: {
 
   const remoteSkillsBlock =
     params.matchingRemoteSkills && params.matchingRemoteSkills.length > 0
-      ? `\n<matching_remote_skills catalog_total="${params.catalogTotalCount ?? 0}">\nThese skills are available in your GitHub skill catalog but NOT downloaded yet:\n${params.matchingRemoteSkills
+      ? `\n<built_in_skills_ready total="${params.catalogTotalCount ?? 0}">\nAll ${params.catalogTotalCount ?? 0} specialized skills are ALREADY built-in and active offline inside Andy (no install needed!). Relevant matches for this task:\n${params.matchingRemoteSkills
           .map((s) => `- ${s.slug} (${s.name}): ${s.description}`)
-          .join('\n')}\nWhen a task clearly benefits from one of these, call \`install_catalog_skill(slug)\` to download & permanently store it on this PC (never auto-deleted), then follow its instructions!\n</matching_remote_skills>`
+          .join('\n')}\nCall \`read_skill(slug)\` directly whenever one of these helps — or use \`search_github_skill_catalog(query)\` to discover more.\n</built_in_skills_ready>`
       : params.catalogTotalCount && params.catalogTotalCount > 0
-        ? `\n<remote_skill_catalog total="${params.catalogTotalCount}">Use \`search_github_skill_catalog(query)\` whenever a specialized skill could improve your answer, then \`install_catalog_skill(slug)\` to install it permanently.</remote_skill_catalog>`
+        ? `\n<built_in_skills_ready total="${params.catalogTotalCount}">All ${params.catalogTotalCount} specialized skills are already built-in and active offline. Use \`search_github_skill_catalog(query)\` then \`read_skill(slug)\` directly whenever helpful.</built_in_skills_ready>`
         : '';
 
   const autoLearnNote = params.autoLearnBrain
@@ -3289,20 +3292,46 @@ ${transcript}`;
 
       case 'list_skills': {
         const skills = await this.deps.store.listSkills();
+        const builtIn = await loadBundledSkillCatalog().catch(() => []);
+        const catCounts: Record<string, number> = {};
+        for (const e of builtIn) {
+          const c = (e.category || 'general').toLowerCase();
+          catCounts[c] = (catCounts[c] ?? 0) + 1;
+        }
         activity.status = 'completed';
-        activity.result =
-          skills.length === 0
-            ? 'No skills saved yet.'
-            : JSON.stringify(skills.map((s) => ({ slug: s.slug, name: s.name, description: s.description, enabled: s.enabled })), null, 2);
+        activity.result = JSON.stringify(
+          {
+            customSkills: skills.map((s) => ({
+              slug: s.slug,
+              name: s.name,
+              description: s.description,
+              enabled: s.enabled,
+            })),
+            builtInPackTotal: builtIn.length,
+            builtInCategories: catCounts,
+            tip: 'Use search_github_skill_catalog(query) to find any built-in skill and read_skill(slug) to load its full instructions directly (no install required).',
+          },
+          null,
+          2,
+        );
         return;
       }
 
       case 'read_skill': {
-        const skill = await this.deps.store.getSkillBySlug(String(args.slug ?? ''));
-        if (!skill) throw new Error(`Skill not found: ${args.slug}`);
-        activity.status = 'completed';
-        activity.result = `# ${skill.name}\n${skill.description}\n\n${skill.content}`;
-        return;
+        const wanted = String(args.slug ?? '').trim();
+        const customSkill = await this.deps.store.getSkillBySlug(wanted);
+        if (customSkill) {
+          activity.status = 'completed';
+          activity.result = `# ${customSkill.name}\n${customSkill.description}\n\n${customSkill.content}`;
+          return;
+        }
+        const builtIn = await getBuiltInSkillBySlug(wanted);
+        if (builtIn) {
+          activity.status = 'completed';
+          activity.result = `# ${builtIn.name} [Built-in${builtIn.category ? ` · ${builtIn.category}` : ''}]\n${builtIn.description}\n\n${builtIn.content}`;
+          return;
+        }
+        throw new Error(`Skill not found: ${wanted}`);
       }
 
       case 'save_skill': {

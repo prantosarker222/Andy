@@ -193,6 +193,29 @@ interface AnddyContextValue {
     skills: SkillItem[];
     message: string;
   }>;
+  browseBuiltInSkills: (params?: {
+    query?: string;
+    category?: string;
+    offset?: number;
+    limit?: number;
+  }) => Promise<{
+    total: number;
+    filteredTotal: number;
+    categories: Array<{ id: string; count: number }>;
+    items: import('../../shared/types').RemoteCatalogSkill[];
+  }>;
+  readBuiltInSkill: (slug: string) => Promise<{
+    ok: boolean;
+    skill?: {
+      slug: string;
+      name: string;
+      description: string;
+      category?: string;
+      content: string;
+      sourceUrl?: string;
+    };
+    error?: string;
+  }>;
 
   addMemory: (category: MemoryCategory, content: string, tags?: string[]) => Promise<void>;
   deleteMemory: (id: string) => Promise<void>;
@@ -1034,6 +1057,17 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return res;
   }, []);
 
+  const browseBuiltInSkills = useCallback(
+    async (params?: { query?: string; category?: string; offset?: number; limit?: number }) => {
+      return window.anddy.skills.browseBuiltIn(params);
+    },
+    [],
+  );
+
+  const readBuiltInSkill = useCallback(async (slug: string) => {
+    return window.anddy.skills.readBuiltIn(slug);
+  }, []);
+
   const addMemory = useCallback(async (category: MemoryCategory, content: string, tags?: string[]) => {
     setMemories(await window.anddy.brain.addMemory(category, content, tags));
   }, []);
@@ -1471,6 +1505,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         syncSkillCatalog,
         searchSkillCatalog,
         installSkillFromCatalog,
+        browseBuiltInSkills,
+        readBuiltInSkill,
         addMemory,
         deleteMemory,
         reflectOnActiveChat,

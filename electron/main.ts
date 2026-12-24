@@ -51,7 +51,9 @@ import { getGitWorkspaceStatus, syncWorkspaceToGitHub } from './github/gitSync';
 import { importSkillsFromGitHub } from './github/githubInspector';
 import { backupSkillsToGitHub, restoreSkillsFromGitHub } from './github/skillsBackup';
 import {
+  getBuiltInSkillBySlug,
   installSkillFromCatalog,
+  listBuiltInSkillsPage,
   searchSkillCatalogEntries,
   syncRemoteSkillCatalog,
 } from './github/skillCatalog';
@@ -1089,6 +1091,16 @@ function registerIpc() {
   ipcMain.handle('skills:installFromCatalog', (_e, slugOrPath: string) =>
     installSkillFromCatalog({ store, slugOrPath }),
   );
+  ipcMain.handle(
+    'skills:browseBuiltIn',
+    (_e, params?: { query?: string; category?: string; offset?: number; limit?: number }) =>
+      listBuiltInSkillsPage(params ?? {}),
+  );
+  ipcMain.handle('skills:readBuiltIn', async (_e, slug: string) => {
+    const skill = await getBuiltInSkillBySlug(slug);
+    if (!skill) return { ok: false, error: `Built-in skill not found: ${slug}` };
+    return { ok: true, skill };
+  });
   ipcMain.handle('skills:importFromGitHub', async (_e, repoOrUrl: string, specificPath?: string) => {
     const s = await store.getSettings();
     const res = await importSkillsFromGitHub(repoOrUrl, store, specificPath, s.githubPat);

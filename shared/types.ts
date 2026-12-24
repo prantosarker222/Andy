@@ -1112,6 +1112,29 @@ export interface AnddyApi {
       skills: SkillItem[];
       message: string;
     }>;
+    browseBuiltIn: (params?: {
+      query?: string;
+      category?: string;
+      offset?: number;
+      limit?: number;
+    }) => Promise<{
+      total: number;
+      filteredTotal: number;
+      categories: Array<{ id: string; count: number }>;
+      items: RemoteCatalogSkill[];
+    }>;
+    readBuiltIn: (slug: string) => Promise<{
+      ok: boolean;
+      skill?: {
+        slug: string;
+        name: string;
+        description: string;
+        category?: string;
+        content: string;
+        sourceUrl?: string;
+      };
+      error?: string;
+    }>;
   };
   brain: {
     listMemories: () => Promise<MemoryFact[]>;

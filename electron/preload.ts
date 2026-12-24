@@ -126,6 +126,9 @@ const api: AnddyApi = {
       ipcRenderer.invoke('skills:searchCatalog', query, limit),
     installFromCatalog: (slugOrPath: string) =>
       ipcRenderer.invoke('skills:installFromCatalog', slugOrPath),
+    browseBuiltIn: (params?: { query?: string; category?: string; offset?: number; limit?: number }) =>
+      ipcRenderer.invoke('skills:browseBuiltIn', params),
+    readBuiltIn: (slug: string) => ipcRenderer.invoke('skills:readBuiltIn', slug),
   },
   brain: {
     listMemories: () => ipcRenderer.invoke('brain:listMemories'),

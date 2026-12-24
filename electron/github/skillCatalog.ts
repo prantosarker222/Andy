@@ -43,7 +43,7 @@ function cleanRepoSlug(raw: string): string {
 function ghHeaders(pat?: string, accept = 'application/vnd.github+json'): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: accept,
-    'User-Agent': 'Andy-Skill-Catalog/1.5.1',
+    'User-Agent': 'Andy-Skill-Catalog/1.5.2',
   };
   if (pat?.trim()) {
     headers.Authorization = `Bearer ${pat.trim()}`;
@@ -613,6 +613,80 @@ export function searchSkillCatalogEntries(
  * or from GitHub (for custom repos / newly added skills) and saves it permanently
  * into Andy's global skills vault (`locked: true`, never auto-deleted).
  */
+export async function getBuiltInSkillBySlug(slugOrPath: string): Promise<{
+  slug: string;
+  name: string;
+  description: string;
+  category?: string;
+  content: string;
+  sourceUrl?: string;
+} | null> {
+  const wanted = slugOrPath.trim();
+  if (!wanted) return null;
+  const wantedLow = wanted.toLowerCase();
+  const entries = await loadBundledSkillCatalog();
+  const entry = entries.find(
+    (e) =>
+      e.slug.toLowerCase() === wantedLow ||
+      e.name.toLowerCase() === wantedLow ||
+      e.relPath.toLowerCase() === wantedLow,
+  );
+  const targetSlug = entry?.slug || wanted;
+  const raw = readSkillFromBundledPack(targetSlug, entry?.relPath);
+  if (!raw || !raw.trim()) return null;
+  const parsed = parseSkillFrontmatter(raw, entry?.name || targetSlug);
+  return {
+    slug: entry?.slug || makeSlug(targetSlug),
+    name: parsed.name || entry?.name || targetSlug,
+    description: parsed.description || entry?.description || `Built-in skill (${targetSlug})`,
+    category: entry?.category,
+    content: parsed.content,
+    sourceUrl: entry?.sourceUrl,
+  };
+}
+
+export async function listBuiltInSkillsPage(params: {
+  query?: string;
+  category?: string;
+  offset?: number;
+  limit?: number;
+} = {}): Promise<{
+  total: number;
+  filteredTotal: number;
+  categories: Array<{ id: string; count: number }>;
+  items: RemoteCatalogSkill[];
+}> {
+  const entries = await loadBundledSkillCatalog();
+  const catCounts = new Map<string, number>();
+  for (const e of entries) {
+    const c = (e.category || 'general').toLowerCase();
+    catCounts.set(c, (catCounts.get(c) ?? 0) + 1);
+  }
+  const categories = Array.from(catCounts.entries())
+    .map(([id, count]) => ({ id, count }))
+    .sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
+
+  const wantedCat = (params.category || 'all').trim().toLowerCase();
+  const catFiltered =
+    wantedCat && wantedCat !== 'all' && wantedCat !== 'custom'
+      ? entries.filter((e) => (e.category || 'general').toLowerCase() === wantedCat)
+      : entries;
+
+  const q = (params.query || '').trim();
+  const matched = q
+    ? searchSkillCatalogEntries(q, catFiltered, new Set(), Math.min(500, catFiltered.length || 1))
+    : [...catFiltered].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || a.name.localeCompare(b.name));
+
+  const offset = Math.max(0, Math.floor(params.offset ?? 0));
+  const limit = Math.max(1, Math.min(200, Math.floor(params.limit ?? 50)));
+  return {
+    total: entries.length,
+    filteredTotal: matched.length,
+    categories,
+    items: matched.slice(offset, offset + limit),
+  };
+}
+
 export async function installSkillFromCatalog(params: {
   store: AnddyStore;
   slugOrPath: string;

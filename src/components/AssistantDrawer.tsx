@@ -29,6 +29,7 @@ import {
   StickyNote,
   Terminal,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
 import type {
@@ -80,8 +81,8 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     backupSkillsToGitHub,
     restoreSkillsFromGitHub,
     syncSkillCatalog,
-    searchSkillCatalog,
-    installSkillFromCatalog,
+    browseBuiltInSkills,
+    readBuiltInSkill,
     memories,
     addMemory,
     deleteMemory,
@@ -175,40 +176,54 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     };
   }, []);
 
-  // Skills state
+  // Skills state (Built-in 3,399+ pack + Custom/GitHub skills)
   const [ghUrl, setGhUrl] = useState('');
+  const [showGhImport, setShowGhImport] = useState(false);
   const [importingGh, setImportingGh] = useState(false);
   const [syncingSkillsGh, setSyncingSkillsGh] = useState<'backup' | 'restore' | null>(null);
-  const [catalogRepoInput, setCatalogRepoInput] = useState('');
-  const [catalogQuery, setCatalogQuery] = useState('');
-  const [catalogTotal, setCatalogTotal] = useState<number>(0);
-  const [catalogHits, setCatalogHits] = useState<RemoteCatalogSkill[]>([]);
+  const [skillQuery, setSkillQuery] = useState('');
+  const [skillCategory, setSkillCategory] = useState<string>('all');
+  const [builtInTotal, setBuiltInTotal] = useState<number>(0);
+  const [builtInFilteredTotal, setBuiltInFilteredTotal] = useState<number>(0);
+  const [builtInCategories, setBuiltInCategories] = useState<Array<{ id: string; count: number }>>([]);
+  const [builtInItems, setBuiltInItems] = useState<RemoteCatalogSkill[]>([]);
+  const [loadingBuiltIn, setLoadingBuiltIn] = useState(false);
   const [syncingCatalog, setSyncingCatalog] = useState(false);
-  const [installingSlug, setInstallingSlug] = useState<string | null>(null);
+  const [previewSkill, setPreviewSkill] = useState<{
+    slug: string;
+    name: string;
+    description: string;
+    category?: string;
+    content: string;
+  } | null>(null);
   const [skillMsg, setSkillMsg] = useState('');
 
-  // Auto-hydrate cached catalog state when opening the Skills tab so counts/repo survive restarts
+  const loadBuiltInPage = async (opts: { query?: string; category?: string; offset?: number; append?: boolean } = {}) => {
+    setLoadingBuiltIn(true);
+    try {
+      const q = opts.query ?? skillQuery;
+      const cat = opts.category ?? skillCategory;
+      const offset = opts.offset ?? 0;
+      const page = await browseBuiltInSkills({ query: q, category: cat, offset, limit: 50 });
+      setBuiltInTotal(page.total);
+      setBuiltInFilteredTotal(page.filteredTotal);
+      setBuiltInCategories(page.categories);
+      setBuiltInItems((prev) => (opts.append ? [...prev, ...page.items] : page.items));
+    } catch {
+      if (!opts.append) setBuiltInItems([]);
+    } finally {
+      setLoadingBuiltIn(false);
+    }
+  };
+
+  // Immediately hydrate all 3,399 built-in skills whenever the Skills tab opens or filters change
   useEffect(() => {
     if (drawerTab !== 'skills') return;
-    let cancelled = false;
-    if (settings?.skillsCatalogRepo && !catalogRepoInput) {
-      setCatalogRepoInput(settings.skillsCatalogRepo);
-    }
-    void syncSkillCatalog({ force: false })
-      .then(async (st) => {
-        if (cancelled) return;
-        setCatalogTotal(st.totalCount);
-        if (st.repoSlug && !catalogRepoInput) setCatalogRepoInput(st.repoSlug);
-        if (st.totalCount > 0) {
-          const hits = await searchSkillCatalog(catalogQuery, 10);
-          if (!cancelled) setCatalogHits(hits);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [drawerTab, settings?.skillsCatalogRepo]);
+    const timer = setTimeout(() => {
+      void loadBuiltInPage({ query: skillQuery, category: skillCategory, offset: 0, append: false });
+    }, skillQuery ? 120 : 0);
+    return () => clearTimeout(timer);
+  }, [drawerTab, skillQuery, skillCategory]);
   const [editingSkill, setEditingSkill] = useState<{
     id?: string;
     name: string;
@@ -381,24 +396,18 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     }
   };
 
-  const handleSyncCatalog = async (force = true) => {
+  const handleSyncCatalog = async () => {
     if (syncingCatalog) return;
     setSyncingCatalog(true);
     setSkillMsg('');
     try {
-      const targetRepo = (catalogRepoInput || settings?.skillsCatalogRepo || settings?.githubRepo || '').trim();
-      if (targetRepo && settings && targetRepo !== (settings.skillsCatalogRepo || '')) {
-        await saveSettings({ ...settings, skillsCatalogRepo: targetRepo });
-      }
-      const st = await syncSkillCatalog({ repoSlug: targetRepo || undefined, force });
-      setCatalogTotal(st.totalCount);
-      if (st.error) {
-        setSkillMsg(`Catalog: ${st.error}${st.totalCount > 0 ? ` (showing ${st.totalCount} cached)` : ''}`);
-      } else {
-        setSkillMsg(`Catalog synced: ${st.totalCount} skill(s) indexed from ${st.repoSlug}.`);
-      }
-      const hits = await searchSkillCatalog(catalogQuery, 10);
-      setCatalogHits(hits);
+      const st = await syncSkillCatalog({ force: true });
+      await loadBuiltInPage({ query: skillQuery, category: skillCategory, offset: 0, append: false });
+      setSkillMsg(
+        st.error
+          ? `Using built-in pack (${builtInTotal || st.totalCount} ready).`
+          : `Synced ${st.totalCount} skill(s) from ${st.repoSlug}.`,
+      );
     } catch (err) {
       setSkillMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -406,29 +415,12 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     }
   };
 
-  const handleSearchCatalog = async (q: string) => {
-    setCatalogQuery(q);
-    try {
-      const hits = await searchSkillCatalog(q, 10);
-      setCatalogHits(hits);
-    } catch {
-      setCatalogHits([]);
-    }
-  };
-
-  const handleInstallCatalogSkill = async (slug: string) => {
-    if (installingSlug) return;
-    setInstallingSlug(slug);
-    setSkillMsg('');
-    try {
-      const res = await installSkillFromCatalog(slug);
-      setSkillMsg(res.message);
-      const hits = await searchSkillCatalog(catalogQuery, 10);
-      setCatalogHits(hits);
-    } catch (err) {
-      setSkillMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setInstallingSlug(null);
+  const handleOpenBuiltInPreview = async (slug: string) => {
+    const res = await readBuiltInSkill(slug);
+    if (res.ok && res.skill) {
+      setPreviewSkill(res.skill);
+    } else {
+      setSkillMsg(res.error || `Could not open skill: ${slug}`);
     }
   };
 
@@ -1017,60 +1009,108 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
 
       {drawerTab === 'skills' && (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-          <form
-            onSubmit={handleImportGh}
+          {/* Compact header banner + search + categories */}
+          <div
             style={{
               padding: 10,
               borderBottom: '1px solid var(--border-subtle)',
               display: 'flex',
               flexDirection: 'column',
-              gap: 6,
+              gap: 7,
             }}
           >
-            <div style={{ display: 'flex', gap: 6 }}>
-              <input
-                className="input"
-                style={{ flex: 1 }}
-                placeholder="GitHub URL (e.g. NVIDIA/skills)"
-                value={ghUrl}
-                onChange={(e) => setGhUrl(e.target.value)}
-              />
-              <button type="submit" className="btn btn-primary btn-sm" style={{ height: 32 }} disabled={importingGh}>
-                {importingGh ? <Loader2 size={13} className="spin" /> : <Download size={13} />}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                style={{ height: 32 }}
-                title="Create custom skill"
-                onClick={() => setEditingSkill({ name: '', description: '', content: '' })}
-              >
-                <Plus size={13} />
-              </button>
-            </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                <span
+                  className="badge"
+                  style={{
+                    background: 'rgba(45, 212, 191, 0.14)',
+                    color: 'var(--teal)',
+                    borderColor: 'rgba(45, 212, 191, 0.35)',
+                    fontWeight: 600,
+                    fontSize: 10.5,
+                  }}
+                >
+                  <CheckCircle2 size={10} style={{ marginRight: 3 }} />
+                  {builtInTotal > 0 ? builtInTotal.toLocaleString() : '3,399'} Built-in Active
+                </span>
+                <span className="badge" style={{ fontSize: 10.5 }}>
+                  {skills.length} Custom
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                 <button
                   type="button"
-                  className="btn btn-sm"
-                  style={{ height: 26, fontSize: 11, padding: '0 8px' }}
-                  disabled={Boolean(syncingSkillsGh)}
-                  title={`Backup all ${skills.length} skill(s) to GitHub (andy-skills-backup/)`}
-                  onClick={() => void handleBackupSkillsGh()}
+                  className="btn btn-primary btn-sm"
+                  style={{ height: 24, fontSize: 10.5, padding: '0 7px' }}
+                  title="Create custom skill"
+                  onClick={() => {
+                    setPreviewSkill(null);
+                    setEditingSkill({ name: '', description: '', content: '' });
+                  }}
                 >
-                  {syncingSkillsGh === 'backup' ? <Loader2 size={11} className="spin" /> : <CloudUpload size={11} />}
-                  <span style={{ marginLeft: 4 }}>Backup</span>
+                  <Plus size={11} /> New
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${showGhImport ? 'active' : ''}`}
+                  style={{ height: 24, fontSize: 10.5, padding: '0 7px' }}
+                  title="Import extra skills from any GitHub URL"
+                  onClick={() => setShowGhImport((v) => !v)}
+                >
+                  <Download size={11} />
                 </button>
                 <button
                   type="button"
                   className="btn btn-sm"
-                  style={{ height: 26, fontSize: 11, padding: '0 8px' }}
+                  style={{ height: 24, fontSize: 10.5, padding: '0 7px' }}
+                  disabled={syncingCatalog}
+                  title="Refresh built-in/remote skill pack"
+                  onClick={() => void handleSyncCatalog()}
+                >
+                  {syncingCatalog ? <Loader2 size={11} className="spin" /> : <RefreshCw size={11} />}
+                </button>
+              </div>
+            </div>
+
+            {showGhImport && (
+              <form onSubmit={handleImportGh} style={{ display: 'flex', gap: 5 }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, height: 28, fontSize: 11.5 }}
+                  placeholder="Extra GitHub repo / SKILL.md URL..."
+                  value={ghUrl}
+                  onChange={(e) => setGhUrl(e.target.value)}
+                />
+                <button type="submit" className="btn btn-primary btn-sm" style={{ height: 28 }} disabled={importingGh}>
+                  {importingGh ? <Loader2 size={12} className="spin" /> : 'Import'}
+                </button>
+              </form>
+            )}
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ height: 22, fontSize: 10.5, padding: '0 7px' }}
                   disabled={Boolean(syncingSkillsGh)}
-                  title="Restore & merge skills from GitHub (andy-skills-backup/)"
+                  title={`Backup custom skills to GitHub (andy-skills-backup/)`}
+                  onClick={() => void handleBackupSkillsGh()}
+                >
+                  {syncingSkillsGh === 'backup' ? <Loader2 size={10} className="spin" /> : <CloudUpload size={10} />}
+                  <span style={{ marginLeft: 3 }}>Backup</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ height: 22, fontSize: 10.5, padding: '0 7px' }}
+                  disabled={Boolean(syncingSkillsGh)}
+                  title="Restore custom skills from GitHub"
                   onClick={() => void handleRestoreSkillsGh()}
                 >
-                  {syncingSkillsGh === 'restore' ? <Loader2 size={11} className="spin" /> : <CloudDownload size={11} />}
-                  <span style={{ marginLeft: 4 }}>Restore</span>
+                  {syncingSkillsGh === 'restore' ? <Loader2 size={10} className="spin" /> : <CloudDownload size={10} />}
+                  <span style={{ marginLeft: 3 }}>Restore</span>
                 </button>
               </div>
               <label
@@ -1082,127 +1122,79 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
                   color: 'var(--text-muted)',
                   cursor: 'pointer',
                 }}
-                title="Automatically back up newly installed skills to your GitHub repo"
+                title="Let Andy automatically read & apply matching built-in skills during chat"
               >
                 <input
                   type="checkbox"
-                  checked={Boolean(settings?.autoBackupSkillsToGitHub)}
+                  checked={settings?.autoInstallCatalogSkills ?? true}
                   onChange={(e) => {
                     if (!settings) return;
-                    void saveSettings({ ...settings, autoBackupSkillsToGitHub: e.target.checked });
+                    void saveSettings({ ...settings, autoInstallCatalogSkills: e.target.checked });
                   }}
                 />
-                Auto-backup
+                Auto in chat
               </label>
             </div>
-            <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-              {skills.length} skill(s) stored in global vault (persist across updates & projects)
-              {catalogTotal > 0 ? ` • Catalog: ${catalogTotal} ready` : ''}
-            </div>
 
-            <div
-              style={{
-                marginTop: 2,
-                padding: 7,
-                borderRadius: 8,
-                border: '1px solid var(--border-subtle)',
-                background: 'var(--bg-elevated)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 5,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                  Built-in Skill Catalog (3,399+ on-demand)
-                </span>
-                <label
-                  style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10, color: 'var(--text-muted)', cursor: 'pointer' }}
-                  title="Let Andy auto-discover and install matching skills from the GitHub catalog during chat"
-                >
-                  <input
-                    type="checkbox"
-                    checked={settings?.autoInstallCatalogSkills ?? true}
-                    onChange={(e) => {
-                      if (!settings) return;
-                      void saveSettings({ ...settings, autoInstallCatalogSkills: e.target.checked });
-                    }}
-                  />
-                  Auto in chat
-                </label>
-              </div>
-              <div style={{ display: 'flex', gap: 5 }}>
-                <input
-                  className="input"
-                  style={{ flex: 1, height: 26, fontSize: 11 }}
-                  placeholder={settings?.skillsCatalogRepo || settings?.githubRepo || 'prantosarker222/Andy'}
-                  value={catalogRepoInput}
-                  onChange={(e) => setCatalogRepoInput(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  style={{ height: 26, padding: '0 8px' }}
-                  disabled={syncingCatalog}
-                  title="Sync catalog index from GitHub"
-                  onClick={() => void handleSyncCatalog(true)}
-                >
-                  {syncingCatalog ? <Loader2 size={11} className="spin" /> : <RefreshCw size={11} />}
-                </button>
-              </div>
+            <div style={{ position: 'relative' }}>
+              <Search
+                size={12}
+                color="var(--text-muted)"
+                style={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }}
+              />
               <input
                 className="input"
-                style={{ height: 26, fontSize: 11 }}
-                placeholder="Search catalog skills (e.g. react, python, seo)..."
-                value={catalogQuery}
-                onChange={(e) => void handleSearchCatalog(e.target.value)}
+                style={{ width: '100%', height: 30, fontSize: 11.5, paddingLeft: 26, paddingRight: skillQuery ? 24 : 8 }}
+                placeholder="Search 3,399 built-in & custom skills (বাংলা / English)..."
+                value={skillQuery}
+                onChange={(e) => setSkillQuery(e.target.value)}
               />
-              {catalogHits.length > 0 && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 150, overflowY: 'auto' }}>
-                  {catalogHits.map((hit) => (
-                    <div
-                      key={`${hit.repoSlug}-${hit.relPath}`}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 6,
-                        padding: '4px 6px',
-                        borderRadius: 6,
-                        background: 'var(--bg-surface)',
-                        fontSize: 11,
-                      }}
-                    >
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {hit.name}
-                        </div>
-                        <div style={{ fontSize: 10, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {hit.description}
-                        </div>
-                      </div>
-                      {hit.alreadyInstalled ? (
-                        <span className="badge" style={{ fontSize: 9.5, color: 'var(--success)' }}>Saved</span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm"
-                          style={{ height: 22, fontSize: 10, padding: '0 7px' }}
-                          disabled={installingSlug === hit.slug}
-                          onClick={() => void handleInstallCatalogSkill(hit.slug)}
-                        >
-                          {installingSlug === hit.slug ? <Loader2 size={10} className="spin" /> : 'Install'}
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
+              {skillQuery && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ position: 'absolute', right: 4, top: '50%', transform: 'translateY(-50%)' }}
+                  onClick={() => setSkillQuery('')}
+                >
+                  <X size={11} />
+                </button>
               )}
             </div>
-            {skillMsg && <div style={{ fontSize: 11.5, color: 'var(--teal)' }}>{skillMsg}</div>}
-          </form>
 
-          <div style={{ flex: 1, overflowY: 'auto', padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 4, overflowX: 'auto', paddingBottom: 2 }}>
+              <button
+                type="button"
+                className={`thinking-chip ${skillCategory === 'all' ? 'active-teal' : ''}`}
+                style={{ whiteSpace: 'nowrap', fontSize: 10.5, height: 22, padding: '0 7px' }}
+                onClick={() => setSkillCategory('all')}
+              >
+                All ({(builtInTotal + skills.length).toLocaleString()})
+              </button>
+              <button
+                type="button"
+                className={`thinking-chip ${skillCategory === 'custom' ? 'active-teal' : ''}`}
+                style={{ whiteSpace: 'nowrap', fontSize: 10.5, height: 22, padding: '0 7px' }}
+                onClick={() => setSkillCategory('custom')}
+              >
+                My Custom ({skills.length})
+              </button>
+              {builtInCategories.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  className={`thinking-chip ${skillCategory === cat.id ? 'active-teal' : ''}`}
+                  style={{ whiteSpace: 'nowrap', fontSize: 10.5, height: 22, padding: '0 7px' }}
+                  onClick={() => setSkillCategory(cat.id)}
+                >
+                  {cat.id} ({cat.count})
+                </button>
+              ))}
+            </div>
+
+            {skillMsg && <div style={{ fontSize: 11, color: 'var(--teal)' }}>{skillMsg}</div>}
+          </div>
+
+          <div style={{ flex: 1, overflowY: 'auto', padding: 10, display: 'flex', flexDirection: 'column', gap: 7 }}>
             {editingSkill && (
               <form
                 onSubmit={handleSaveSkill}
@@ -1231,7 +1223,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
                 />
                 <textarea
                   className="input"
-                  style={{ height: 90, padding: 8, resize: 'vertical' }}
+                  style={{ height: 110, padding: 8, resize: 'vertical' }}
                   placeholder="SKILL.md instructions..."
                   value={editingSkill.content}
                   onChange={(e) => setEditingSkill({ ...editingSkill, content: e.target.value })}
@@ -1247,90 +1239,244 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
               </form>
             )}
 
-            {skills.length === 0 && !editingSkill && (
-              <div style={{ padding: 10, color: 'var(--text-muted)', fontSize: 12 }}>
-                Paste any GitHub repo or SKILL.md URL above (like <code>NVIDIA/skills</code> or{' '}
-                <code>NousResearch/hermes-agent</code>) to integrate skills into {assistantName}.
+            {previewSkill && (
+              <div
+                style={{
+                  padding: 10,
+                  borderRadius: 10,
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--teal)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 700, fontSize: 12.5 }}>{previewSkill.name}</div>
+                    <div style={{ fontSize: 10.5, color: 'var(--teal)' }}>
+                      Built-in · Ready offline {previewSkill.category ? `· ${previewSkill.category}` : ''}
+                    </div>
+                  </div>
+                  <button type="button" className="icon-btn" onClick={() => setPreviewSkill(null)}>
+                    <X size={13} />
+                  </button>
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{previewSkill.description}</div>
+                <pre
+                  style={{
+                    margin: 0,
+                    padding: 8,
+                    borderRadius: 7,
+                    background: '#05070c',
+                    color: 'var(--text-primary)',
+                    fontSize: 10.5,
+                    lineHeight: 1.45,
+                    maxHeight: 220,
+                    overflow: 'auto',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                    fontFamily: 'var(--font-mono)',
+                  }}
+                >
+                  {previewSkill.content}
+                </pre>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      setEditingSkill({
+                        name: previewSkill.name,
+                        description: previewSkill.description,
+                        content: previewSkill.content,
+                      });
+                      setPreviewSkill(null);
+                    }}
+                  >
+                    Customize Copy
+                  </button>
+                  <button type="button" className="btn btn-sm" onClick={() => setPreviewSkill(null)}>
+                    Close
+                  </button>
+                </div>
               </div>
             )}
 
-            {skills.map((sk) => (
-              <div
-                key={sk.id}
-                className="drawer-card"
-                onClick={() =>
-                  setEditingSkill({
-                    id: sk.id,
-                    name: sk.name,
-                    description: sk.description,
-                    content: sk.content,
-                  })
-                }
-              >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                    <input
-                      type="checkbox"
-                      checked={sk.enabled}
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={() => void toggleSkill(sk.id)}
-                    />
-                    <span
-                      style={{
-                        fontWeight: 600,
-                        fontSize: 12.5,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {sk.name}
-                    </span>
+            {/* User custom skills (shown on All & My Custom tabs when matching search) */}
+            {(skillCategory === 'all' || skillCategory === 'custom') &&
+              skills
+                .filter((sk) => {
+                  const q = skillQuery.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    sk.name.toLowerCase().includes(q) ||
+                    sk.slug.toLowerCase().includes(q) ||
+                    sk.description.toLowerCase().includes(q)
+                  );
+                })
+                .map((sk) => (
+                  <div
+                    key={sk.id}
+                    className="drawer-card"
+                    onClick={() => {
+                      setPreviewSkill(null);
+                      setEditingSkill({
+                        id: sk.id,
+                        name: sk.name,
+                        description: sk.description,
+                        content: sk.content,
+                      });
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        <input
+                          type="checkbox"
+                          checked={sk.enabled}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => void toggleSkill(sk.id)}
+                        />
+                        <span
+                          style={{
+                            fontWeight: 600,
+                            fontSize: 12.5,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {sk.name}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        {sk.locked && (
+                          <span
+                            className="badge"
+                            title="Permanent skill (protected from deletion & updates)"
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: 'var(--teal)' }}
+                          >
+                            <Shield size={9} /> Permanent
+                          </span>
+                        )}
+                        {sk.autoLearned ? <span className="badge">Learned</span> : <span className="badge">Custom</span>}
+                        <button
+                          className="icon-btn"
+                          title={sk.locked ? 'Permanent skill — click to force remove' : 'Delete skill'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (sk.locked && !window.confirm(`"${sk.name}" is marked Permanent. Remove it from this PC?`)) {
+                              return;
+                            }
+                            void deleteSkill(sk.id, Boolean(sk.locked));
+                          }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 4 }}>{sk.description}</div>
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                    {sk.locked && (
+                ))}
+
+            {skillCategory === 'custom' && skills.length === 0 && !editingSkill && (
+              <div style={{ padding: 10, color: 'var(--text-muted)', fontSize: 12 }}>
+                No custom skills added yet. All <strong>{builtInTotal.toLocaleString()}</strong> built-in skills are already active under <strong>All</strong>!
+              </div>
+            )}
+
+            {/* Built-in 3,399 skills directly visible & ready offline */}
+            {skillCategory !== 'custom' && (
+              <>
+                {builtInItems.map((item) => (
+                  <div
+                    key={item.slug}
+                    className="drawer-card"
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => void handleOpenBuiltInPreview(item.slug)}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                      <span
+                        style={{
+                          fontWeight: 600,
+                          fontSize: 12.2,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          minWidth: 0,
+                          flex: 1,
+                        }}
+                        title={item.name}
+                      >
+                        {item.name}
+                      </span>
                       <span
                         className="badge"
-                        title="Permanent skill (protected from deletion & updates)"
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: 'var(--teal)' }}
+                        style={{
+                          fontSize: 9.5,
+                          color: 'var(--teal)',
+                          borderColor: 'rgba(45, 212, 191, 0.3)',
+                          whiteSpace: 'nowrap',
+                        }}
                       >
-                        <Shield size={9} /> Permanent
+                        Built-in • Ready
                       </span>
-                    )}
-                    {sk.autoLearned && <span className="badge">Learned</span>}
-                    <button
-                      className="icon-btn"
-                      title={sk.locked ? 'Permanent skill — click to force remove' : 'Delete skill'}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (sk.locked && !window.confirm(`"${sk.name}" is marked Permanent. Remove it from this PC?`)) {
-                          return;
-                        }
-                        void deleteSkill(sk.id, Boolean(sk.locked));
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        color: 'var(--text-secondary)',
+                        marginTop: 3,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        display: '-webkit-box',
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: 'vertical',
                       }}
                     >
-                      <Trash2 size={12} />
-                    </button>
+                      {item.description}
+                    </div>
+                    {item.category && (
+                      <div style={{ fontSize: 9.5, color: 'var(--text-muted)', marginTop: 4 }}>
+                        {item.category}
+                      </div>
+                    )}
                   </div>
-                </div>
-                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 4 }}>{sk.description}</div>
-                {sk.sourceUrl && (
-                  <div
-                    style={{
-                      fontSize: 10,
-                      color: 'var(--teal)',
-                      marginTop: 4,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                    title={sk.sourceUrl}
-                  >
-                    Source: {sk.sourceUrl.replace(/^https?:\/\/github\.com\//i, '')}
+                ))}
+
+                {loadingBuiltIn && builtInItems.length === 0 && (
+                  <div style={{ padding: 12, textAlign: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
+                    <Loader2 size={14} className="spin" /> Loading built-in skills...
                   </div>
                 )}
-              </div>
-            ))}
+
+                {!loadingBuiltIn && builtInItems.length === 0 && (
+                  <div style={{ padding: 10, color: 'var(--text-muted)', fontSize: 12 }}>
+                    No matching skills found for "{skillQuery}".
+                  </div>
+                )}
+
+                {builtInItems.length < builtInFilteredTotal && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ width: '100%', marginTop: 2 }}
+                    disabled={loadingBuiltIn}
+                    onClick={() =>
+                      void loadBuiltInPage({
+                        query: skillQuery,
+                        category: skillCategory,
+                        offset: builtInItems.length,
+                        append: true,
+                      })
+                    }
+                  >
+                    {loadingBuiltIn ? <Loader2 size={12} className="spin" /> : null}
+                    Load 50 more (showing {builtInItems.length.toLocaleString()} of {builtInFilteredTotal.toLocaleString()})
+                  </button>
+                )}
+              </>
+            )}
           </div>
         </div>
       )}

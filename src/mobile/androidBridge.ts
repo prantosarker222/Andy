@@ -1142,6 +1142,16 @@ export function initAndroidBridge() {
         skills: readJson<SkillItem[]>('skills', []),
         message: 'Catalog skill install is available on the Windows desktop app.',
       }),
+      browseBuiltIn: async () => ({
+        total: 0,
+        filteredTotal: 0,
+        categories: [],
+        items: [],
+      }),
+      readBuiltIn: async () => ({
+        ok: false,
+        error: 'Built-in skill pack is available on the Windows desktop app.',
+      }),
     },
     brain: {
       listMemories: async () => readJson<MemoryFact[]>('memories', []),
@@ -1305,14 +1315,14 @@ export function initAndroidBridge() {
       delete: async () => [],
     },
     app: {
-      getVersion: async () => '1.5.1',
+      getVersion: async () => '1.5.2',
       checkForUpdate: async () => ({
         hasUpdate: false,
-        currentVersion: '1.5.1',
-        latestVersion: '1.5.1',
+        currentVersion: '1.5.2',
+        latestVersion: '1.5.2',
         releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
       }),
-      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.5.1' }),
+      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.5.2' }),
       downloadAndInstallUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       installDownloadedUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       onUpdateProgress: () => () => {},
