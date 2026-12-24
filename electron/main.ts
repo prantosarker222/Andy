@@ -33,6 +33,7 @@ import type {
   McpServerConfig,
   MemoryCategory,
   ModelProfile,
+  OfflineWhisperModel,
   WorkflowChain,
   WorkspaceEntry,
 } from '../shared/types';
@@ -808,11 +809,19 @@ function registerIpc() {
   ipcMain.handle('screen:captureForSnip', async () => capturePrimaryScreen());
 
   ipcMain.handle('voice:getOfflineStatus', () => getOfflineWhisperStatus(app.getPath('userData')));
-  ipcMain.handle('voice:installOffline', () =>
-    installOfflineWhisper(app.getPath('userData'), (status, percent) =>
-      sendToRenderer('app:updateProgress', { percent: typeof percent === 'number' ? percent : 50, status }),
-    ),
-  );
+  ipcMain.handle('voice:installOffline', async (_e, modelQuality?: OfflineWhisperModel) => {
+    const s = await store.getSettings();
+    const chosen: OfflineWhisperModel =
+      modelQuality === 'small-q5' || modelQuality === 'base'
+        ? modelQuality
+        : s.offlineWhisperModel ?? 'small-q5';
+    return installOfflineWhisper(
+      app.getPath('userData'),
+      (status, percent) =>
+        sendToRenderer('app:updateProgress', { percent: typeof percent === 'number' ? percent : 50, status }),
+      chosen,
+    );
+  });
   ipcMain.handle(
     'voice:synthesize',
     async (

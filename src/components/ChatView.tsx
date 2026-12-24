@@ -640,10 +640,37 @@ export const ChatView: React.FC = () => {
   const userScrolledUpRef = useRef(false);
   const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing'>('idle');
   const [voiceSeconds, setVoiceSeconds] = useState(0);
+  const [voiceLevel, setVoiceLevel] = useState(0);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceNeedsOfflineInstall, setVoiceNeedsOfflineInstall] = useState(false);
+  const [installingOfflineVoice, setInstallingOfflineVoice] = useState(false);
+  const [offlineInstallPct, setOfflineInstallPct] = useState(0);
+  const [offlineInstallStatus, setOfflineInstallStatus] = useState('');
+  const [voiceLang, setVoiceLang] = useState<'bn' | 'en' | 'auto'>(settings?.voiceLanguage ?? 'bn');
   const [handsFree, setHandsFree] = useState(false);
   const [speakingReply, setSpeakingReply] = useState(false);
   const handsFreeRef = useRef(false);
+  const voiceLangRef = useRef<'bn' | 'en' | 'auto'>(settings?.voiceLanguage ?? 'bn');
+
+  useEffect(() => {
+    if (settings?.voiceLanguage) {
+      setVoiceLang(settings.voiceLanguage);
+      voiceLangRef.current = settings.voiceLanguage;
+    }
+  }, [settings?.voiceLanguage]);
+
+  useEffect(() => {
+    voiceLangRef.current = voiceLang;
+  }, [voiceLang]);
+
+  useEffect(() => {
+    if (!installingOfflineVoice) return;
+    const unsub = window.anddy.app.onUpdateProgress((p) => {
+      setOfflineInstallPct(Math.max(0, Math.min(100, Math.round(p.percent))));
+      setOfflineInstallStatus(p.status);
+    });
+    return () => unsub();
+  }, [installingOfflineVoice]);
 
   useEffect(() => {
     if (typeof settings?.handsFreeVoice === 'boolean') {
@@ -809,8 +836,39 @@ export const ChatView: React.FC = () => {
     });
   };
 
+  const cycleVoiceLanguage = () => {
+    const order: Array<'bn' | 'en' | 'auto'> = ['bn', 'en', 'auto'];
+    const next = order[(order.indexOf(voiceLang) + 1) % order.length];
+    setVoiceLang(next);
+    voiceLangRef.current = next;
+    if (settings) {
+      void saveSettings({ ...settings, voiceLanguage: next });
+    }
+  };
+
+  const installBanglaOfflineVoice = async () => {
+    if (installingOfflineVoice) return;
+    setInstallingOfflineVoice(true);
+    setOfflineInstallPct(0);
+    setOfflineInstallStatus('Downloading Offline Bangla Voice (~190 MB)...');
+    try {
+      const modelQuality = settings?.offlineWhisperModel ?? 'small-q5';
+      await window.anddy.voice.installOffline(modelQuality);
+      setVoiceNeedsOfflineInstall(false);
+      setVoiceError(null);
+      setOfflineInstallStatus('');
+    } catch (err) {
+      setVoiceError(
+        `Offline Voice install failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setInstallingOfflineVoice(false);
+    }
+  };
+
   const toggleVoiceTyping = async () => {
     setVoiceError(null);
+    setVoiceNeedsOfflineInstall(false);
     if (voiceState === 'transcribing') return;
 
     if (voiceState === 'recording') {
@@ -840,6 +898,7 @@ export const ChatView: React.FC = () => {
         }
         void audioCtxRef.current?.close().catch(() => {});
         audioCtxRef.current = null;
+        setVoiceLevel(0);
         stream.getTracks().forEach((t) => t.stop());
         mediaStreamRef.current = null;
         setVoiceState('transcribing');
@@ -849,7 +908,7 @@ export const ChatView: React.FC = () => {
           const res = await window.anddy.llm.transcribeAudio({
             audioBase64: base64,
             mimeType,
-            language: 'auto',
+            language: voiceLangRef.current,
           });
           if (res.ok && res.text) {
             if (handsFreeRef.current) {
@@ -858,6 +917,7 @@ export const ChatView: React.FC = () => {
               insertTextAtCursor(res.text);
             }
           } else {
+            setVoiceNeedsOfflineInstall(Boolean(res.needsOfflineInstall));
             setVoiceError(res.error || 'Voice transcription failed.');
           }
         } catch (err) {
@@ -870,12 +930,13 @@ export const ChatView: React.FC = () => {
 
       recorder.start(250);
       setVoiceSeconds(0);
+      setVoiceLevel(0);
       setVoiceState('recording');
       voiceTimerRef.current = window.setInterval(() => {
         setVoiceSeconds((s) => s + 1);
       }, 1000);
 
-      if (handsFreeRef.current && typeof AudioContext !== 'undefined') {
+      if (typeof AudioContext !== 'undefined') {
         try {
           const ctx = new AudioContext();
           audioCtxRef.current = ctx;
@@ -887,11 +948,14 @@ export const ChatView: React.FC = () => {
           let heardSpeech = false;
           let silentSince = 0;
           vadTimerRef.current = window.setInterval(() => {
-            if (!handsFreeRef.current || recorder.state !== 'recording') return;
+            if (recorder.state !== 'recording') return;
             analyser.getFloatTimeDomainData(buf);
             let sum = 0;
             for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
             const rms = Math.sqrt(sum / buf.length);
+            const scaled = Math.min(100, Math.round(rms * 420));
+            setVoiceLevel(scaled);
+            if (!handsFreeRef.current) return;
             if (rms > 0.018) {
               heardSpeech = true;
               silentSince = 0;
@@ -905,9 +969,9 @@ export const ChatView: React.FC = () => {
                 recorder.stop();
               }
             }
-          }, 150);
+          }, 120);
         } catch {
-          // Ignore if AudioContext VAD fails; user can still click Stop manually
+          // Ignore if AudioContext meter/VAD fails; user can still click Stop manually
         }
       }
     } catch (err) {
@@ -916,6 +980,7 @@ export const ChatView: React.FC = () => {
           ? `Microphone error: ${err.message}`
           : 'Could not access microphone.',
       );
+      setVoiceLevel(0);
       setVoiceState('idle');
     }
   };
@@ -1653,23 +1718,47 @@ export const ChatView: React.FC = () => {
             </div>
           )}
 
-          {voiceError && (
+          {(voiceError || installingOfflineVoice) && (
             <div
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: 8,
+                flexWrap: 'wrap',
                 padding: '6px 10px',
                 borderRadius: 7,
-                background: 'rgba(239, 68, 68, 0.14)',
-                border: '1px solid rgba(239, 68, 68, 0.35)',
-                color: '#fca5a5',
+                background: installingOfflineVoice ? 'rgba(45, 212, 191, 0.1)' : 'rgba(239, 68, 68, 0.14)',
+                border: `1px solid ${installingOfflineVoice ? 'rgba(45, 212, 191, 0.4)' : 'rgba(239, 68, 68, 0.35)'}`,
+                color: installingOfflineVoice ? 'var(--teal)' : '#fca5a5',
                 fontSize: 12,
               }}
             >
-              <span>{voiceError}</span>
-              <X size={13} style={{ cursor: 'pointer' }} onClick={() => setVoiceError(null)} />
+              <span style={{ flex: 1, minWidth: 180 }}>
+                {installingOfflineVoice
+                  ? `Offline Bangla Voice ডাউনলোড হচ্ছে (${offlineInstallPct}%): ${offlineInstallStatus}`
+                  : voiceError}
+              </span>
+              {voiceNeedsOfflineInstall && !installingOfflineVoice && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  style={{ height: 24, fontSize: 11, padding: '0 9px' }}
+                  onClick={() => void installBanglaOfflineVoice()}
+                >
+                  Install Bangla Offline Voice ({settings?.offlineWhisperModel === 'base' ? '142 MB' : '190 MB'})
+                </button>
+              )}
+              {!installingOfflineVoice && (
+                <X
+                  size={13}
+                  style={{ cursor: 'pointer' }}
+                  onClick={() => {
+                    setVoiceError(null);
+                    setVoiceNeedsOfflineInstall(false);
+                  }}
+                />
+              )}
             </div>
           )}
 
@@ -1873,16 +1962,42 @@ export const ChatView: React.FC = () => {
                   voiceState === 'recording'
                     ? 'Stop voice recording'
                     : voiceState === 'transcribing'
-                      ? 'Transcribing...'
-                      : 'Voice type (Ctrl+Shift+M)'
+                      ? voiceLang === 'bn'
+                        ? 'বাংলা লেখা হচ্ছে...'
+                        : 'Transcribing...'
+                      : `Voice type — ${voiceLang === 'bn' ? 'বাংলা' : voiceLang === 'en' ? 'English' : 'Auto'} (Ctrl+Shift+M)`
                 }
                 aria-label="Voice type"
               >
                 {voiceState === 'transcribing' ? (
-                  <Loader2 size={13} className="spin" />
+                  <>
+                    <Loader2 size={13} className="spin" />
+                    <span style={{ fontSize: 10.5 }}>{voiceLang === 'bn' ? 'বাংলা...' : '...'}</span>
+                  </>
                 ) : voiceState === 'recording' ? (
                   <>
                     <MicOff size={13} color="#ef4444" />
+                    <span
+                      style={{
+                        display: 'inline-block',
+                        width: 24,
+                        height: 6,
+                        borderRadius: 3,
+                        background: 'rgba(255,255,255,0.12)',
+                        overflow: 'hidden',
+                        verticalAlign: 'middle',
+                      }}
+                    >
+                      <span
+                        style={{
+                          display: 'block',
+                          height: '100%',
+                          width: `${Math.max(8, voiceLevel)}%`,
+                          background: voiceLevel > 55 ? '#22c55e' : 'var(--teal)',
+                          transition: 'width 100ms linear',
+                        }}
+                      />
+                    </span>
                     <span>
                       {Math.floor(voiceSeconds / 60)}:{String(voiceSeconds % 60).padStart(2, '0')}
                     </span>
@@ -1890,6 +2005,16 @@ export const ChatView: React.FC = () => {
                 ) : (
                   <Mic size={13} color="var(--teal)" />
                 )}
+              </button>
+              <button
+                type="button"
+                className={`thinking-chip ${voiceLang === 'bn' ? 'active-teal' : ''}`}
+                onClick={cycleVoiceLanguage}
+                title="Voice typing language: click to switch বাংলা / EN / Auto"
+                aria-label="Switch voice typing language"
+                style={{ height: 24, fontSize: 10.5, padding: '0 7px' }}
+              >
+                {voiceLang === 'bn' ? 'বাংলা' : voiceLang === 'en' ? 'EN' : 'Auto'}
               </button>
               <button
                 type="button"

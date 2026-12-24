@@ -250,6 +250,8 @@ const DEFAULT_SETTINGS: AnddySettings = {
   githubPat: '',
   autoFailover: true,
   handsFreeVoice: false,
+  voiceLanguage: 'bn',
+  offlineWhisperModel: 'small-q5',
   companionEnabled: false,
   companionUrl: '',
   companionToken: '',
@@ -541,6 +543,14 @@ export class AnddyStore {
         githubPat: parsed.githubPat ? this.decryptSecret(parsed.githubPat) : '',
         autoFailover: parsed.autoFailover ?? true,
         handsFreeVoice: Boolean(parsed.handsFreeVoice),
+        voiceLanguage:
+          parsed.voiceLanguage === 'bn' || parsed.voiceLanguage === 'en' || parsed.voiceLanguage === 'auto'
+            ? parsed.voiceLanguage
+            : 'bn',
+        offlineWhisperModel:
+          parsed.offlineWhisperModel === 'small-q5' || parsed.offlineWhisperModel === 'base'
+            ? parsed.offlineWhisperModel
+            : 'small-q5',
         companionEnabled: Boolean(parsed.companionEnabled),
         companionUrl: typeof parsed.companionUrl === 'string' ? parsed.companionUrl : '',
         companionToken: parsed.companionToken ? this.decryptSecret(parsed.companionToken) : '',
@@ -695,6 +705,14 @@ export class AnddyStore {
         .filter(Boolean),
       postEditHookCommand: settings.postEditHookCommand?.trim() || '',
       desktopControlEnabled: settings.desktopControlEnabled ?? true,
+      voiceLanguage:
+        settings.voiceLanguage === 'bn' || settings.voiceLanguage === 'en' || settings.voiceLanguage === 'auto'
+          ? settings.voiceLanguage
+          : 'bn',
+      offlineWhisperModel:
+        settings.offlineWhisperModel === 'small-q5' || settings.offlineWhisperModel === 'base'
+          ? settings.offlineWhisperModel
+          : 'small-q5',
       ttsProvider: settings.ttsProvider ?? 'auto',
       ttsVoice: settings.ttsVoice?.trim() || '',
       accentColor:

@@ -43,7 +43,7 @@ function cleanRepoSlug(raw: string): string {
 function ghHeaders(pat?: string, accept = 'application/vnd.github+json'): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: accept,
-    'User-Agent': 'Andy-Skill-Catalog/1.5.0',
+    'User-Agent': 'Andy-Skill-Catalog/1.5.1',
   };
   if (pat?.trim()) {
     headers.Authorization = `Bearer ${pat.trim()}`;

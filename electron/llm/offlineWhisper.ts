@@ -1,17 +1,52 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { downloadResponseWithProgress } from '../utils/downloadProgress';
+import type { OfflineWhisperModel } from '../../shared/types';
+import { downloadResponseToFileWithProgress } from '../utils/downloadProgress';
 
 export interface OfflineWhisperStatus {
   installed: boolean;
   whisperDir: string;
   cliPath: string;
   modelPath: string;
+  exePath: string;
+  exeExists: boolean;
+  modelExists: boolean;
+  modelKind?: OfflineWhisperModel;
 }
 
-const WHISPER_BIN_URL = 'https://github.com/ggml-org/whisper.cpp/releases/download/v1.7.4/whisper-bin-x64.zip';
-const WHISPER_MODEL_URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin';
+const WHISPER_BIN_URLS = [
+  'https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip',
+  'https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-x64.zip',
+];
+
+const WHISPER_MODELS: Record<OfflineWhisperModel, { file: string; url: string; label: string; sizeHint: string }> = {
+  'small-q5': {
+    file: 'ggml-small-q5_1.bin',
+    url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin',
+    label: 'Small-Q5 Bangla',
+    sizeHint: '~190 MB',
+  },
+  base: {
+    file: 'ggml-base.bin',
+    url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin',
+    label: 'Base',
+    sizeHint: '~142 MB',
+  },
+};
+
+export function buildWhisperCliArgs(params: {
+  modelPath: string;
+  wavPath: string;
+  outPrefix: string;
+  language: 'bn' | 'en' | 'auto';
+}): string[] {
+  const args = ['-m', params.modelPath, '-f', params.wavPath, '-l', params.language, '-nt', '-otxt', '-of', params.outPrefix];
+  if (params.language === 'bn') {
+    args.push('--prompt', 'আমি বাংলায় কথা বলছি।');
+  }
+  return args;
+}
 
 async function findCliExe(dir: string): Promise<string | null> {
   const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
@@ -28,68 +63,127 @@ async function findCliExe(dir: string): Promise<string | null> {
   return null;
 }
 
+async function fetchWhisperBinaryResponse(): Promise<Response> {
+  let lastErr = '';
+  for (const url of WHISPER_BIN_URLS) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+      if (res.ok) return res;
+      lastErr = `HTTP ${res.status} from ${url}`;
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  // Dynamic fallback: query GitHub releases API for the newest whisper-bin-x64.zip asset
+  try {
+    const apiRes = await fetch('https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=6', {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Andy-Voice-Installer/1.5.1' },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (apiRes.ok) {
+      const releases = (await apiRes.json()) as Array<{
+        assets?: Array<{ name?: string; browser_download_url?: string }>;
+      }>;
+      for (const rel of releases) {
+        const asset = (rel.assets ?? []).find(
+          (a) => a.name?.toLowerCase() === 'whisper-bin-x64.zip' && a.browser_download_url,
+        );
+        if (asset?.browser_download_url) {
+          const binRes = await fetch(asset.browser_download_url, { signal: AbortSignal.timeout(120_000) });
+          if (binRes.ok) return binRes;
+        }
+      }
+    }
+  } catch (err) {
+    lastErr = err instanceof Error ? err.message : String(err);
+  }
+
+  throw new Error(`Failed to download whisper.cpp Windows binary (${lastErr || 'no release asset found'}).`);
+}
+
 export async function getOfflineWhisperStatus(userDataDir: string): Promise<OfflineWhisperStatus> {
   const whisperDir = path.join(userDataDir, 'andy', 'whisper');
-  const modelPath = path.join(whisperDir, 'ggml-base.bin');
   const foundCli = await findCliExe(whisperDir);
-  const modelExists = await fs.access(modelPath).then(() => true).catch(() => false);
+  const smallPath = path.join(whisperDir, WHISPER_MODELS['small-q5'].file);
+  const basePath = path.join(whisperDir, WHISPER_MODELS.base.file);
+
+  const hasSmall = await fs.access(smallPath).then(() => true).catch(() => false);
+  const hasBase = await fs.access(basePath).then(() => true).catch(() => false);
+
+  const modelKind: OfflineWhisperModel | undefined = hasSmall ? 'small-q5' : hasBase ? 'base' : undefined;
+  const modelPath = hasSmall ? smallPath : basePath;
+  const modelExists = hasSmall || hasBase;
+  const exePath = foundCli || path.join(whisperDir, 'whisper-cli.exe');
+  const exeExists = Boolean(foundCli);
+
   return {
     installed: Boolean(foundCli && modelExists),
     whisperDir,
-    cliPath: foundCli || path.join(whisperDir, 'whisper-cli.exe'),
+    cliPath: exePath,
+    exePath,
     modelPath,
+    exeExists,
+    modelExists,
+    modelKind,
   };
 }
 
 export async function installOfflineWhisper(
   userDataDir: string,
   onProgress?: (status: string, percent?: number) => void,
+  modelQuality: OfflineWhisperModel = 'small-q5',
 ): Promise<OfflineWhisperStatus> {
   const whisperDir = path.join(userDataDir, 'andy', 'whisper');
   await fs.mkdir(whisperDir, { recursive: true });
 
-  onProgress?.('Downloading whisper.cpp Windows engine...', 0);
-  const zipRes = await fetch(WHISPER_BIN_URL, { signal: AbortSignal.timeout(120000) });
-  if (!zipRes.ok) throw new Error(`Failed to download whisper binary (${zipRes.status})`);
-  const zipPath = path.join(whisperDir, 'whisper-bin-x64.zip');
-  const { buffer: zipBuf } = await downloadResponseWithProgress({
-    response: zipRes,
-    label: 'whisper-bin-x64.zip',
-    intervalMs: 1000,
-    onProgress: (snap) => {
-      const scaled = snap.percent >= 0 ? Math.round(snap.percent * 0.2) : 10;
-      onProgress?.(snap.barLine, scaled);
-    },
-  });
-  await fs.writeFile(zipPath, zipBuf);
+  const existingCli = await findCliExe(whisperDir);
+  if (!existingCli) {
+    onProgress?.('Downloading whisper.cpp Windows engine (b5907)...', 0);
+    const zipRes = await fetchWhisperBinaryResponse();
+    const zipPath = path.join(whisperDir, 'whisper-bin-x64.zip');
+    await downloadResponseToFileWithProgress({
+      response: zipRes,
+      destPath: zipPath,
+      label: 'whisper-bin-x64.zip',
+      intervalMs: 1000,
+      idleTimeoutMs: 60_000,
+      onProgress: (snap) => {
+        const scaled = snap.percent >= 0 ? Math.round(snap.percent * 0.2) : 10;
+        onProgress?.(snap.barLine, scaled);
+      },
+    });
 
-  onProgress?.('Extracting whisper-cli.exe...', 22);
-  await new Promise<void>((resolve, reject) => {
-    const proc = spawn('tar.exe', ['-xf', zipPath, '-C', whisperDir], { windowsHide: true });
-    proc.on('error', reject);
-    proc.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`tar exited ${code}`))));
-  });
-  await fs.rm(zipPath, { force: true }).catch(() => {});
+    onProgress?.('Extracting whisper-cli.exe...', 22);
+    await new Promise<void>((resolve, reject) => {
+      const proc = spawn('tar.exe', ['-xf', zipPath, '-C', whisperDir], { windowsHide: true });
+      proc.on('error', reject);
+      proc.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`tar exited ${code}`))));
+    });
+    await fs.rm(zipPath, { force: true }).catch(() => {});
+  }
 
-  const modelPath = path.join(whisperDir, 'ggml-base.bin');
+  const targetModel = WHISPER_MODELS[modelQuality] ?? WHISPER_MODELS['small-q5'];
+  const modelPath = path.join(whisperDir, targetModel.file);
   const modelExists = await fs.access(modelPath).then(() => true).catch(() => false);
   if (!modelExists) {
-    onProgress?.('Downloading ggml-base.bin (~142 MB)...', 25);
-    const modRes = await fetch(WHISPER_MODEL_URL, { signal: AbortSignal.timeout(240000) });
+    onProgress?.(`Downloading ${targetModel.file} (${targetModel.sizeHint})...`, 25);
+    const modRes = await fetch(targetModel.url, { signal: AbortSignal.timeout(300_000) });
     if (!modRes.ok) throw new Error(`Failed to download whisper model (${modRes.status})`);
-    const { buffer: modelBuf } = await downloadResponseWithProgress({
+    await downloadResponseToFileWithProgress({
       response: modRes,
-      label: 'ggml-base.bin',
+      destPath: modelPath,
+      label: targetModel.file,
       intervalMs: 1000,
+      idleTimeoutMs: 60_000,
       onProgress: (snap) => {
         const scaled = snap.percent >= 0 ? 25 + Math.round(snap.percent * 0.74) : 60;
         onProgress?.(snap.barLine, scaled);
       },
     });
-    await fs.writeFile(modelPath, modelBuf);
   }
 
-  onProgress?.('Offline Voice Engine ready! 100%', 100);
+  onProgress?.(`Offline Voice Engine (${targetModel.label}) ready! 100%`, 100);
   return getOfflineWhisperStatus(userDataDir);
 }
 
@@ -103,18 +197,26 @@ export async function transcribeWithOfflineWhisper(params: {
     return { ok: false, text: '', error: 'Offline Whisper engine is not installed.' };
   }
 
-  const wavPath = path.join(status.whisperDir, `rec-${Date.now()}.wav`);
+  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const wavPath = path.join(status.whisperDir, `rec-${stamp}.wav`);
+  const outPrefix = path.join(status.whisperDir, `out-${stamp}`);
+  const txtPath = `${outPrefix}.txt`;
   await fs.writeFile(wavPath, Buffer.from(params.audioBase64, 'base64'));
   try {
-    const args = ['-m', status.modelPath, '-f', wavPath, '-l', params.language, '-nt'];
-    const text = await new Promise<string>((resolve, reject) => {
+    const args = buildWhisperCliArgs({
+      modelPath: status.modelPath,
+      wavPath,
+      outPrefix,
+      language: params.language,
+    });
+    const stdoutText = await new Promise<string>((resolve, reject) => {
       const proc = spawn(status.cliPath, args, { cwd: path.dirname(status.cliPath), windowsHide: true });
       let out = '';
       let err = '';
       const timer = setTimeout(() => {
         proc.kill();
         reject(new Error('Offline Whisper timed out.'));
-      }, 30000);
+      }, 65_000);
       proc.stdout.on('data', (d: Buffer) => { out += d.toString('utf8'); });
       proc.stderr.on('data', (d: Buffer) => { err += d.toString('utf8'); });
       proc.on('error', (e) => { clearTimeout(timer); reject(e); });
@@ -125,11 +227,21 @@ export async function transcribeWithOfflineWhisper(params: {
       });
     });
 
-    const cleaned = text.replace(/\[BLANK_AUDIO\]/gi, '').trim();
+    // Prefer UTF-8 .txt output file to avoid Windows ANSI codepage mojibake on Bengali Unicode
+    let text = '';
+    try {
+      text = await fs.readFile(txtPath, 'utf8');
+    } catch {
+      text = stdoutText;
+    }
+
+    const cleaned = text.replace(/\[BLANK_AUDIO\]/gi, '').replace(/^\uFEFF/, '').trim();
+    const label = status.modelKind === 'small-q5' ? 'Small-Q5 Bangla' : 'Base';
     return cleaned
-      ? { ok: true, text: cleaned, provider: 'Offline Whisper (ggml-base)' }
+      ? { ok: true, text: cleaned, provider: `Offline Whisper (${label})` }
       : { ok: false, text: '', error: 'No speech detected in audio.' };
   } finally {
     await fs.rm(wavPath, { force: true }).catch(() => {});
+    await fs.rm(txtPath, { force: true }).catch(() => {});
   }
 }

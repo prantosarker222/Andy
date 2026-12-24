@@ -804,7 +804,7 @@ export const SettingsModal: React.FC = () => {
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.5.0'}</strong>
+                Installed Version: <strong>v{appVersion || '1.5.1'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -1239,7 +1239,42 @@ export const SettingsModal: React.FC = () => {
         ) : tab === 'voice' ? (
           <div style={{ flex: 1, padding: 20, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ fontWeight: 600, fontSize: 14 }}>
-              Offline Voice Typing (Bangla & English Whisper)
+              Voice Typing (বাংলা & English Whisper)
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Voice Typing Language</span>
+                <select
+                  className="select"
+                  value={draft.voiceLanguage ?? 'bn'}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      voiceLanguage: e.target.value as 'bn' | 'en' | 'auto',
+                    })
+                  }
+                >
+                  <option value="bn">বাংলা (bn) — Bangla Voice Typing</option>
+                  <option value="en">English (en)</option>
+                  <option value="auto">Auto Detect (Bangla / English)</option>
+                </select>
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Offline Whisper Model</span>
+                <select
+                  className="select"
+                  value={draft.offlineWhisperModel ?? 'small-q5'}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      offlineWhisperModel: e.target.value as 'small-q5' | 'base',
+                    })
+                  }
+                >
+                  <option value="small-q5">Small-Q5 (~190 MB — Best for Bangla)</option>
+                  <option value="base">Base (~142 MB — Faster)</option>
+                </select>
+              </label>
             </div>
             <div
               style={{
@@ -1257,11 +1292,11 @@ export const SettingsModal: React.FC = () => {
               <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
                 {offlineVoice?.installed ? (
                   <span style={{ color: 'var(--teal)', fontWeight: 600 }}>
-                    Offline Whisper Engine Installed (Works without any Voice API key)
+                    Offline Whisper Installed ({offlineVoice.modelKind === 'small-q5' ? 'Small-Q5 Bangla' : 'Base'}) — works without any Voice API key
                   </span>
                 ) : (
                   <span>
-                    Optional ~150 MB local Whisper fallback (whisper.cpp + ggml-base) for Bangla & English voice input without Gemini/OpenAI keys.
+                    Local Whisper engine (whisper.cpp b5907 + {draft.offlineWhisperModel === 'base' ? 'ggml-base ~142 MB' : 'ggml-small-q5_1 ~190 MB'}) for accurate offline Bangla & English voice typing without Gemini/OpenAI keys.
                   </span>
                 )}
               </div>
@@ -1272,7 +1307,7 @@ export const SettingsModal: React.FC = () => {
                   setInstallingVoice(true);
                   setVoiceProgress({ percent: 0, status: 'Starting download...' });
                   try {
-                    const nextStatus = await window.anddy.voice.installOffline();
+                    const nextStatus = await window.anddy.voice.installOffline(draft.offlineWhisperModel ?? 'small-q5');
                     setOfflineVoice(nextStatus);
                     setVoiceProgress(null);
                   } catch (err) {
@@ -1288,7 +1323,7 @@ export const SettingsModal: React.FC = () => {
               >
                 {installingVoice && <Loader2 size={12} className="spin" />}
                 {offlineVoice?.installed
-                  ? 'Reinstall Offline Voice'
+                  ? 'Reinstall / Switch Model'
                   : installingVoice
                     ? `${voiceProgress?.percent ?? 0}%`
                     : 'Download Offline Voice'}

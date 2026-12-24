@@ -11,6 +11,7 @@ import type {
   McpServerConfig,
   MemoryCategory,
   ModelProfile,
+  OfflineWhisperModel,
 } from '../shared/types';
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -51,7 +52,7 @@ const api: AnddyApi = {
   },
   voice: {
     getOfflineStatus: () => ipcRenderer.invoke('voice:getOfflineStatus'),
-    installOffline: () => ipcRenderer.invoke('voice:installOffline'),
+    installOffline: (modelQuality?: OfflineWhisperModel) => ipcRenderer.invoke('voice:installOffline', modelQuality),
     synthesize: (
       text: string,
       opts?: { voice?: string; language?: 'bn' | 'en' | 'auto'; provider?: 'auto' | 'openai' | 'edge' | 'browser' },

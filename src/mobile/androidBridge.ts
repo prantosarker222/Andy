@@ -879,7 +879,7 @@ export function initAndroidBridge() {
         exeExists: false,
         modelExists: false,
       }),
-      installOffline: async () => ({
+      installOffline: async (_modelQuality) => ({
         installed: false,
         exePath: '',
         modelPath: '',
@@ -1305,14 +1305,14 @@ export function initAndroidBridge() {
       delete: async () => [],
     },
     app: {
-      getVersion: async () => '1.5.0',
+      getVersion: async () => '1.5.1',
       checkForUpdate: async () => ({
         hasUpdate: false,
-        currentVersion: '1.5.0',
-        latestVersion: '1.5.0',
+        currentVersion: '1.5.1',
+        latestVersion: '1.5.1',
         releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
       }),
-      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.5.0' }),
+      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.5.1' }),
       downloadAndInstallUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       installDownloadedUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       onUpdateProgress: () => () => {},

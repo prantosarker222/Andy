@@ -476,12 +476,15 @@ export interface McpServerConfig {
   enabled: boolean;
 }
 
+export type OfflineWhisperModel = 'small-q5' | 'base';
+
 export interface OfflineVoiceStatus {
   installed: boolean;
   exePath: string;
   modelPath: string;
   exeExists: boolean;
   modelExists: boolean;
+  modelKind?: OfflineWhisperModel;
 }
 
 export interface GitChangedFile {
@@ -614,6 +617,8 @@ export interface AnddySettings {
   githubPat?: string;
   autoFailover?: boolean;
   handsFreeVoice?: boolean;
+  voiceLanguage?: ReplyLanguage;
+  offlineWhisperModel?: OfflineWhisperModel;
   companionEnabled?: boolean;
   companionUrl?: string;
   companionToken?: string;
@@ -977,7 +982,7 @@ export interface AnddyApi {
   };
   voice: {
     getOfflineStatus: () => Promise<OfflineVoiceStatus>;
-    installOffline: () => Promise<OfflineVoiceStatus>;
+    installOffline: (modelQuality?: OfflineWhisperModel) => Promise<OfflineVoiceStatus>;
     synthesize: (
       text: string,
       opts?: { voice?: string; language?: 'bn' | 'en' | 'auto'; provider?: 'auto' | 'openai' | 'edge' | 'browser' },
@@ -1032,7 +1037,7 @@ export interface AnddyApi {
       audioBase64: string;
       mimeType: string;
       language: 'bn' | 'en' | 'auto';
-    }) => Promise<{ ok: boolean; text: string; provider?: string; error?: string }>;
+    }) => Promise<{ ok: boolean; text: string; provider?: string; error?: string; needsOfflineInstall?: boolean }>;
   };
   chats: {
     list: () => Promise<ChatSessionSummary[]>;

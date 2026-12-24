@@ -9,6 +9,7 @@ export interface TranscribeAudioResult {
   text: string;
   provider?: string;
   error?: string;
+  needsOfflineInstall?: boolean;
 }
 
 function getWhisperModelForProfile(profile: ModelProfile): string {
@@ -31,7 +32,7 @@ async function transcribeWithGemini(
   const modelName = profile.model.replace(/^models\//, '');
   const instruction =
     language === 'bn'
-      ? 'Transcribe the spoken Bangla (Bengali) audio accurately into Bengali script (বাংলা). Return ONLY the transcribed text, no quotes or commentary.'
+      ? 'Transcribe the spoken Bangla (Bengali) audio accurately into Bengali Unicode script (বাংলা লিপি). Do not use Romanized Banglish or Hindi Devanagari. Return ONLY the transcribed text, no quotes or commentary.'
       : language === 'en'
         ? 'Transcribe the spoken English audio accurately. Return ONLY the transcribed text, no quotes or commentary.'
         : 'Transcribe the spoken audio accurately in its original language (Bangla/Bengali script or English). Return ONLY the transcribed text, no quotes or commentary.';
@@ -99,7 +100,7 @@ async function transcribeWithOpenAiWhisper(
     form.append('language', language);
   }
   if (language === 'bn') {
-    form.append('prompt', 'বাংলায় কথা বলছি।');
+    form.append('prompt', 'আমি বাংলায় কথা বলছি। বাংলা লিপিতে সঠিকভাবে লিখুন।');
   }
 
   const headers: Record<string, string> = { ...(profile.customHeaders ?? {}) };
@@ -166,16 +167,19 @@ export async function transcribeAudioWithApi(params: {
       return {
         ok: false,
         text: '',
+        needsOfflineInstall: true,
         error:
-          offlineRes.error ||
-          'No cloud STT key (Gemini/Groq/OpenAI) configured and Offline Voice Engine is not installed. Go to Settings → General to download Offline Whisper, or add a Gemini/Groq/OpenAI key.',
+          offlineRes.error && offlineRes.error !== 'Offline Whisper engine is not installed.'
+            ? offlineRes.error
+            : 'বাংলা ভয়েস টাইপিং চালু করতে নিচের বাটন থেকে Offline Bangla Voice (~190 MB) ইনস্টল করুন অথবা Settings → API Models-এ একটি Gemini/Groq/OpenAI কী যোগ করুন।',
       };
     }
     return {
       ok: false,
       text: '',
+      needsOfflineInstall: true,
       error:
-        'NVIDIA NIM does not host a REST Speech-to-Text endpoint. Add a Google Gemini, Groq, or OpenAI API key in Settings → API Models (or install Offline Whisper in Settings → General) to enable Bangla/English Voice Typing.',
+        'NVIDIA NIM does not host a REST Speech-to-Text endpoint. Add a Google Gemini, Groq, or OpenAI API key in Settings → API Models (or install Offline Bangla Voice) to enable Bangla/English Voice Typing.',
     };
   }
 
