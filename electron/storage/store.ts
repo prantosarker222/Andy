@@ -837,6 +837,7 @@ export class AnddyStore {
       personaId: original.personaId,
       modelProfileId: original.modelProfileId,
       mode: original.mode,
+      pinnedSkills: original.pinnedSkills ? structuredClone(original.pinnedSkills) : undefined,
       messages: structuredClone(sliced),
       createdAt: now,
       updatedAt: now,

@@ -24,6 +24,45 @@ const BANGLA_KEYWORD_EXPANSION: Array<{ match: RegExp; english: string[] }> = [
   { match: /প্রোডাক্ট|প্ল্যান|রোডম্যাপ|স্ট্র্যাটেজি/i, english: ['product', 'pm', 'prd', 'roadmap', 'strategy'] },
 ];
 
+const EN_STOP_WORDS = new Set([
+  'a', 'an', 'the', 'is', 'am', 'are', 'was', 'were', 'be', 'been', 'being',
+  'to', 'of', 'in', 'on', 'at', 'for', 'with', 'by', 'from', 'as', 'into',
+  'about', 'that', 'this', 'these', 'those', 'it', 'its', 'my', 'your', 'our',
+  'their', 'me', 'you', 'we', 'they', 'he', 'she', 'can', 'could', 'will',
+  'would', 'should', 'shall', 'may', 'might', 'do', 'does', 'did', 'done',
+  'have', 'has', 'had', 'make', 'get', 'got', 'use', 'using', 'want', 'need',
+  'please', 'pls', 'help', 'just', 'like', 'some', 'any', 'all', 'more',
+  'very', 'also', 'and', 'or', 'but', 'not', 'no', 'yes', 'ok', 'okay',
+  'hi', 'hello', 'hey', 'thanks', 'thank', 'good', 'nice', 'fine',
+  'how', 'what', 'why', 'when', 'where', 'who', 'which', 'there', 'here',
+  'then', 'now', 'only', 'still', 'even', 'give', 'tell', 'show', 'know',
+  'think', 'try', 'check', 'fix', 'work', 'working', 'thing', 'things',
+  'something', 'anything', 'really', 'actually',
+]);
+
+const BN_STOP_WORDS = new Set([
+  'আমি', 'তুমি', 'আপনি', 'আমরা', 'তোমরা', 'আপনারা', 'সে', 'তারা',
+  'এটা', 'এটি', 'ওটা', 'সেটা', 'এই', 'ওই', 'সেই', 'একটা', 'একটি',
+  'কিছু', 'সব', 'সবগুলো', 'আর', 'এবং', 'কিন্তু', 'বা', 'অথবা',
+  'যদি', 'তাহলে', 'তবে', 'কারণ', 'জন্য', 'দিয়ে', 'দিয়ে', 'থেকে',
+  'মধ্যে', 'ভিতরে', 'সাথে', 'উপর', 'নিচে', 'করে', 'করো', 'করব',
+  'করবো', 'করতে', 'করা', 'করি', 'হয়', 'হয়', 'হবে', 'হয়েছে',
+  'হয়েছে', 'হলো', 'হল', 'আছে', 'নেই', 'নাই', 'না', 'হ্যাঁ',
+  'হুম', 'হম', 'ঠিক', 'আচ্ছা', 'কেমন', 'আছো', 'আছেন', 'ভালো',
+  'ধন্যবাদ', 'প্লিজ', 'একটু', 'খুব', 'বেশি', 'অনেক', 'কী', 'কি',
+  'কেন', 'কবে', 'কোথায়', 'কোথায়', 'কিভাবে', 'কীভাবে', 'কোন', 'কোনো',
+  'দাও', 'বলো', 'দেখো', 'চাই', 'চাচ্ছি', 'লাগবে', 'দরকার', 'আসলে',
+  'শুধু', 'এখন', 'আগে', 'পরে', 'আবার', 'হ্যালো', 'বানাবো', 'বানাও',
+  'তৈরি', 'কর',
+]);
+
+function splitWords(text: string): string[] {
+  return text
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
 let cachedBundledDir: string | null = null;
 let cachedBundledCatalog: { dir: string; entries: RemoteCatalogSkill[] } | null = null;
 let cachedBundledZip: { zipPath: string; mtimeMs: number; zip: AdmZip } | null = null;
@@ -43,7 +82,7 @@ function cleanRepoSlug(raw: string): string {
 function ghHeaders(pat?: string, accept = 'application/vnd.github+json'): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: accept,
-    'User-Agent': 'Andy-Skill-Catalog/1.5.2',
+    'User-Agent': 'Andy-Skill-Catalog/1.5.3',
   };
   if (pat?.trim()) {
     headers.Authorization = `Bearer ${pat.trim()}`;
@@ -541,22 +580,28 @@ export async function syncRemoteSkillCatalog(params: {
 }
 
 /**
- * Weighted keyword search across 3,399+ catalog skills.
- * Includes Bangla -> English keyword expansion and priority-aware ranking.
+ * Smart weighted search across 3,399+ catalog skills.
+ * - Filters English & Bangla filler/stop-words so casual chat/greetings don't trigger noise.
+ * - Uses word-boundary & multi-word phrase matching (no false substring hits like "ai" in "email").
+ * - Includes Bangla -> English domain keyword expansion and multi-token coverage bonuses.
  */
 export function searchSkillCatalogEntries(
   query: string,
   entries: RemoteCatalogSkill[],
   installedSlugs: Set<string>,
   limit = 8,
+  options?: { minScore?: number; allowSubstringFallback?: boolean },
 ): Array<RemoteCatalogSkill & { score: number; alreadyInstalled: boolean }> {
-  const tokenSet = new Set(
-    query
-      .toLowerCase()
-      .split(/[\s,.;:!?'"()[\]{}/\\|_+-]+/)
-      .map((t) => t.trim())
-      .filter((t) => t.length >= 2),
-  );
+  const minScore = options?.minScore ?? 0;
+  const allowSubstringFallback = options?.allowSubstringFallback ?? minScore === 0;
+
+  const rawMeaningfulTokens = query
+    .toLowerCase()
+    .split(/[\s,.;:!?'"()[\]{}/\\|_+-]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2 && !EN_STOP_WORDS.has(t) && !BN_STOP_WORDS.has(t));
+
+  const tokenSet = new Set(rawMeaningfulTokens);
 
   // Expand Bangla domain keywords to matching English tokens so Bangla chats find English skills accurately
   for (const rule of BANGLA_KEYWORD_EXPANSION) {
@@ -568,6 +613,7 @@ export function searchSkillCatalogEntries(
   const tokens = Array.from(tokenSet);
 
   if (tokens.length === 0) {
+    if (minScore > 0) return [];
     return entries.slice(0, limit).map((entry) => ({
       ...entry,
       score: 0,
@@ -575,26 +621,62 @@ export function searchSkillCatalogEntries(
     }));
   }
 
+  const phrase = rawMeaningfulTokens.length >= 2 ? rawMeaningfulTokens.join(' ') : '';
+  const slugPhrase = rawMeaningfulTokens.length >= 2 ? rawMeaningfulTokens.join('-') : '';
+
   const scored: Array<RemoteCatalogSkill & { score: number; alreadyInstalled: boolean }> = [];
   for (const entry of entries) {
     const slugLow = entry.slug.toLowerCase();
     const nameLow = entry.name.toLowerCase();
     const descLow = entry.description.toLowerCase();
-    const pathLow = entry.relPath.toLowerCase();
     const catLow = (entry.category ?? '').toLowerCase();
     const tagsLow = (entry.tags ?? []).join(' ').toLowerCase();
 
+    const slugWords = splitWords(slugLow);
+    const nameWords = splitWords(nameLow);
+    const tagWords = splitWords(tagsLow);
+    const catWords = splitWords(catLow);
+    const descWords = splitWords(descLow);
+
     let score = 0;
-    for (const tok of tokens) {
-      if (slugLow === tok) score += 12;
-      else if (slugLow.includes(tok)) score += 7;
-      if (nameLow.includes(tok)) score += 6;
-      if (catLow && catLow.includes(tok)) score += 4;
-      if (tagsLow.includes(tok)) score += 5;
-      if (descLow.includes(tok)) score += 3;
-      if (pathLow.includes(tok)) score += 2;
+    let matchedTokens = 0;
+
+    if (phrase && (nameLow.includes(phrase) || slugLow.includes(slugPhrase))) {
+      score += 14;
     }
-    if (score > 0) {
+
+    for (const tok of tokens) {
+      let tokScore = 0;
+
+      if (slugLow === tok) tokScore += 18;
+      else if (slugWords.includes(tok)) tokScore += 10;
+      else if (tok.length >= 4 && slugWords.some((w) => w.startsWith(tok))) tokScore += 5;
+      else if (allowSubstringFallback && tok.length >= 3 && slugLow.includes(tok)) tokScore += 3;
+
+      if (nameWords.includes(tok)) tokScore += 8;
+      else if (tok.length >= 4 && nameWords.some((w) => w.startsWith(tok))) tokScore += 4;
+      else if (allowSubstringFallback && tok.length >= 3 && nameLow.includes(tok)) tokScore += 2;
+
+      if (tagWords.includes(tok)) tokScore += 7;
+      if (catWords.includes(tok)) tokScore += 5;
+
+      if (descWords.includes(tok)) tokScore += 3;
+      else if (tok.length >= 4 && descWords.some((w) => w.startsWith(tok))) tokScore += 1;
+
+      if (tokScore > 0) {
+        matchedTokens += 1;
+        score += tokScore;
+      }
+    }
+
+    if (matchedTokens >= 2) {
+      score += (matchedTokens - 1) * 4;
+    }
+    if (score > 0 && (entry.priority ?? 0) > 0) {
+      score += Math.min(3, Math.max(0, (entry.priority ?? 0) * 0.5));
+    }
+
+    if (score > 0 && score >= minScore) {
       scored.push({
         ...entry,
         score,
@@ -605,7 +687,7 @@ export function searchSkillCatalogEntries(
 
   return scored
     .sort((a, b) => b.score - a.score || (b.priority ?? 0) - (a.priority ?? 0) || a.name.localeCompare(b.name))
-    .slice(0, Math.max(1, Math.min(30, limit)));
+    .slice(0, Math.max(1, Math.min(500, limit)));
 }
 
 /**

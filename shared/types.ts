@@ -405,6 +405,19 @@ export interface ApprovalRequest {
 
 export type ApprovalDecision = 'approve' | 'always' | 'reject';
 
+export interface PinnedSkillRef {
+  slug: string;
+  name: string;
+  category?: string;
+}
+
+export interface ActiveSkillBadge {
+  slug: string;
+  name: string;
+  source: 'pinned' | 'used';
+  category?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -412,6 +425,7 @@ export interface ChatMessage {
   thinking?: string;
   attachments?: ChatAttachment[];
   toolActivities?: ToolActivity[];
+  activeSkills?: ActiveSkillBadge[];
   awaitingPlanApproval?: boolean;
   awaitingClarification?: boolean;
   clarificationQuestion?: string;
@@ -429,6 +443,7 @@ export interface ChatSession {
   modelProfileId: string;
   mode?: AgentMode;
   focusText?: string;
+  pinnedSkills?: PinnedSkillRef[];
   messages: ChatMessage[];
   archivedMessages?: ChatMessage[];
   steps?: AgentStep[];
@@ -891,6 +906,12 @@ export type ChatStreamEvent =
   | {
       type: 'skills_updated';
       skills: SkillItem[];
+    }
+  | {
+      type: 'skills_activated';
+      chatId: string;
+      messageId: string;
+      skills: ActiveSkillBadge[];
     }
   | {
       type: 'memories_updated';

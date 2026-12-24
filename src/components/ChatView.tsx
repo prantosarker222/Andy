@@ -22,6 +22,7 @@ import {
   Mic,
   MicOff,
   Paperclip,
+  Pin,
   Play,
   RefreshCw,
   RotateCcw,
@@ -481,6 +482,52 @@ const AssistantBubble: React.FC<{
         </div>
       )}
 
+      {message.activeSkills && message.activeSkills.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 5,
+            flexWrap: 'wrap',
+            marginBottom: 6,
+          }}
+        >
+          {message.activeSkills.map((sk) => {
+            const isPinned = sk.source === 'pinned';
+            return (
+              <button
+                key={`${sk.source}-${sk.slug}`}
+                type="button"
+                onClick={() => {
+                  setDrawerTab('skills');
+                  setShowDrawer(true);
+                }}
+                title={`${isPinned ? 'Pinned skill' : 'Skill read during this turn'}: ${sk.slug} — click to open Skills`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  fontSize: 10.5,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                  border: `1px solid ${isPinned ? 'rgba(139,92,246,0.45)' : 'rgba(45,212,191,0.4)'}`,
+                  background: isPinned ? 'rgba(139,92,246,0.12)' : 'rgba(45,212,191,0.1)',
+                  color: isPinned ? 'var(--violet)' : 'var(--teal)',
+                }}
+              >
+                {isPinned ? <Pin size={10} /> : <Sparkles size={10} />}
+                <span>
+                  Skill Active: <strong>{sk.name}</strong>
+                  {isPinned ? ' (Pinned)' : ''}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {message.toolActivities && message.toolActivities.length > 0 && (
         <ToolActivityGroup tools={message.toolActivities} />
       )}
@@ -618,6 +665,7 @@ export const ChatView: React.FC = () => {
     continueInNewChat,
     setDrawerTab,
     setShowDrawer,
+    unpinSkillFromChat,
     browserUrl,
     openInBrowser,
     setShowSettings,
@@ -1759,6 +1807,73 @@ export const ChatView: React.FC = () => {
                   }}
                 />
               )}
+            </div>
+          )}
+
+          {(activeChat?.pinnedSkills?.length ?? 0) > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+                flexWrap: 'wrap',
+                padding: '4px 6px',
+                marginBottom: 4,
+                borderRadius: 7,
+                background: 'rgba(139, 92, 246, 0.08)',
+                border: '1px solid rgba(139, 92, 246, 0.28)',
+                fontSize: 11,
+              }}
+            >
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  color: 'var(--violet)',
+                  fontWeight: 600,
+                }}
+              >
+                <Pin size={11} /> Pinned Skills:
+              </span>
+              {activeChat!.pinnedSkills!.map((p) => (
+                <span
+                  key={p.slug}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '1px 7px',
+                    borderRadius: 999,
+                    background: 'rgba(139, 92, 246, 0.16)',
+                    border: '1px solid rgba(139, 92, 246, 0.35)',
+                    color: 'var(--text-primary)',
+                    fontSize: 10.5,
+                  }}
+                >
+                  <span>{p.name}</span>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: 14, height: 14, padding: 0 }}
+                    title={`Unpin ${p.name}`}
+                    onClick={() => void unpinSkillFromChat(p.slug)}
+                  >
+                    <X size={10} />
+                  </button>
+                </span>
+              ))}
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ height: 20, fontSize: 10, padding: '0 6px', marginLeft: 'auto' }}
+                onClick={() => {
+                  setDrawerTab('skills');
+                  setShowDrawer(true);
+                }}
+              >
+                + Skills
+              </button>
             </div>
           )}
 

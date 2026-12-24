@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type {
+  ActiveSkillBadge,
   AgentMode,
   AgentStep,
   ApprovalDecision,
@@ -1177,6 +1178,7 @@ function buildSystemPrompt(params: {
   globalInstructions?: string;
   memories: MemoryFact[];
   skills: SkillItem[];
+  pinnedSkillsContent?: Array<{ slug: string; name: string; category?: string; description: string; content: string }>;
   matchingRemoteSkills?: Array<{ slug: string; name: string; description: string }>;
   catalogTotalCount?: number;
   projectSnapshot?: string;
@@ -1256,6 +1258,13 @@ function buildSystemPrompt(params: {
           .join('\n')}\nCall read_skill(slug) whenever a task matches one of these skills.\n</installed_skills>`
       : '';
 
+  const pinnedSkillsBlock =
+    params.pinnedSkillsContent && params.pinnedSkillsContent.length > 0
+      ? `\n<pinned_skills count="${params.pinnedSkillsContent.length}">\nThe user explicitly PINNED these skills for this chat. Follow their rules, workflows, and checklists carefully:\n${params.pinnedSkillsContent
+          .map((s) => `### ${s.name} (${s.slug})\n${s.content.slice(0, 4500)}`)
+          .join('\n\n')}\n</pinned_skills>`
+      : '';
+
   const remoteSkillsBlock =
     params.matchingRemoteSkills && params.matchingRemoteSkills.length > 0
       ? `\n<built_in_skills_ready total="${params.catalogTotalCount ?? 0}">\nAll ${params.catalogTotalCount ?? 0} specialized skills are ALREADY built-in and active offline inside Andy (no install needed!). Relevant matches for this task:\n${params.matchingRemoteSkills
@@ -1305,7 +1314,7 @@ ${modeBlock}
 - LONG-RUNNING COMMAND RULE: Actively running commands are NOT killed at 90s. If a command returns \`[Still Running — moved to Background Task bg_xxxx]\`, it has NOT failed — do NOT restart it! Poll \`get_background_task_output(taskId="...")\` (or \`list_background_tasks\`) until it completes, then inspect its actual exit code.
 ${autoLearnNote}
 ${reasoningInstruction}
-- Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${projectRulesBlock}${crossChatBlock}${projectBlock}${modelsBlock}${memoryBlock}${skillsBlock}${remoteSkillsBlock}`;
+- Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${projectRulesBlock}${crossChatBlock}${projectBlock}${modelsBlock}${memoryBlock}${skillsBlock}${pinnedSkillsBlock}${remoteSkillsBlock}`;
 }
 
 function buildLlmMessages(
@@ -1912,23 +1921,98 @@ ${transcript}`;
       }
     }
 
-    // Lazy on-demand lookup against cached 200-500+ GitHub skill catalog (0ms local cache)
+    // Resolve explicitly pinned skills for this chat (custom override -> built-in pack)
+    const pinnedSkillsContent: Array<{
+      slug: string;
+      name: string;
+      category?: string;
+      description: string;
+      content: string;
+    }> = [];
+    const turnActiveSkills = new Map<string, ActiveSkillBadge>();
+    const pinnedSlugSet = new Set<string>();
+    for (const pin of (chat.pinnedSkills ?? []).slice(0, 5)) {
+      const key = pin.slug.toLowerCase();
+      if (pinnedSlugSet.has(key)) continue;
+      pinnedSlugSet.add(key);
+      const customPin = await this.deps.store.getSkillBySlug(pin.slug).catch(() => null);
+      if (customPin) {
+        pinnedSkillsContent.push({
+          slug: customPin.slug,
+          name: customPin.name,
+          category: pin.category,
+          description: customPin.description,
+          content: customPin.content,
+        });
+        turnActiveSkills.set(key, {
+          slug: customPin.slug,
+          name: customPin.name,
+          source: 'pinned',
+          category: pin.category,
+        });
+        continue;
+      }
+      const builtInPin = await getBuiltInSkillBySlug(pin.slug).catch(() => null);
+      if (builtInPin) {
+        pinnedSkillsContent.push({
+          slug: builtInPin.slug,
+          name: builtInPin.name,
+          category: builtInPin.category || pin.category,
+          description: builtInPin.description,
+          content: builtInPin.content,
+        });
+        turnActiveSkills.set(key, {
+          slug: builtInPin.slug,
+          name: builtInPin.name,
+          source: 'pinned',
+          category: builtInPin.category || pin.category,
+        });
+      }
+    }
+
+    // Smart ranking lookup against cached 3,399+ skill catalog (0ms local cache)
     let matchingRemoteSkills: Array<{ slug: string; name: string; description: string }> = [];
     let catalogTotalCount = 0;
     if (settings.enableAssistantTools && (settings.autoInstallCatalogSkills ?? true)) {
       const cachedCatalog = await loadCachedSkillCatalog(this.deps.store).catch(() => null);
       if (cachedCatalog && cachedCatalog.entries.length > 0) {
         catalogTotalCount = cachedCatalog.entries.length;
-        const installedSlugs = new Set(skills.map((sk) => sk.slug.toLowerCase()));
-        if (lastUserMsg?.content?.trim()) {
+        const excludeSlugs = new Set<string>([
+          ...skills.map((sk) => sk.slug.toLowerCase()),
+          ...Array.from(pinnedSlugSet),
+        ]);
+        const currentPrompt = lastUserMsg?.content?.trim() ?? '';
+        if (currentPrompt) {
           matchingRemoteSkills = searchSkillCatalogEntries(
-            lastUserMsg.content,
+            currentPrompt,
             cachedCatalog.entries,
-            installedSlugs,
+            excludeSlugs,
             5,
+            { minScore: 8, allowSubstringFallback: false },
           )
             .filter((e) => !e.alreadyInstalled)
             .map((e) => ({ slug: e.slug, name: e.name, description: e.description }));
+
+          // Follow-up context: carry over topic from prior 1-2 user messages / chat title on short replies
+          if (matchingRemoteSkills.length === 0 && currentPrompt.length <= 48) {
+            const priorUserTexts = chat.messages
+              .filter((m) => m.role === 'user' && m.id !== lastUserMsg?.id && m.content?.trim())
+              .slice(-2)
+              .map((m) => m.content.trim());
+            const titleHint = chat.title && chat.title !== 'New Chat' ? chat.title : '';
+            const followUpQuery = [titleHint, ...priorUserTexts].filter(Boolean).join(' ').trim();
+            if (followUpQuery) {
+              matchingRemoteSkills = searchSkillCatalogEntries(
+                followUpQuery,
+                cachedCatalog.entries,
+                excludeSlugs,
+                5,
+                { minScore: 10, allowSubstringFallback: false },
+              )
+                .filter((e) => !e.alreadyInstalled)
+                .map((e) => ({ slug: e.slug, name: e.name, description: e.description }));
+            }
+          }
         }
       }
     }
@@ -1947,6 +2031,7 @@ ${transcript}`;
       globalInstructions: settings.globalInstructions,
       memories,
       skills,
+      pinnedSkillsContent,
       matchingRemoteSkills,
       catalogTotalCount,
       projectSnapshot,
@@ -2073,9 +2158,18 @@ ${transcript}`;
           content: '',
           thinking: '',
           toolActivities: [],
+          activeSkills: turnActiveSkills.size > 0 ? Array.from(turnActiveSkills.values()) : undefined,
           timestamp: Date.now(),
         };
         chat.messages.push(assistantMsg);
+        if (turnActiveSkills.size > 0 && assistantMsg.activeSkills) {
+          this.deps.emit({
+            type: 'skills_activated',
+            chatId: chat.id,
+            messageId: assistantMsg.id,
+            skills: assistantMsg.activeSkills,
+          });
+        }
 
         let activeCallProfile = activeCallProfileBase;
         let res;
@@ -2462,6 +2556,19 @@ ${transcript}`;
                     options,
                   });
                 },
+                onSkillUsed: (badge) => {
+                  const key = badge.slug.toLowerCase();
+                  if (!turnActiveSkills.has(key)) {
+                    turnActiveSkills.set(key, badge);
+                  }
+                  assistantMsg.activeSkills = Array.from(turnActiveSkills.values());
+                  this.deps.emit({
+                    type: 'skills_activated',
+                    chatId: chat.id,
+                    messageId: assistantMsg.id,
+                    skills: assistantMsg.activeSkills,
+                  });
+                },
               });
             }
           } catch (err) {
@@ -2807,8 +2914,9 @@ ${transcript}`;
     signal: AbortSignal;
     onPlanArtifact: (artifactId: string) => void;
     onClarification?: (question: string, options?: string[]) => void;
+    onSkillUsed?: (badge: ActiveSkillBadge) => void;
   }): Promise<void> {
-    const { chat, messageId, activity, workingDir, autoApprove, commandTimeoutMs, profile, signal, onPlanArtifact, onClarification } = ctx;
+    const { chat, messageId, activity, workingDir, autoApprove, commandTimeoutMs, profile, signal, onPlanArtifact, onClarification, onSkillUsed } = ctx;
     const args = activity.args || {};
     const cmdFn =
       this.deps.commandRunnerFn ??
@@ -3285,6 +3393,7 @@ ${transcript}`;
           return;
         }
         this.deps.emit({ type: 'skills_updated', skills: res.skills });
+        onSkillUsed?.({ slug: res.skill.slug, name: res.skill.name, source: 'used' });
         activity.status = 'completed';
         activity.result = `${res.message}\n\n# ${res.skill.name}\n${res.skill.description}\n\n${res.skill.content}`;
         return;
@@ -3321,12 +3430,19 @@ ${transcript}`;
         const wanted = String(args.slug ?? '').trim();
         const customSkill = await this.deps.store.getSkillBySlug(wanted);
         if (customSkill) {
+          onSkillUsed?.({ slug: customSkill.slug, name: customSkill.name, source: 'used' });
           activity.status = 'completed';
           activity.result = `# ${customSkill.name}\n${customSkill.description}\n\n${customSkill.content}`;
           return;
         }
         const builtIn = await getBuiltInSkillBySlug(wanted);
         if (builtIn) {
+          onSkillUsed?.({
+            slug: builtIn.slug,
+            name: builtIn.name,
+            source: 'used',
+            category: builtIn.category,
+          });
           activity.status = 'completed';
           activity.result = `# ${builtIn.name} [Built-in${builtIn.category ? ` · ${builtIn.category}` : ''}]\n${builtIn.description}\n\n${builtIn.content}`;
           return;

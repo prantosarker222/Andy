@@ -18,6 +18,7 @@ import type {
   ModelPoolEntry,
   ModelProfile,
   NoteItem,
+  PinnedSkillRef,
   PromptTemplate,
   ScheduledJob,
   SiteMonitor,
@@ -193,6 +194,8 @@ interface AnddyContextValue {
     skills: SkillItem[];
     message: string;
   }>;
+  togglePinSkillToChat: (skill: PinnedSkillRef) => Promise<{ pinned: boolean; limitReached?: boolean }>;
+  unpinSkillFromChat: (slug: string) => Promise<void>;
   browseBuiltInSkills: (params?: {
     query?: string;
     category?: string;
@@ -641,6 +644,23 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             msgs[idx] = { ...cur, toolActivities: list };
             return { ...prev, messages: msgs };
           }
+          case 'skills_activated': {
+            const msgs = [...prev.messages];
+            const idx = msgs.findIndex((m) => m.id === event.messageId);
+            if (idx === -1) {
+              msgs.push({
+                id: event.messageId,
+                role: 'assistant',
+                content: '',
+                toolActivities: [],
+                activeSkills: event.skills,
+                timestamp: Date.now(),
+              });
+            } else {
+              msgs[idx] = { ...msgs[idx], activeSkills: event.skills };
+            }
+            return { ...prev, messages: msgs };
+          }
           case 'done':
             return event.chat;
           case 'error': {
@@ -1067,6 +1087,57 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const readBuiltInSkill = useCallback(async (slug: string) => {
     return window.anddy.skills.readBuiltIn(slug);
   }, []);
+
+  const togglePinSkillToChat = useCallback(
+    async (skill: PinnedSkillRef): Promise<{ pinned: boolean; limitReached?: boolean }> => {
+      let target = activeChat;
+      if (!target) {
+        target = await window.anddy.chats.create(settings?.activePersonaId, settings?.activeProfileId);
+        await refreshChats();
+      }
+      const existing = target.pinnedSkills ?? [];
+      const key = skill.slug.toLowerCase();
+      const hasIt = existing.some((p) => p.slug.toLowerCase() === key);
+      if (hasIt) {
+        const nextChat: ChatSession = {
+          ...target,
+          pinnedSkills: existing.filter((p) => p.slug.toLowerCase() !== key),
+        };
+        const saved = await window.anddy.chats.save(nextChat);
+        setActiveChat(saved);
+        return { pinned: false };
+      }
+      if (existing.length >= 5) {
+        return { pinned: false, limitReached: true };
+      }
+      const nextChat: ChatSession = {
+        ...target,
+        pinnedSkills: [
+          ...existing,
+          { slug: skill.slug, name: skill.name, category: skill.category },
+        ],
+      };
+      const saved = await window.anddy.chats.save(nextChat);
+      setActiveChat(saved);
+      return { pinned: true };
+    },
+    [activeChat, refreshChats, settings?.activePersonaId, settings?.activeProfileId],
+  );
+
+  const unpinSkillFromChat = useCallback(
+    async (slug: string) => {
+      if (!activeChat) return;
+      const key = slug.toLowerCase();
+      const existing = activeChat.pinnedSkills ?? [];
+      if (!existing.some((p) => p.slug.toLowerCase() === key)) return;
+      const saved = await window.anddy.chats.save({
+        ...activeChat,
+        pinnedSkills: existing.filter((p) => p.slug.toLowerCase() !== key),
+      });
+      setActiveChat(saved);
+    },
+    [activeChat],
+  );
 
   const addMemory = useCallback(async (category: MemoryCategory, content: string, tags?: string[]) => {
     setMemories(await window.anddy.brain.addMemory(category, content, tags));
@@ -1507,6 +1578,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         installSkillFromCatalog,
         browseBuiltInSkills,
         readBuiltInSkill,
+        togglePinSkillToChat,
+        unpinSkillFromChat,
         addMemory,
         deleteMemory,
         reflectOnActiveChat,

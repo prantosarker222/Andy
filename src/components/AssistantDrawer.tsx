@@ -17,6 +17,7 @@ import {
   GitCompare,
   Globe,
   Loader2,
+  Pin,
   Play,
   Plus,
   RefreshCw,
@@ -83,6 +84,7 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
     syncSkillCatalog,
     browseBuiltInSkills,
     readBuiltInSkill,
+    togglePinSkillToChat,
     memories,
     addMemory,
     deleteMemory,
@@ -412,6 +414,19 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
       setSkillMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setSyncingCatalog(false);
+    }
+  };
+
+  const pinnedSlugs = new Set((activeChat?.pinnedSkills ?? []).map((p) => p.slug.toLowerCase()));
+
+  const handleTogglePinSkill = async (skill: { slug: string; name: string; category?: string }) => {
+    const res = await togglePinSkillToChat(skill);
+    if (res.limitReached) {
+      setSkillMsg('Max 5 skills can be pinned per chat.');
+    } else if (res.pinned) {
+      setSkillMsg(`Pinned "${skill.name}" to current chat.`);
+    } else {
+      setSkillMsg(`Unpinned "${skill.name}" from chat.`);
     }
   };
 
@@ -1037,6 +1052,22 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
                 <span className="badge" style={{ fontSize: 10.5 }}>
                   {skills.length} Custom
                 </span>
+                {pinnedSlugs.size > 0 && (
+                  <span
+                    className="badge"
+                    style={{
+                      fontSize: 10.5,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 3,
+                      color: 'var(--violet)',
+                      borderColor: 'rgba(139, 92, 246, 0.45)',
+                      background: 'rgba(139, 92, 246, 0.14)',
+                    }}
+                  >
+                    <Pin size={9} /> {pinnedSlugs.size} Pinned
+                  </span>
+                )}
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                 <button
@@ -1284,6 +1315,25 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
                   <button
                     type="button"
+                    className={`btn btn-sm ${pinnedSlugs.has(previewSkill.slug.toLowerCase()) ? 'active' : ''}`}
+                    style={
+                      pinnedSlugs.has(previewSkill.slug.toLowerCase())
+                        ? { borderColor: 'var(--violet)', color: 'var(--violet)', background: 'rgba(139,92,246,0.14)' }
+                        : undefined
+                    }
+                    onClick={() =>
+                      void handleTogglePinSkill({
+                        slug: previewSkill.slug,
+                        name: previewSkill.name,
+                        category: previewSkill.category,
+                      })
+                    }
+                  >
+                    <Pin size={11} />
+                    {pinnedSlugs.has(previewSkill.slug.toLowerCase()) ? 'Unpin from Chat' : 'Pin to Chat'}
+                  </button>
+                  <button
+                    type="button"
                     className="btn btn-primary btn-sm"
                     onClick={() => {
                       setEditingSkill({
@@ -1361,6 +1411,18 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
                         )}
                         {sk.autoLearned ? <span className="badge">Learned</span> : <span className="badge">Custom</span>}
                         <button
+                          type="button"
+                          className="icon-btn"
+                          title={pinnedSlugs.has(sk.slug.toLowerCase()) ? 'Unpin from this chat' : 'Pin to this chat'}
+                          style={pinnedSlugs.has(sk.slug.toLowerCase()) ? { color: 'var(--violet)' } : undefined}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleTogglePinSkill({ slug: sk.slug, name: sk.name });
+                          }}
+                        >
+                          <Pin size={12} />
+                        </button>
+                        <button
                           className="icon-btn"
                           title={sk.locked ? 'Permanent skill — click to force remove' : 'Delete skill'}
                           onClick={(e) => {
@@ -1410,17 +1472,46 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
                       >
                         {item.name}
                       </span>
-                      <span
-                        className="badge"
-                        style={{
-                          fontSize: 9.5,
-                          color: 'var(--teal)',
-                          borderColor: 'rgba(45, 212, 191, 0.3)',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        Built-in • Ready
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{
+                            height: 20,
+                            fontSize: 9.5,
+                            padding: '0 6px',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 3,
+                            borderColor: pinnedSlugs.has(item.slug.toLowerCase()) ? 'var(--violet)' : undefined,
+                            color: pinnedSlugs.has(item.slug.toLowerCase()) ? 'var(--violet)' : undefined,
+                            background: pinnedSlugs.has(item.slug.toLowerCase()) ? 'rgba(139,92,246,0.14)' : undefined,
+                          }}
+                          title={pinnedSlugs.has(item.slug.toLowerCase()) ? 'Unpin from current chat' : 'Pin skill to current chat'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleTogglePinSkill({
+                              slug: item.slug,
+                              name: item.name,
+                              category: item.category,
+                            });
+                          }}
+                        >
+                          <Pin size={9} />
+                          {pinnedSlugs.has(item.slug.toLowerCase()) ? 'Pinned' : 'Pin'}
+                        </button>
+                        <span
+                          className="badge"
+                          style={{
+                            fontSize: 9.5,
+                            color: 'var(--teal)',
+                            borderColor: 'rgba(45, 212, 191, 0.3)',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          Built-in • Ready
+                        </span>
+                      </div>
                     </div>
                     <div
                       style={{
