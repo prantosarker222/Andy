@@ -113,6 +113,15 @@ const DEFAULT_PROFILES: ModelProfile[] = [
     model: 'openai/whisper-large-v3',
   },
   {
+    id: 'profile-groq-stt',
+    name: 'Groq Voice STT (Whisper Large-v3-Turbo)',
+    protocol: 'openai-compatible',
+    capability: 'audio',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    apiKey: '',
+    model: 'whisper-large-v3-turbo',
+  },
+  {
     id: 'profile-gemini-default',
     name: 'Google Gemini',
     protocol: 'gemini',
@@ -252,6 +261,8 @@ const DEFAULT_SETTINGS: AnddySettings = {
   handsFreeVoice: false,
   voiceLanguage: 'bn',
   offlineWhisperModel: 'small-q5',
+  voiceMicDeviceId: '',
+  voiceAutoStopOnSilence: true,
   companionEnabled: false,
   companionUrl: '',
   companionToken: '',
@@ -468,9 +479,11 @@ export class AnddyStore {
       const loadedProfiles = (parsed.profiles && parsed.profiles.length > 0 ? parsed.profiles : DEFAULT_PROFILES).map(
         (p) => ({ ...p, apiKey: this.decryptSecret(p.apiKey || '') }),
       );
-      // Ensure all NVIDIA Multi-Model Chain profiles exist and inherit the primary NVIDIA key when empty
-      const nvidiaChainDefaults = DEFAULT_PROFILES.filter((d) => d.id.startsWith('profile-nvidia-'));
-      for (const def of nvidiaChainDefaults) {
+      // Ensure all NVIDIA Multi-Model Chain profiles + Groq Voice STT exist and inherit matching keys when empty
+      const chainDefaults = DEFAULT_PROFILES.filter(
+        (d) => d.id.startsWith('profile-nvidia-') || d.id === 'profile-groq-stt',
+      );
+      for (const def of chainDefaults) {
         if (!loadedProfiles.some((p) => p.id === def.id)) {
           loadedProfiles.push({ ...def });
         }
@@ -479,11 +492,20 @@ export class AnddyStore {
         loadedProfiles.find((p) => p.id === 'profile-nvidia-nim' && p.apiKey.trim())?.apiKey.trim() ||
         loadedProfiles.find((p) => p.baseUrl.toLowerCase().includes('nvidia.com') && p.apiKey.trim())?.apiKey.trim() ||
         '';
-      const profiles = loadedProfiles.map((p) =>
-        p.baseUrl.toLowerCase().includes('nvidia.com') && !p.apiKey.trim() && primaryNvidiaKey
-          ? { ...p, apiKey: primaryNvidiaKey }
-          : p,
-      );
+      const primaryGroqKey =
+        loadedProfiles.find((p) => p.id === 'profile-groq-stt' && p.apiKey.trim())?.apiKey.trim() ||
+        loadedProfiles.find((p) => p.baseUrl.toLowerCase().includes('groq.com') && p.apiKey.trim())?.apiKey.trim() ||
+        '';
+      const profiles = loadedProfiles.map((p) => {
+        const lowerUrl = p.baseUrl.toLowerCase();
+        if (lowerUrl.includes('nvidia.com') && !p.apiKey.trim() && primaryNvidiaKey) {
+          return { ...p, apiKey: primaryNvidiaKey };
+        }
+        if (p.id === 'profile-groq-stt' && !p.apiKey.trim() && primaryGroqKey) {
+          return { ...p, apiKey: primaryGroqKey };
+        }
+        return p;
+      });
       const personas = (parsed.personas && parsed.personas.length > 0 ? parsed.personas : DEFAULT_PERSONAS).map((p) =>
         p.id === 'persona-anddy' && p.name === 'Anddy' ? { ...p, name: 'Andy' } : p,
       );
@@ -551,6 +573,8 @@ export class AnddyStore {
           parsed.offlineWhisperModel === 'small-q5' || parsed.offlineWhisperModel === 'base'
             ? parsed.offlineWhisperModel
             : 'small-q5',
+        voiceMicDeviceId: typeof parsed.voiceMicDeviceId === 'string' ? parsed.voiceMicDeviceId : '',
+        voiceAutoStopOnSilence: parsed.voiceAutoStopOnSilence ?? true,
         companionEnabled: Boolean(parsed.companionEnabled),
         companionUrl: typeof parsed.companionUrl === 'string' ? parsed.companionUrl : '',
         companionToken: parsed.companionToken ? this.decryptSecret(parsed.companionToken) : '',
@@ -699,6 +723,8 @@ export class AnddyStore {
       plannerProfileId: settings.plannerProfileId?.trim() || undefined,
       executorProfileId: settings.executorProfileId?.trim() || undefined,
       multiModelChainEnabled: settings.multiModelChainEnabled ?? true,
+      voiceMicDeviceId: typeof settings.voiceMicDeviceId === 'string' ? settings.voiceMicDeviceId.trim() : '',
+      voiceAutoStopOnSilence: settings.voiceAutoStopOnSilence ?? true,
       guardrailsEnabled: settings.guardrailsEnabled ?? true,
       blockedCommandPatterns: (settings.blockedCommandPatterns ?? [])
         .map((p) => String(p ?? '').trim())

@@ -15,8 +15,19 @@ export interface TranscribeAudioResult {
 function getWhisperModelForProfile(profile: ModelProfile): string {
   const lower = profile.baseUrl.toLowerCase();
   if (lower.includes('nvidia.com')) return 'openai/whisper-large-v3';
-  if (lower.includes('groq.com')) return 'whisper-large-v3-turbo';
+  if (lower.includes('groq.com')) {
+    const m = (profile.model || '').trim();
+    return /^whisper-/i.test(m) ? m : 'whisper-large-v3-turbo';
+  }
   return 'whisper-1';
+}
+
+function cleanSttText(raw: string): string {
+  const cleaned = raw.replace(/\[BLANK_AUDIO\]/gi, '').replace(/^\uFEFF/, '').trim();
+  if (!cleaned) return '';
+  if (/^[?\s.,!।\-_]+$/.test(cleaned)) return '';
+  if (cleaned === 'বাংলা, English.') return '';
+  return cleaned;
 }
 
 async function transcribeWithGemini(
@@ -66,10 +77,11 @@ async function transcribeWithGemini(
     const json = (await res.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
     };
-    const text = (json.candidates?.[0]?.content?.parts ?? [])
-      .map((p) => p.text || '')
-      .join('')
-      .trim();
+    const text = cleanSttText(
+      (json.candidates?.[0]?.content?.parts ?? [])
+        .map((p) => p.text || '')
+        .join(''),
+    );
 
     return text
       ? { ok: true, text, provider: `${profile.name} (${modelName})` }
@@ -101,11 +113,12 @@ async function transcribeWithOpenAiWhisper(
   const form = new FormData();
   form.append('file', blob, `voice.${ext}`);
   form.append('model', whisperModel);
+  form.append('temperature', '0');
   if (language === 'bn' || language === 'en') {
     form.append('language', language);
   }
   if (language === 'bn') {
-    form.append('prompt', 'আমি বাংলায় কথা বলছি। বাংলা লিপিতে সঠিকভাবে লিখুন।');
+    form.append('prompt', 'বাংলা, English.');
   }
 
   const headers: Record<string, string> = { ...(profile.customHeaders ?? {}) };
@@ -129,7 +142,7 @@ async function transcribeWithOpenAiWhisper(
     }
 
     const json = (await res.json()) as { text?: string };
-    const text = (json.text || '').trim();
+    const text = cleanSttText(json.text || '');
     return text
       ? { ok: true, text, provider: `${profile.name} (${whisperModel})` }
       : { ok: false, text: '', error: 'No speech detected in audio.' };
@@ -177,7 +190,19 @@ export async function transcribeAudioWithApi(params: {
     return hasKey;
   };
 
-  const candidates = [activeProfile, ...allProfiles.filter((p) => p.id !== activeProfile.id)].filter(isSttCapable);
+  const sttPriority = (p: ModelProfile): number => {
+    const url = (p.baseUrl || '').toLowerCase();
+    if (p.capability === 'audio') return 0;
+    if (url.includes('groq.com')) return 1;
+    if (p.id === activeProfile.id) return 2;
+    if (url.includes('api.openai.com')) return 3;
+    if (p.protocol === 'gemini') return 4;
+    return 5;
+  };
+
+  const candidates = [activeProfile, ...allProfiles.filter((p) => p.id !== activeProfile.id)]
+    .filter(isSttCapable)
+    .sort((a, b) => sttPriority(a) - sttPriority(b));
 
   if (candidates.length === 0) {
     if (userDataDir) {

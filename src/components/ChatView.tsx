@@ -939,7 +939,13 @@ export const ChatView: React.FC = () => {
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const audioConstraints: MediaTrackConstraints = {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        ...(settings?.voiceMicDeviceId ? { deviceId: { ideal: settings.voiceMicDeviceId } } : {}),
+      };
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
       mediaStreamRef.current = stream;
       voiceChunksRef.current = [];
       const recorder = new MediaRecorder(stream);
@@ -962,7 +968,13 @@ export const ChatView: React.FC = () => {
         setVoiceState('transcribing');
         try {
           const blob = new Blob(voiceChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-          const { base64, mimeType } = await blobToWavBase64(blob);
+          const { base64, mimeType, peakLevel } = await blobToWavBase64(blob);
+          if (peakLevel !== undefined && peakLevel < 0.002) {
+            setVoiceError(
+              'মাইকে কোনো শব্দ পাওয়া যায়নি — Settings → Voice & Audio থেকে সঠিক মাইক্রোফোন সিলেক্ট করে আবার বলুন।',
+            );
+            return;
+          }
           const res = await window.anddy.llm.transcribeAudio({
             audioBase64: base64,
             mimeType,
@@ -1013,13 +1025,16 @@ export const ChatView: React.FC = () => {
             const rms = Math.sqrt(sum / buf.length);
             const scaled = Math.min(100, Math.round(rms * 420));
             setVoiceLevel(scaled);
-            if (!handsFreeRef.current) return;
-            if (rms > 0.018) {
+            const autoStopEnabled = handsFreeRef.current || (settings?.voiceAutoStopOnSilence ?? true);
+            if (!autoStopEnabled) return;
+            const threshold = handsFreeRef.current ? 0.018 : 0.014;
+            const silenceMs = handsFreeRef.current ? 1600 : 2200;
+            if (rms > threshold) {
               heardSpeech = true;
               silentSince = 0;
             } else if (heardSpeech) {
               if (!silentSince) silentSince = Date.now();
-              else if (Date.now() - silentSince > 1600) {
+              else if (Date.now() - silentSince > silenceMs) {
                 if (voiceTimerRef.current) {
                   window.clearInterval(voiceTimerRef.current);
                   voiceTimerRef.current = null;

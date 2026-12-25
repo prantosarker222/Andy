@@ -62,11 +62,9 @@ export function buildWhisperCliArgs(params: {
   outPrefix: string;
   language: 'bn' | 'en' | 'auto';
 }): string[] {
-  const args = ['-m', params.modelPath, '-f', params.wavPath, '-l', params.language, '-nt', '-otxt', '-of', params.outPrefix];
-  if (params.language === 'bn') {
-    args.push('--prompt', 'আমি বাংলায় কথা বলছি।');
-  }
-  return args;
+  // Never pass non-ASCII Bangla text via --prompt on Windows: whisper-cli.exe reads argv[]
+  // using ANSI (Windows-1252), turning Bangla characters into "????" and echoing "??????" into chat.
+  return ['-m', params.modelPath, '-f', params.wavPath, '-l', params.language, '-nt', '-otxt', '-of', params.outPrefix];
 }
 
 async function findCliExe(dir: string): Promise<string | null> {
@@ -105,7 +103,7 @@ async function fetchWhisperBinaryResponse(): Promise<Response> {
   // Dynamic fallback: query GitHub releases API for the newest whisper-bin-x64.zip asset
   try {
     const apiRes = await fetch('https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=6', {
-      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Andy-Voice-Installer/1.5.7' },
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Andy-Voice-Installer/1.5.8' },
       signal: AbortSignal.timeout(15_000),
     });
     if (apiRes.ok) {
@@ -282,9 +280,14 @@ export async function transcribeWithOfflineWhisper(params: {
     const cleaned = text.replace(/\[BLANK_AUDIO\]/gi, '').replace(/^\uFEFF/, '').trim();
     const baseLabel = status.modelKind === 'small-q5' ? 'Small-Q5 Bangla' : 'Base';
     const label = status.bundled ? `Bundled ${baseLabel}` : baseLabel;
-    return cleaned
-      ? { ok: true, text: cleaned, provider: `Offline Whisper (${label})` }
-      : { ok: false, text: '', error: 'No speech detected in audio.' };
+    if (!cleaned || /^[?\s.,!।\-_]+$/.test(cleaned)) {
+      return {
+        ok: false,
+        text: '',
+        error: 'মাইকে স্পষ্ট কথা শোনা যায়নি — আবার বলুন অথবা Settings → Voice & Audio থেকে মাইক্রোফোন চেক করুন।',
+      };
+    }
+    return { ok: true, text: cleaned, provider: `Offline Whisper (${label})` };
   } finally {
     await fs.rm(wavPath, { force: true }).catch(() => {});
     await fs.rm(txtPath, { force: true }).catch(() => {});

@@ -1,25 +1,71 @@
 /**
  * Encodes a recorded browser MediaRecorder Blob (webm/ogg/etc.) into a
- * 16kHz mono 16-bit PCM WAV base64 string for maximum compatibility with
- * NVIDIA NIM Whisper, OpenAI Whisper, Groq, and Gemini audio endpoints.
+ * 16kHz mono 16-bit PCM WAV base64 string using OfflineAudioContext anti-aliased
+ * resampling (with linear fallback) and gentle auto-gain for quiet microphones.
  */
-export async function blobToWavBase64(blob: Blob): Promise<{ base64: string; mimeType: string }> {
+export async function blobToWavBase64(
+  blob: Blob,
+): Promise<{ base64: string; mimeType: string; peakLevel?: number; durationSec?: number }> {
   try {
     const arrayBuf = await blob.arrayBuffer();
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const ctx = new AudioCtx();
     const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
     await ctx.close();
 
     const targetRate = 16000;
-    const ratio = decoded.sampleRate / targetRate;
-    const outLength = Math.max(1, Math.floor(decoded.length / ratio));
-    const channelData = decoded.getChannelData(0);
+    const durationSec = decoded.duration;
+    const outLength = Math.max(1, Math.round(durationSec * targetRate));
+    let samples: Float32Array;
 
-    const pcm = new Int16Array(outLength);
-    for (let i = 0; i < outLength; i++) {
-      const sample = channelData[Math.min(channelData.length - 1, Math.floor(i * ratio))];
-      const clamped = Math.max(-1, Math.min(1, sample));
+    const OfflineCtx =
+      typeof OfflineAudioContext !== 'undefined'
+        ? OfflineAudioContext
+        : (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext })
+            .webkitOfflineAudioContext;
+
+    if (OfflineCtx && decoded.sampleRate !== targetRate) {
+      try {
+        const offline = new OfflineCtx(1, outLength, targetRate);
+        const src = offline.createBufferSource();
+        src.buffer = decoded;
+        src.connect(offline.destination);
+        src.start(0);
+        const rendered = await offline.startRendering();
+        samples = rendered.getChannelData(0);
+      } catch {
+        const ratio = decoded.sampleRate / targetRate;
+        const ch = decoded.getChannelData(0);
+        samples = new Float32Array(outLength);
+        for (let i = 0; i < outLength; i++) {
+          samples[i] = ch[Math.min(ch.length - 1, Math.floor(i * ratio))];
+        }
+      }
+    } else if (decoded.sampleRate !== targetRate) {
+      const ratio = decoded.sampleRate / targetRate;
+      const ch = decoded.getChannelData(0);
+      samples = new Float32Array(outLength);
+      for (let i = 0; i < outLength; i++) {
+        samples[i] = ch[Math.min(ch.length - 1, Math.floor(i * ratio))];
+      }
+    } else {
+      samples = decoded.getChannelData(0);
+    }
+
+    let peakLevel = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const abs = Math.abs(samples[i]);
+      if (abs > peakLevel) peakLevel = abs;
+    }
+
+    // Gentle auto-gain for quiet microphones so Whisper hears speech cleanly
+    const gain = peakLevel > 0.004 && peakLevel < 0.25 ? Math.min(4, 0.5 / peakLevel) : 1;
+
+    const pcm = new Int16Array(samples.length);
+    for (let i = 0; i < samples.length; i++) {
+      const clamped = Math.max(-1, Math.min(1, samples[i] * gain));
       pcm[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
     }
 
@@ -51,7 +97,7 @@ export async function blobToWavBase64(blob: Blob): Promise<{ base64: string; mim
     for (let i = 0; i < bytes.length; i += chunkSize) {
       binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
     }
-    return { base64: btoa(binary), mimeType: 'audio/wav' };
+    return { base64: btoa(binary), mimeType: 'audio/wav', peakLevel, durationSec };
   } catch {
     // Fallback to raw blob base64 if AudioContext decoding fails
     const dataUrl = await new Promise<string>((resolve, reject) => {

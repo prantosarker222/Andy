@@ -635,6 +635,8 @@ export interface AnddySettings {
   handsFreeVoice?: boolean;
   voiceLanguage?: ReplyLanguage;
   offlineWhisperModel?: OfflineWhisperModel;
+  voiceMicDeviceId?: string;
+  voiceAutoStopOnSilence?: boolean;
   companionEnabled?: boolean;
   companionUrl?: string;
   companionToken?: string;

@@ -247,6 +247,7 @@ export const SettingsModal: React.FC = () => {
   const [updateMsg, setUpdateMsg] = useState<{ text: string; url?: string; expectedSha256?: string; isExe?: boolean } | null>(null);
   const [updateProgress, setUpdateProgress] = useState<{ percent: number; status: string } | null>(null);
   const [offlineVoice, setOfflineVoice] = useState<OfflineVoiceStatus | null>(null);
+  const [micDevices, setMicDevices] = useState<Array<{ deviceId: string; label: string }>>([]);
   const [installingVoice, setInstallingVoice] = useState(false);
   const [voiceProgress, setVoiceProgress] = useState<{ percent: number; status: string } | null>(null);
   const [mcpName, setMcpName] = useState('');
@@ -316,6 +317,18 @@ export const SettingsModal: React.FC = () => {
       void window.anddy.telegram.getStatus().then(setTelegramStatus).catch(() => {});
       void window.anddy.doctor.check().then(setDoctorItems).catch(() => {});
       void window.anddy.voice.getOfflineStatus().then(setOfflineVoice).catch(() => {});
+      if (typeof navigator !== 'undefined' && navigator.mediaDevices?.enumerateDevices) {
+        void navigator.mediaDevices
+          .enumerateDevices()
+          .then((list) => {
+            setMicDevices(
+              list
+                .filter((d) => d.kind === 'audioinput')
+                .map((d, i) => ({ deviceId: d.deviceId, label: d.label || `Microphone ${i + 1}` })),
+            );
+          })
+          .catch(() => {});
+      }
       void window.anddy.app
         .getUpdateStatus()
         .then((st) => {
@@ -804,7 +817,7 @@ export const SettingsModal: React.FC = () => {
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.5.7'}</strong>
+                Installed Version: <strong>v{appVersion || '1.5.8'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -1240,6 +1253,96 @@ export const SettingsModal: React.FC = () => {
           <div style={{ flex: 1, padding: 20, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ fontWeight: 600, fontSize: 14 }}>
               Voice Typing (বাংলা & English Whisper)
+            </div>
+            {(() => {
+              const groqProf =
+                draft.profiles.find((p) => p.id === 'profile-groq-stt') ??
+                draft.profiles.find((p) => p.baseUrl.toLowerCase().includes('groq.com'));
+              const updateGroqStt = (patch: { apiKey?: string; model?: string }) => {
+                const exists = draft.profiles.some((p) => p.id === 'profile-groq-stt');
+                const nextProfiles = exists
+                  ? draft.profiles.map((p) =>
+                      p.id === 'profile-groq-stt' ? { ...p, ...patch } : p,
+                    )
+                  : [
+                      ...draft.profiles,
+                      {
+                        id: 'profile-groq-stt',
+                        name: 'Groq Voice STT (Whisper Large-v3-Turbo)',
+                        protocol: 'openai-compatible' as const,
+                        capability: 'audio' as const,
+                        baseUrl: 'https://api.groq.com/openai/v1',
+                        apiKey: patch.apiKey ?? '',
+                        model: patch.model ?? 'whisper-large-v3-turbo',
+                      },
+                    ];
+                setDraft({ ...draft, profiles: nextProfiles });
+              };
+              return (
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    border: '1px solid rgba(45,212,191,0.35)',
+                    background: 'rgba(45,212,191,0.06)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--teal)' }}>
+                    Fast Cloud Voice — Groq Whisper (95%+ Bangla accuracy, ~1s speed, Free tier)
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: 10 }}>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Groq Voice API Key (gsk_...)</span>
+                      <input
+                        className="input"
+                        type="password"
+                        placeholder="gsk_... (from console.groq.com)"
+                        value={groqProf?.apiKey ?? ''}
+                        onChange={(e) => updateGroqStt({ apiKey: e.target.value })}
+                      />
+                    </label>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Groq Whisper Model</span>
+                      <select
+                        className="select"
+                        value={groqProf?.model || 'whisper-large-v3-turbo'}
+                        onChange={(e) => updateGroqStt({ model: e.target.value })}
+                      >
+                        <option value="whisper-large-v3-turbo">whisper-large-v3-turbo (Fastest)</option>
+                        <option value="whisper-large-v3">whisper-large-v3 (Max Accuracy)</option>
+                      </select>
+                    </label>
+                  </div>
+                </div>
+              );
+            })()}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Microphone Input</span>
+                <select
+                  className="select"
+                  value={draft.voiceMicDeviceId ?? ''}
+                  onChange={(e) => setDraft({ ...draft, voiceMicDeviceId: e.target.value })}
+                >
+                  <option value="">System Default Microphone</option>
+                  {micDevices.map((m) => (
+                    <option key={m.deviceId} value={m.deviceId}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 18, fontSize: 12.5, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={draft.voiceAutoStopOnSilence ?? true}
+                  onChange={(e) => setDraft({ ...draft, voiceAutoStopOnSilence: e.target.checked })}
+                />
+                <span>Auto-stop recording after silence (2.2s)</span>
+              </label>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
               <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>

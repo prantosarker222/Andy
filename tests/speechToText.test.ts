@@ -128,10 +128,11 @@ describe('API Speech-to-Text (Bangla & English Voice Typing)', () => {
     expect(res.text).toBe('হ্যালো অ্যান্ডি');
     expect(sentForm).not.toBeNull();
     expect(sentForm!.get('language')).toBe('bn');
+    expect(sentForm!.get('temperature')).toBe('0');
     expect(String(sentForm!.get('prompt'))).toContain('বাংলা');
   });
 
-  it('builds whisper-cli args with UTF-8 -otxt output and Bangla prompt only for bn', () => {
+  it('builds whisper-cli args with pure ASCII flags (no Bangla --prompt that becomes ???? on Windows)', () => {
     const bnArgs = buildWhisperCliArgs({
       modelPath: 'C:\\w\\ggml-small-q5_1.bin',
       wavPath: 'C:\\w\\rec.wav',
@@ -143,8 +144,7 @@ describe('API Speech-to-Text (Bangla & English Voice Typing)', () => {
     expect(bnArgs).toContain('-otxt');
     expect(bnArgs).toContain('-of');
     expect(bnArgs[bnArgs.indexOf('-of') + 1]).toBe('C:\\w\\out');
-    expect(bnArgs).toContain('--prompt');
-    expect(bnArgs[bnArgs.indexOf('--prompt') + 1]).toContain('বাংলা');
+    expect(bnArgs).not.toContain('--prompt');
 
     const enArgs = buildWhisperCliArgs({
       modelPath: 'C:\\w\\ggml-base.bin',
@@ -156,17 +156,79 @@ describe('API Speech-to-Text (Bangla & English Voice Typing)', () => {
     expect(enArgs).not.toContain('--prompt');
   });
 
-  it('defaults AnddyStore voiceLanguage to bn and offlineWhisperModel to small-q5 and persists changes', async () => {
+  it('prioritizes dedicated Groq audio profile over Gemini/OpenAI and filters ???? noise', async () => {
+    const dedicatedGroq: ModelProfile = {
+      id: 'profile-groq-stt',
+      name: 'Groq Voice STT',
+      protocol: 'openai-compatible',
+      capability: 'audio',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      apiKey: 'gsk-fake-test',
+      model: 'whisper-large-v3',
+    };
+    let calledUrl = '';
+    let sentModel = '';
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (url, init) => {
+      calledUrl = String(url);
+      const fd = init?.body as FormData;
+      sentModel = String(fd.get('model'));
+      return new Response(JSON.stringify({ text: 'হ্যালো, এটা বাংলা টেস্ট।' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const okRes = await transcribeAudioWithApi({
+      audioBase64: Buffer.from('fake-wav').toString('base64'),
+      mimeType: 'audio/wav',
+      language: 'bn',
+      activeProfile: geminiProfile,
+      allProfiles: [geminiProfile, nimProfile, dedicatedGroq],
+    });
+    expect(okRes.ok).toBe(true);
+    expect(calledUrl).toContain('api.groq.com');
+    expect(sentModel).toBe('whisper-large-v3');
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ text: '?????? ??????' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    const noiseRes = await transcribeAudioWithApi({
+      audioBase64: Buffer.from('fake-wav').toString('base64'),
+      mimeType: 'audio/wav',
+      language: 'bn',
+      activeProfile: dedicatedGroq,
+      allProfiles: [dedicatedGroq],
+    });
+    expect(noiseRes.ok).toBe(false);
+    expect(noiseRes.error).toContain('No speech detected');
+  });
+
+  it('defaults AnddyStore voiceLanguage to bn, offlineWhisperModel to small-q5, includes profile-groq-stt (empty key), and persists mic/auto-stop', async () => {
     const ud = await makeTempDir('andy-voice-store-');
     const store = new AnddyStore(ud);
     const initial = await store.getSettings();
+    const groqDef = initial.profiles.find((p) => p.id === 'profile-groq-stt');
+    expect(groqDef).toBeDefined();
+    expect(groqDef?.apiKey).toBe('');
+    expect(initial.voiceAutoStopOnSilence).toBe(true);
     expect(initial.voiceLanguage).toBe('bn');
     expect(initial.offlineWhisperModel).toBe('small-q5');
 
-    await store.saveSettings({ ...initial, voiceLanguage: 'en', offlineWhisperModel: 'base' });
+    await store.saveSettings({
+      ...initial,
+      voiceLanguage: 'en',
+      offlineWhisperModel: 'base',
+      voiceMicDeviceId: 'mic-usb-1',
+      voiceAutoStopOnSilence: false,
+    });
     const reloaded = await store.getSettings();
     expect(reloaded.voiceLanguage).toBe('en');
     expect(reloaded.offlineWhisperModel).toBe('base');
+    expect(reloaded.voiceMicDeviceId).toBe('mic-usb-1');
+    expect(reloaded.voiceAutoStopOnSilence).toBe(false);
   });
 
   it('skips default Ollama/LM Studio and image/video profiles without calling fetch', async () => {
