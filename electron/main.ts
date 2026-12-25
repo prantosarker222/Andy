@@ -992,7 +992,12 @@ function registerIpc() {
   ipcMain.handle('chats:save', (_e, chat: ChatSession) => store.saveChat(chat));
   ipcMain.handle('chats:rename', (_e, id: string, title: string) => store.renameChat(id, title));
   ipcMain.handle('chats:togglePin', (_e, id: string) => store.toggleChatPin(id));
+  ipcMain.handle('chats:toggleArchive', (_e, id: string) => store.toggleChatArchive(id));
   ipcMain.handle('chats:delete', (_e, id: string) => store.deleteChat(id));
+  ipcMain.handle('trash:list', () => store.listTrash());
+  ipcMain.handle('trash:restore', (_e, trashId: string) => store.restoreTrashItem(trashId));
+  ipcMain.handle('trash:deletePermanent', (_e, trashId: string) => store.deleteTrashItemPermanent(trashId));
+  ipcMain.handle('trash:empty', () => store.emptyTrash());
   ipcMain.handle('chats:fork', (_e, chatId: string, upToMessageId: string) =>
     store.forkChat(chatId, upToMessageId),
   );

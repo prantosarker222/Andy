@@ -1022,10 +1022,32 @@ export function initAndroidBridge() {
         const c = getAllChats()[id];
         if (!c) return null;
         c.pinned = !c.pinned;
+        if (c.pinned) c.archived = false;
+        return saveChatToStore(c);
+      },
+      toggleArchive: async (id) => {
+        const c = getAllChats()[id];
+        if (!c) return null;
+        c.archived = !c.archived;
+        if (c.archived) c.pinned = false;
         return saveChatToStore(c);
       },
       delete: async (id) => {
         const all = getAllChats();
+        const existing = all[id];
+        if (existing) {
+          const trash = readJson<import('../../shared/types').TrashItem[]>('trash', []);
+          trash.unshift({
+            id: uid('trash'),
+            kind: 'chat',
+            originalId: existing.id,
+            title: existing.title || 'Untitled Chat',
+            preview: `${existing.messages.length} message(s)`,
+            deletedAt: Date.now(),
+            payload: existing,
+          });
+          writeJson('trash', trash.slice(0, 200));
+        }
         delete all[id];
         writeJson('chats', all);
       },
@@ -1314,15 +1336,39 @@ export function initAndroidBridge() {
       save: async () => [],
       delete: async () => [],
     },
+    trash: {
+      list: async () => readJson<import('../../shared/types').TrashItem[]>('trash', []),
+      restore: async (trashId) => {
+        const list = readJson<import('../../shared/types').TrashItem[]>('trash', []);
+        const item = list.find((t) => t.id === trashId);
+        if (!item) return { ok: false, items: list, error: 'Trash item not found.' };
+        if (item.kind === 'chat') {
+          const c = item.payload as ChatSession;
+          saveChatToStore({ ...c, archived: false });
+        }
+        const next = list.filter((t) => t.id !== trashId);
+        writeJson('trash', next);
+        return { ok: true, kind: item.kind, restoredId: item.originalId, items: next };
+      },
+      deletePermanent: async (trashId) => {
+        const next = readJson<import('../../shared/types').TrashItem[]>('trash', []).filter((t) => t.id !== trashId);
+        writeJson('trash', next);
+        return next;
+      },
+      empty: async () => {
+        writeJson('trash', []);
+        return [];
+      },
+    },
     app: {
-      getVersion: async () => '1.5.9',
+      getVersion: async () => '1.6.0',
       checkForUpdate: async () => ({
         hasUpdate: false,
-        currentVersion: '1.5.9',
-        latestVersion: '1.5.9',
+        currentVersion: '1.6.0',
+        latestVersion: '1.6.0',
         releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
       }),
-      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.5.9' }),
+      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.6.0' }),
       downloadAndInstallUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       installDownloadedUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       onUpdateProgress: () => () => {},

@@ -25,6 +25,7 @@ import type {
   SkillItem,
   TaskItem,
   ThinkingEffort,
+  TrashItem,
   UndoTurnResult,
   WorkflowChain,
   WorkflowStep,
@@ -81,6 +82,7 @@ interface AnddyContextValue {
   triggers: EventTriggerRule[];
   workflows: WorkflowChain[];
   templates: PromptTemplate[];
+  trashItems: TrashItem[];
   subagents: SubagentBadge[];
   activeModelChain: ModelChainStepStatus[];
   snippingImage: ChatAttachment | null;
@@ -123,7 +125,12 @@ interface AnddyContextValue {
   selectChat: (id: string) => Promise<void>;
   renameChat: (id: string, title: string) => Promise<void>;
   togglePinChat: (id: string) => Promise<void>;
+  toggleArchiveChat: (id: string) => Promise<void>;
   deleteChat: (id: string) => Promise<void>;
+  refreshTrash: () => Promise<void>;
+  restoreTrashItem: (trashId: string) => Promise<{ ok: boolean; error?: string }>;
+  deleteTrashItemPermanent: (trashId: string) => Promise<void>;
+  emptyTrash: () => Promise<void>;
   forkChat: (upToMessageId: string) => Promise<void>;
   searchAllChats: (
     query: string,
@@ -293,6 +300,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [triggers, setTriggers] = useState<EventTriggerRule[]>([]);
   const [workflows, setWorkflows] = useState<WorkflowChain[]>([]);
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
+  const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
   const [subagents, setSubagents] = useState<SubagentBadge[]>([]);
   const [modelChainsByChat, setModelChainsByChat] = useState<Record<string, ModelChainStepStatus[]>>({});
   const [snippingImage, setSnippingImage] = useState<ChatAttachment | null>(null);
@@ -374,9 +382,17 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setChats(await window.anddy.chats.list());
   }, []);
 
+  const refreshTrash = useCallback(async () => {
+    try {
+      setTrashItems(await window.anddy.trash.list());
+    } catch {
+      setTrashItems([]);
+    }
+  }, []);
+
   useEffect(() => {
     void (async () => {
-      const [s, chatList, t, n, sk, mem, mon, autoJobs, trg, wfs, tpls] = await Promise.all([
+      const [s, chatList, t, n, sk, mem, mon, autoJobs, trg, wfs, tpls, trash] = await Promise.all([
         window.anddy.settings.get(),
         window.anddy.chats.list(),
         window.anddy.tasks.list(),
@@ -388,6 +404,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         window.anddy.triggers.list(),
         window.anddy.workflows.list().catch(() => []),
         window.anddy.templates.list().catch(() => []),
+        window.anddy.trash.list().catch(() => []),
       ]);
       setSettings(s);
       document.documentElement.dataset.theme = s.theme === 'light' ? 'light' : 'dark';
@@ -402,12 +419,14 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setTriggers(trg);
       setWorkflows(wfs);
       setTemplates(tpls);
+      setTrashItems(trash);
 
       const activeProf = s.profiles.find((p) => p.id === s.activeProfileId) ?? s.profiles[0];
       void checkProfileConnection(activeProf);
 
-      if (chatList.length > 0) {
-        const first = await window.anddy.chats.get(chatList[0].id);
+      const nonArchived = chatList.filter((c) => !c.archived);
+      if (nonArchived.length > 0) {
+        const first = await window.anddy.chats.get(nonArchived[0].id);
         if (first) {
           setActiveChat(first);
           return;
@@ -663,6 +682,83 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [activeChat?.id, refreshChats],
   );
 
+  const toggleArchiveChat = useCallback(
+    async (id: string) => {
+      const updated = await window.anddy.chats.toggleArchive(id);
+      const nextList = await window.anddy.chats.list();
+      setChats(nextList);
+      if (updated && activeChat?.id === id) {
+        if (updated.archived) {
+          const fallback = nextList.find((c) => !c.archived && c.id !== id);
+          if (fallback) {
+            const loaded = await window.anddy.chats.get(fallback.id);
+            if (loaded) setActiveChat(loaded);
+          } else {
+            await createChat();
+          }
+        } else {
+          setActiveChat(updated);
+        }
+      }
+    },
+    [activeChat?.id, createChat],
+  );
+
+  const restoreTrashItem = useCallback(
+    async (trashId: string): Promise<{ ok: boolean; error?: string }> => {
+      const res = await window.anddy.trash.restore(trashId);
+      setTrashItems(res.items);
+      if (!res.ok) return { ok: false, error: res.error };
+      switch (res.kind) {
+        case 'chat': {
+          await refreshChats();
+          if (res.restoredId) {
+            const c = await window.anddy.chats.get(res.restoredId);
+            if (c) setActiveChat(c);
+          }
+          break;
+        }
+        case 'task':
+          setTasks(await window.anddy.tasks.list());
+          break;
+        case 'note':
+          setNotes(await window.anddy.notes.list());
+          break;
+        case 'skill':
+          setSkills(await window.anddy.skills.list());
+          break;
+        case 'memory':
+          setMemories(await window.anddy.brain.listMemories());
+          break;
+        case 'monitor':
+          setMonitors(await window.anddy.monitors.list());
+          break;
+        case 'automation':
+          setAutomations(await window.anddy.automations.list());
+          break;
+        case 'trigger':
+          setTriggers(await window.anddy.triggers.list());
+          break;
+        case 'workflow':
+          setWorkflows(await window.anddy.workflows.list());
+          break;
+        case 'template':
+          setTemplates(await window.anddy.templates.list());
+          break;
+      }
+      return { ok: true };
+    },
+    [refreshChats],
+  );
+
+  const deleteTrashItemPermanent = useCallback(async (trashId: string) => {
+    setTrashItems(await window.anddy.trash.deletePermanent(trashId));
+  }, []);
+
+  const emptyTrash = useCallback(async () => {
+    setTrashItems(await window.anddy.trash.empty());
+  }, []);
+
   const forkChat = useCallback(
     async (upToMessageId: string) => {
       if (!activeChat) return;
@@ -711,17 +807,19 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return next;
       });
       await window.anddy.chats.delete(id);
+      void refreshTrash();
       const next = await window.anddy.chats.list();
       setChats(next);
       if (activeChat?.id === id) {
-        if (next.length > 0) {
-          setActiveChat(await window.anddy.chats.get(next[0].id));
+        const nextActive = next.find((c) => !c.archived);
+        if (nextActive) {
+          setActiveChat(await window.anddy.chats.get(nextActive.id));
         } else {
           await createChat();
         }
       }
     },
-    [activeChat?.id, createChat, streamingChatIds],
+    [activeChat?.id, createChat, refreshTrash, streamingChatIds],
   );
 
   const exportActiveChat = useCallback(async () => {
@@ -1017,7 +1115,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const deleteTask = useCallback(async (id: string) => {
     setTasks(await window.anddy.tasks.delete(id));
-  }, []);
+    void refreshTrash();
+  }, [refreshTrash]);
 
   const saveNote = useCallback(
     async (note: { id?: string; title: string; content: string; tags?: string[] }) => {
@@ -1028,7 +1127,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const deleteNote = useCallback(async (id: string) => {
     setNotes(await window.anddy.notes.delete(id));
-  }, []);
+    void refreshTrash();
+  }, [refreshTrash]);
 
   const saveSkill = useCallback(
     async (skill: { id?: string; slug?: string; name: string; description: string; content: string }) => {
@@ -1043,7 +1143,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const deleteSkill = useCallback(async (id: string, force = false) => {
     setSkills(await window.anddy.skills.delete(id, force));
-  }, []);
+    void refreshTrash();
+  }, [refreshTrash]);
 
   const importSkillsFromGitHub = useCallback(async (repoOrUrl: string, specificPath?: string) => {
     const res = await window.anddy.skills.importFromGitHub(repoOrUrl, specificPath);
@@ -1143,7 +1244,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const deleteMemory = useCallback(async (id: string) => {
     setMemories(await window.anddy.brain.deleteMemory(id));
-  }, []);
+    void refreshTrash();
+  }, [refreshTrash]);
 
   const reflectOnActiveChat = useCallback(async () => {
     if (!activeChat) return { addedMemories: 0, addedSkills: 0 };
@@ -1175,7 +1277,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const deleteMonitor = useCallback(async (id: string) => {
     setMonitors(await window.anddy.monitors.delete(id));
-  }, []);
+    void refreshTrash();
+  }, [refreshTrash]);
 
   const addAutomation = useCallback(
     async (input: {
@@ -1201,7 +1304,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const deleteAutomation = useCallback(async (id: string) => {
     setAutomations(await window.anddy.automations.delete(id));
-  }, []);
+    void refreshTrash();
+  }, [refreshTrash]);
 
   const addTrigger = useCallback(
     async (input: { name: string; kind: EventTriggerKind; pattern?: string; prompt: string }) => {
@@ -1216,7 +1320,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const deleteTrigger = useCallback(async (id: string) => {
     setTriggers(await window.anddy.triggers.delete(id));
-  }, []);
+    void refreshTrash();
+  }, [refreshTrash]);
 
   const saveWorkflow = useCallback(
     async (chain: {
@@ -1241,7 +1346,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const deleteWorkflow = useCallback(async (id: string) => {
     setWorkflows(await window.anddy.workflows.delete(id));
-  }, []);
+    void refreshTrash();
+  }, [refreshTrash]);
 
   const saveTemplate = useCallback(async (tpl: { id?: string; title: string; prompt: string; category?: string }) => {
     setTemplates(await window.anddy.templates.save(tpl));
@@ -1249,7 +1355,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const deleteTemplate = useCallback(async (id: string) => {
     setTemplates(await window.anddy.templates.delete(id));
-  }, []);
+    void refreshTrash();
+  }, [refreshTrash]);
 
   const saveSettings = useCallback(
     async (next: AnddySettings) => {
@@ -1455,7 +1562,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!folder) return;
     const saved = await window.anddy.settings.save({ ...settings, workingDirectory: folder });
     setSettings(saved);
-    const [chatList, t, n, sk, mem, mon, autoJobs] = await Promise.all([
+    const [chatList, t, n, sk, mem, mon, autoJobs, trash] = await Promise.all([
       window.anddy.chats.list(),
       window.anddy.tasks.list(),
       window.anddy.notes.list(),
@@ -1463,6 +1570,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       window.anddy.brain.listMemories(),
       window.anddy.monitors.list(),
       window.anddy.automations.list(),
+      window.anddy.trash.list().catch(() => []),
     ]);
     setChats(chatList);
     setTasks(t);
@@ -1471,8 +1579,10 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setMemories(mem);
     setMonitors(mon);
     setAutomations(autoJobs);
-    if (chatList.length > 0) {
-      const first = await window.anddy.chats.get(chatList[0].id);
+    setTrashItems(trash);
+    const nonArchived = chatList.filter((c) => !c.archived);
+    if (nonArchived.length > 0) {
+      const first = await window.anddy.chats.get(nonArchived[0].id);
       if (first) {
         setActiveChat(first);
         return;
@@ -1498,6 +1608,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         triggers,
         workflows,
         templates,
+        trashItems,
         subagents,
         activeModelChain,
         snippingImage,
@@ -1539,7 +1650,12 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         selectChat,
         renameChat,
         togglePinChat,
+        toggleArchiveChat,
         deleteChat,
+        refreshTrash,
+        restoreTrashItem,
+        deleteTrashItemPermanent,
+        emptyTrash,
         forkChat,
         searchAllChats,
         exportActiveChat,

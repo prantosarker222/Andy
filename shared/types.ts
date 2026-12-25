@@ -439,6 +439,7 @@ export interface ChatSession {
   id: string;
   title: string;
   pinned: boolean;
+  archived?: boolean;
   personaId: string;
   modelProfileId: string;
   mode?: AgentMode;
@@ -464,9 +465,32 @@ export interface ChatSessionSummary {
   id: string;
   title: string;
   pinned: boolean;
+  archived?: boolean;
   personaId: string;
   messageCount: number;
   updatedAt: number;
+}
+
+export type TrashItemKind =
+  | 'chat'
+  | 'task'
+  | 'note'
+  | 'skill'
+  | 'memory'
+  | 'monitor'
+  | 'automation'
+  | 'trigger'
+  | 'workflow'
+  | 'template';
+
+export interface TrashItem {
+  id: string;
+  kind: TrashItemKind;
+  originalId: string;
+  title: string;
+  preview?: string;
+  deletedAt: number;
+  payload: unknown;
 }
 
 export interface RoleAssignments {
@@ -1070,6 +1094,7 @@ export interface AnddyApi {
     save: (chat: ChatSession) => Promise<ChatSession>;
     rename: (id: string, title: string) => Promise<ChatSession | null>;
     togglePin: (id: string) => Promise<ChatSession | null>;
+    toggleArchive: (id: string) => Promise<ChatSession | null>;
     delete: (id: string) => Promise<void>;
     fork: (chatId: string, upToMessageId: string) => Promise<ChatSession | null>;
     search: (
@@ -1253,6 +1278,18 @@ export interface AnddyApi {
     list: () => Promise<PromptTemplate[]>;
     save: (template: { id?: string; title: string; prompt: string; category?: string }) => Promise<PromptTemplate[]>;
     delete: (id: string) => Promise<PromptTemplate[]>;
+  };
+  trash: {
+    list: () => Promise<TrashItem[]>;
+    restore: (trashId: string) => Promise<{
+      ok: boolean;
+      kind?: TrashItemKind;
+      restoredId?: string;
+      items: TrashItem[];
+      error?: string;
+    }>;
+    deletePermanent: (trashId: string) => Promise<TrashItem[]>;
+    empty: () => Promise<TrashItem[]>;
   };
   hud: {
     toggle: () => Promise<void>;

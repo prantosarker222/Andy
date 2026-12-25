@@ -93,11 +93,18 @@ const api: AnddyApi = {
     save: (chat: ChatSession) => ipcRenderer.invoke('chats:save', chat),
     rename: (id: string, title: string) => ipcRenderer.invoke('chats:rename', id, title),
     togglePin: (id: string) => ipcRenderer.invoke('chats:togglePin', id),
+    toggleArchive: (id: string) => ipcRenderer.invoke('chats:toggleArchive', id),
     delete: (id: string) => ipcRenderer.invoke('chats:delete', id),
     fork: (chatId: string, upToMessageId: string) => ipcRenderer.invoke('chats:fork', chatId, upToMessageId),
     search: (query: string, limit?: number) => ipcRenderer.invoke('chats:search', query, limit),
     backup: (chatId: string) => ipcRenderer.invoke('chats:backup', chatId),
     restore: () => ipcRenderer.invoke('chats:restore'),
+  },
+  trash: {
+    list: () => ipcRenderer.invoke('trash:list'),
+    restore: (trashId: string) => ipcRenderer.invoke('trash:restore', trashId),
+    deletePermanent: (trashId: string) => ipcRenderer.invoke('trash:deletePermanent', trashId),
+    empty: () => ipcRenderer.invoke('trash:empty'),
   },
   tasks: {
     list: () => ipcRenderer.invoke('tasks:list'),

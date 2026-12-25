@@ -21,6 +21,8 @@ import type {
   TaskItem,
   TelemetryEntry,
   TelemetrySummaryItem,
+  TrashItem,
+  TrashItemKind,
   WorkflowChain,
   WorkspaceCheckpointSummary,
 } from '../../shared/types';
@@ -321,6 +323,7 @@ export class AnddyStore {
   private checkpointsDir: string;
   private triggersPath: string;
   private workflowsPath: string;
+  private trashPath: string;
   private telemetryPath: string;
   private telemetryChain: Promise<void> = Promise.resolve();
   private safeStorage?: SafeStorageLike;
@@ -360,6 +363,7 @@ export class AnddyStore {
     this.checkpointsDir = path.join(this.baseDir, 'checkpoints');
     this.triggersPath = path.join(this.baseDir, 'triggers.json');
     this.workflowsPath = path.join(this.baseDir, 'workflows.json');
+    this.trashPath = path.join(this.baseDir, 'trash.json');
     this.telemetryPath = path.join(this.globalBaseDir, 'telemetry.json');
     this.safeStorage = safeStorage;
   }
@@ -381,6 +385,7 @@ export class AnddyStore {
     this.checkpointsDir = path.join(this.baseDir, 'checkpoints');
     this.triggersPath = path.join(this.baseDir, 'triggers.json');
     this.workflowsPath = path.join(this.baseDir, 'workflows.json');
+    this.trashPath = path.join(this.baseDir, 'trash.json');
   }
 
   getActiveDataDir(): string {
@@ -841,11 +846,30 @@ export class AnddyStore {
     const chat = await this.getChat(id);
     if (!chat) return null;
     chat.pinned = !chat.pinned;
+    if (chat.pinned) chat.archived = false;
+    return this.saveChat(chat);
+  }
+
+  async toggleChatArchive(id: string): Promise<ChatSession | null> {
+    const chat = await this.getChat(id);
+    if (!chat) return null;
+    chat.archived = !chat.archived;
+    if (chat.archived) chat.pinned = false;
     return this.saveChat(chat);
   }
 
   async deleteChat(id: string): Promise<void> {
     await this.ensureDirs();
+    const existing = await this.getChat(id);
+    if (existing) {
+      await this.addToTrash({
+        kind: 'chat',
+        originalId: existing.id,
+        title: existing.title || 'Untitled Chat',
+        preview: `${existing.messages.length} message(s)`,
+        payload: existing,
+      });
+    }
     await fs.rm(this.chatPath(id), { force: true });
   }
 
@@ -885,6 +909,7 @@ export class AnddyStore {
           id: c.id,
           title: c.title,
           pinned: Boolean(c.pinned),
+          archived: Boolean(c.archived),
           personaId: c.personaId,
           messageCount: c.messages.length,
           updatedAt: c.updatedAt,
@@ -1012,6 +1037,16 @@ export class AnddyStore {
 
   async deleteTask(id: string): Promise<TaskItem[]> {
     const tasks = await this.listTasks();
+    const target = tasks.find((t) => t.id === id);
+    if (target) {
+      await this.addToTrash({
+        kind: 'task',
+        originalId: target.id,
+        title: target.title,
+        preview: target.dueHint || (target.completed ? 'Completed' : 'Pending'),
+        payload: target,
+      });
+    }
     return this.writeTasks(tasks.filter((t) => t.id !== id));
   }
 
@@ -1072,6 +1107,16 @@ export class AnddyStore {
 
   async deleteNote(id: string): Promise<NoteItem[]> {
     const notes = await this.listNotes();
+    const target = notes.find((n) => n.id === id);
+    if (target) {
+      await this.addToTrash({
+        kind: 'note',
+        originalId: target.id,
+        title: target.title,
+        preview: target.content.slice(0, 120),
+        payload: target,
+      });
+    }
     return this.writeNotes(notes.filter((n) => n.id !== id));
   }
 
@@ -1351,6 +1396,13 @@ export class AnddyStore {
     if (target.locked && !force) {
       return skills;
     }
+    await this.addToTrash({
+      kind: 'skill',
+      originalId: target.id,
+      title: target.name,
+      preview: target.description,
+      payload: target,
+    });
     const next = await this.writeSkills(skills.filter((s) => s.id !== id));
     const tombstones = await this.readDeletedSkillSlugs();
     tombstones.set(target.slug.toLowerCase(), Date.now());
@@ -1423,6 +1475,16 @@ export class AnddyStore {
 
   async deleteMemory(id: string): Promise<MemoryFact[]> {
     const memories = await this.listMemories();
+    const target = memories.find((m) => m.id === id);
+    if (target) {
+      await this.addToTrash({
+        kind: 'memory',
+        originalId: target.id,
+        title: `[${target.category}] ${target.content.slice(0, 60)}`,
+        preview: target.content.slice(0, 140),
+        payload: target,
+      });
+    }
     return this.writeMemories(memories.filter((m) => m.id !== id));
   }
 
@@ -1470,6 +1532,16 @@ export class AnddyStore {
 
   async deleteMonitor(id: string): Promise<SiteMonitor[]> {
     const monitors = await this.listMonitors();
+    const target = monitors.find((m) => m.id === id);
+    if (target) {
+      await this.addToTrash({
+        kind: 'monitor',
+        originalId: target.id,
+        title: target.name,
+        preview: target.url,
+        payload: target,
+      });
+    }
     return this.saveMonitors(monitors.filter((m) => m.id !== id));
   }
 
@@ -1520,6 +1592,16 @@ export class AnddyStore {
 
   async deleteAutomation(id: string): Promise<ScheduledJob[]> {
     const jobs = await this.listAutomations();
+    const target = jobs.find((j) => j.id === id);
+    if (target) {
+      await this.addToTrash({
+        kind: 'automation',
+        originalId: target.id,
+        title: target.name,
+        preview: target.prompt.slice(0, 120),
+        payload: target,
+      });
+    }
     return this.saveAutomations(jobs.filter((j) => j.id !== id));
   }
 
@@ -1683,6 +1765,16 @@ export class AnddyStore {
 
   async deleteTrigger(id: string): Promise<EventTriggerRule[]> {
     const list = await this.listTriggers();
+    const target = list.find((t) => t.id === id);
+    if (target) {
+      await this.addToTrash({
+        kind: 'trigger',
+        originalId: target.id,
+        title: target.name,
+        preview: `${target.kind}${target.pattern ? ` (${target.pattern})` : ''}`,
+        payload: target,
+      });
+    }
     return this.saveTriggers(list.filter((t) => t.id !== id));
   }
 
@@ -1817,6 +1909,16 @@ export class AnddyStore {
 
   async deleteWorkflow(id: string): Promise<WorkflowChain[]> {
     const list = await this.listWorkflows();
+    const target = list.find((w) => w.id === id);
+    if (target) {
+      await this.addToTrash({
+        kind: 'workflow',
+        originalId: target.id,
+        title: target.name,
+        preview: `${target.steps.length} step(s)`,
+        payload: target,
+      });
+    }
     return this.saveWorkflows(list.filter((w) => w.id !== id));
   }
 
@@ -1857,10 +1959,162 @@ export class AnddyStore {
 
   async deletePromptTemplate(id: string): Promise<PromptTemplate[]> {
     const s = await this.getSettings();
-    const list = (s.promptTemplates && s.promptTemplates.length > 0 ? s.promptTemplates : DEFAULT_PROMPT_TEMPLATES).filter(
-      (t) => t.id !== id,
-    );
+    const current = s.promptTemplates && s.promptTemplates.length > 0 ? s.promptTemplates : DEFAULT_PROMPT_TEMPLATES;
+    const target = current.find((t) => t.id === id);
+    if (target) {
+      await this.addToTrash({
+        kind: 'template',
+        originalId: target.id,
+        title: target.title,
+        preview: target.prompt.slice(0, 120),
+        payload: target,
+      });
+    }
+    const list = current.filter((t) => t.id !== id);
     await this.saveSettings({ ...s, promptTemplates: list });
     return list;
+  }
+
+  // --- Universal Trash Bin ---
+  async listTrash(): Promise<TrashItem[]> {
+    await this.ensureDirs();
+    try {
+      const raw = await fs.readFile(this.trashPath, 'utf8');
+      const parsed = JSON.parse(raw) as TrashItem[];
+      return Array.isArray(parsed) ? parsed.sort((a, b) => b.deletedAt - a.deletedAt) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private async writeTrash(items: TrashItem[]): Promise<TrashItem[]> {
+    await this.ensureDirs();
+    const trimmed = items.slice(0, 200);
+    await this.writeFileAtomic(this.trashPath, JSON.stringify(trimmed, null, 2));
+    return trimmed;
+  }
+
+  private async addToTrash(entry: Omit<TrashItem, 'id' | 'deletedAt'>): Promise<void> {
+    const current = await this.listTrash();
+    const item: TrashItem = {
+      id: `trash_${crypto.randomUUID().slice(0, 8)}`,
+      deletedAt: Date.now(),
+      ...entry,
+    };
+    await this.writeTrash([item, ...current]);
+  }
+
+  async deleteTrashItemPermanent(trashId: string): Promise<TrashItem[]> {
+    const current = await this.listTrash();
+    return this.writeTrash(current.filter((t) => t.id !== trashId));
+  }
+
+  async emptyTrash(): Promise<TrashItem[]> {
+    return this.writeTrash([]);
+  }
+
+  async restoreTrashItem(trashId: string): Promise<{
+    ok: boolean;
+    kind?: TrashItemKind;
+    restoredId?: string;
+    items: TrashItem[];
+    error?: string;
+  }> {
+    const current = await this.listTrash();
+    const item = current.find((t) => t.id === trashId);
+    if (!item) {
+      return { ok: false, items: current, error: 'Trash item not found.' };
+    }
+    try {
+      switch (item.kind) {
+        case 'chat': {
+          const chat = item.payload as ChatSession;
+          await this.saveChat({ ...chat, archived: false });
+          break;
+        }
+        case 'task': {
+          const task = item.payload as TaskItem;
+          const tasks = await this.listTasks();
+          await this.writeTasks([task, ...tasks.filter((t) => t.id !== task.id)]);
+          break;
+        }
+        case 'note': {
+          const note = item.payload as NoteItem;
+          const notes = await this.listNotes();
+          await this.writeNotes([note, ...notes.filter((n) => n.id !== note.id)]);
+          break;
+        }
+        case 'skill': {
+          const skill = item.payload as SkillItem;
+          const tombstones = await this.readDeletedSkillSlugs();
+          if (tombstones.delete(skill.slug.toLowerCase())) {
+            await this.writeDeletedSkillSlugs(tombstones);
+          }
+          await this.saveSkill({
+            id: skill.id,
+            slug: skill.slug,
+            name: skill.name,
+            description: skill.description,
+            content: skill.content,
+            sourceUrl: skill.sourceUrl,
+            enabled: skill.enabled,
+            autoLearned: skill.autoLearned,
+            locked: skill.locked,
+            fromCatalog: skill.fromCatalog,
+          });
+          break;
+        }
+        case 'memory': {
+          const mem = item.payload as MemoryFact;
+          const memories = await this.listMemories();
+          await this.writeMemories([mem, ...memories.filter((m) => m.id !== mem.id)]);
+          break;
+        }
+        case 'monitor': {
+          const mon = item.payload as SiteMonitor;
+          const monitors = await this.listMonitors();
+          await this.saveMonitors([mon, ...monitors.filter((m) => m.id !== mon.id)]);
+          break;
+        }
+        case 'automation': {
+          const job = item.payload as ScheduledJob;
+          const jobs = await this.listAutomations();
+          await this.saveAutomations([job, ...jobs.filter((j) => j.id !== job.id)]);
+          break;
+        }
+        case 'trigger': {
+          const trig = item.payload as EventTriggerRule;
+          const list = await this.listTriggers();
+          await this.saveTriggers([trig, ...list.filter((t) => t.id !== trig.id)]);
+          break;
+        }
+        case 'workflow': {
+          const wf = item.payload as WorkflowChain;
+          const list = await this.listWorkflows();
+          await this.saveWorkflows([wf, ...list.filter((w) => w.id !== wf.id)]);
+          break;
+        }
+        case 'template': {
+          const tpl = item.payload as PromptTemplate;
+          const s = await this.getSettings();
+          const list = s.promptTemplates && s.promptTemplates.length > 0 ? s.promptTemplates : DEFAULT_PROMPT_TEMPLATES;
+          await this.saveSettings({
+            ...s,
+            promptTemplates: [tpl, ...list.filter((t) => t.id !== tpl.id)],
+          });
+          break;
+        }
+        default:
+          return { ok: false, items: current, error: `Unsupported trash item kind: ${String(item.kind)}` };
+      }
+      const remaining = await this.writeTrash(current.filter((t) => t.id !== trashId));
+      return { ok: true, kind: item.kind, restoredId: item.originalId, items: remaining };
+    } catch (err) {
+      return {
+        ok: false,
+        items: current,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 }
