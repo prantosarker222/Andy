@@ -1,6 +1,6 @@
 {
   "name": "andy",
-  "version": "1.5.4",
+  "version": "1.5.5",
   "description": "Andy — Windows Autonomous AI Agent & Assistant",
   "main": "dist-electron/main.cjs",
   "scripts": {
@@ -62,6 +62,13 @@
         "filter": [
           "catalog.json",
           "skills-pack.zip"
+        ]
+      },
+      {
+        "from": "andy-voice-engine",
+        "to": "andy-voice-engine",
+        "filter": [
+          "**/*"
         ]
       }
     ],

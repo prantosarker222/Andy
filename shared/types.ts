@@ -414,7 +414,7 @@ export interface PinnedSkillRef {
 export interface ActiveSkillBadge {
   slug: string;
   name: string;
-  source: 'pinned' | 'used';
+  source: 'pinned' | 'auto' | 'used';
   category?: string;
 }
 
@@ -495,6 +495,7 @@ export type OfflineWhisperModel = 'small-q5' | 'base';
 
 export interface OfflineVoiceStatus {
   installed: boolean;
+  bundled?: boolean;
   exePath: string;
   modelPath: string;
   exeExists: boolean;

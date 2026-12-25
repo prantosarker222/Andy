@@ -804,7 +804,7 @@ export const SettingsModal: React.FC = () => {
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.5.4'}</strong>
+                Installed Version: <strong>v{appVersion || '1.5.5'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -1292,7 +1292,9 @@ export const SettingsModal: React.FC = () => {
               <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
                 {offlineVoice?.installed ? (
                   <span style={{ color: 'var(--teal)', fontWeight: 600 }}>
-                    Offline Whisper Installed ({offlineVoice.modelKind === 'small-q5' ? 'Small-Q5 Bangla' : 'Base'}) — works without any Voice API key
+                    {offlineVoice.bundled
+                      ? `Bundled Offline Bangla Voice Ready (${offlineVoice.modelKind === 'small-q5' ? 'Small-Q5 Bangla' : 'Base'}) — built into Andy, works 100% offline with zero setup`
+                      : `Offline Whisper Installed (${offlineVoice.modelKind === 'small-q5' ? 'Small-Q5 Bangla' : 'Base'}) — works without any Voice API key`}
                   </span>
                 ) : (
                   <span>

@@ -10,7 +10,7 @@ $RuntimeDir = 'C:\Users\skpra\.cache\andy-runtime'
 New-Item -ItemType Directory -Force -Path $RuntimeDir | Out-Null
 
 # Mirror source files from DriveFS workspace to fast local NTFS runtime (preserving node_modules and outputs)
-robocopy $SourceDir $RuntimeDir /MIR /XD .git node_modules dist dist-electron release Projects /NJH /NJS /NP | Out-Null
+robocopy $SourceDir $RuntimeDir /MIR /XD .git node_modules dist dist-electron release Projects andy-voice-engine /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) {
   throw "robocopy failed with exit code $LASTEXITCODE"
 }

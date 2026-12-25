@@ -22,6 +22,9 @@ const BANGLA_KEYWORD_EXPANSION: Array<{ match: RegExp; english: string[] }> = [
   { match: /গবেষণা|বিজ্ঞান|ডেটা|ডাটা|এআই|মডেল/i, english: ['research', 'science', 'data', 'ml', 'ai', 'analysis'] },
   { match: /ভিডিও|ছবি|ইমেজ|অডিও|ভয়েস|ভয়েস/i, english: ['video', 'image', 'audio', 'voice', 'ffmpeg', 'render'] },
   { match: /প্রোডাক্ট|প্ল্যান|রোডম্যাপ|স্ট্র্যাটেজি/i, english: ['product', 'pm', 'prd', 'roadmap', 'strategy'] },
+  { match: /এক্সেল|শিট|টেবিল|সিএসভি/i, english: ['excel', 'xlsx', 'spreadsheet', 'csv', 'table', 'data'] },
+  { match: /উইন্ডোজ|টার্মিনাল|পাওয়ারশেল|কমান্ড|ফাইল|ফোল্ডার/i, english: ['windows', 'powershell', 'cli', 'terminal', 'shell', 'script'] },
+  { match: /ডায়াগ্রাম|ডায়াগ্রাম|চার্ট|ফ্লোচার্ট|আর্কিটেকচার/i, english: ['diagram', 'mermaid', 'flowchart', 'architecture', 'chart'] },
 ];
 
 const EN_STOP_WORDS = new Set([
@@ -82,7 +85,7 @@ function cleanRepoSlug(raw: string): string {
 function ghHeaders(pat?: string, accept = 'application/vnd.github+json'): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: accept,
-    'User-Agent': 'Andy-Skill-Catalog/1.5.4',
+    'User-Agent': 'Andy-Skill-Catalog/1.5.5',
   };
   if (pat?.trim()) {
     headers.Authorization = `Bearer ${pat.trim()}`;

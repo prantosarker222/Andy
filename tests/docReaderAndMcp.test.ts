@@ -149,8 +149,15 @@ describe('DOCX/PDF Reader, MCP Manager, Offline Whisper & Git Sync', () => {
   it('reports offline whisper status cleanly when not installed and scans git workspace files', async () => {
     const dir = await makeTempDir();
     await fs.writeFile(path.join(dir, 'index.ts'), 'export const x = 1;');
-    const voiceStatus = await getOfflineWhisperStatus(dir);
-    expect(voiceStatus.installed).toBe(false);
+    const prevBundled = process.env.ANDY_BUNDLED_VOICE_DIR;
+    process.env.ANDY_BUNDLED_VOICE_DIR = path.join(dir, '__no_bundle__');
+    try {
+      const voiceStatus = await getOfflineWhisperStatus(dir);
+      expect(voiceStatus.installed).toBe(false);
+    } finally {
+      if (prevBundled === undefined) delete process.env.ANDY_BUNDLED_VOICE_DIR;
+      else process.env.ANDY_BUNDLED_VOICE_DIR = prevBundled;
+    }
 
     const gitStatus = await getGitWorkspaceStatus({
       workingDirectory: dir,

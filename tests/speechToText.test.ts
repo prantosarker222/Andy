@@ -18,6 +18,7 @@ async function makeTempDir(prefix: string): Promise<string> {
 describe('API Speech-to-Text (Bangla & English Voice Typing)', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
+    delete process.env.ANDY_BUNDLED_VOICE_DIR;
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop()!;
       await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -65,6 +66,7 @@ describe('API Speech-to-Text (Bangla & English Voice Typing)', () => {
     expect(res.error).toContain('Gemini, Groq, or OpenAI');
 
     const emptyUd = await makeTempDir('andy-stt-empty-');
+    process.env.ANDY_BUNDLED_VOICE_DIR = path.join(emptyUd, '__no_bundle__');
     const resOffline = await transcribeAudioWithApi({
       audioBase64: Buffer.from('fake-wav').toString('base64'),
       mimeType: 'audio/wav',
@@ -197,6 +199,7 @@ describe('API Speech-to-Text (Bangla & English Voice Typing)', () => {
     };
 
     const emptyUd = await makeTempDir('andy-stt-skip-');
+    process.env.ANDY_BUNDLED_VOICE_DIR = path.join(emptyUd, '__no_bundle__');
     const res = await transcribeAudioWithApi({
       audioBase64: Buffer.from('fake-wav').toString('base64'),
       mimeType: 'audio/wav',
@@ -235,6 +238,7 @@ describe('API Speech-to-Text (Bangla & English Voice Typing)', () => {
 
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('fetch failed'));
     const emptyUd = await makeTempDir('andy-stt-fail-');
+    process.env.ANDY_BUNDLED_VOICE_DIR = path.join(emptyUd, '__no_bundle__');
     const failedRes = await transcribeAudioWithApi({
       audioBase64: Buffer.from('fake-wav').toString('base64'),
       mimeType: 'audio/wav',

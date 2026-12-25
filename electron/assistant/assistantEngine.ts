@@ -21,6 +21,7 @@ import type {
   ModelChainStepStatus,
   ModelProfile,
   ModelRole,
+  RemoteCatalogSkill,
   ReplyLanguage,
   SkillItem,
   ThinkingEffort,
@@ -1179,6 +1180,7 @@ function buildSystemPrompt(params: {
   memories: MemoryFact[];
   skills: SkillItem[];
   pinnedSkillsContent?: Array<{ slug: string; name: string; category?: string; description: string; content: string }>;
+  autoActiveSkillsContent?: Array<{ slug: string; name: string; category?: string; description: string; content: string }>;
   matchingRemoteSkills?: Array<{ slug: string; name: string; description: string }>;
   catalogTotalCount?: number;
   projectSnapshot?: string;
@@ -1265,6 +1267,13 @@ function buildSystemPrompt(params: {
           .join('\n\n')}\n</pinned_skills>`
       : '';
 
+  const autoActiveSkillsBlock =
+    params.autoActiveSkillsContent && params.autoActiveSkillsContent.length > 0
+      ? `\n<auto_active_skills count="${params.autoActiveSkillsContent.length}">\nMANDATORY SKILL-FIRST EXECUTION: These specialized skills from Andy's built-in 3,399-skill pack were automatically activated for this task. You MUST apply their workflows, checklists, and standards directly while solving the user's request:\n${params.autoActiveSkillsContent
+          .map((s) => `### ${s.name} (${s.slug})\n${s.content.slice(0, 3500)}`)
+          .join('\n\n')}\n</auto_active_skills>`
+      : '';
+
   const remoteSkillsBlock =
     params.matchingRemoteSkills && params.matchingRemoteSkills.length > 0
       ? `\n<built_in_skills_ready total="${params.catalogTotalCount ?? 0}">\nAll ${params.catalogTotalCount ?? 0} specialized skills are ALREADY built-in and active offline inside Andy (no install needed!). Relevant matches for this task:\n${params.matchingRemoteSkills
@@ -1312,9 +1321,10 @@ ${modeBlock}
   3. CLEANUP & VERIFY: Remove temporary files and run relevant checks via \`run_command\` before finishing an implementation task.
 - Available capabilities: clarifying questions (\`ask_user\`), live Chromium browsing (\`web_search\`, \`browse_url\`, \`browser_interact\`), Windows native desktop control (\`list_desktop_windows\`, \`desktop_action\`), site monitoring, scheduled automations (interval, cron, one-shot), GitHub tools, subagents, parallel swarm (\`run_swarm\`), background tasks (\`run_background_command\`, \`list_background_tasks\`, \`get_background_task_output\`, \`send_task_input\`, \`kill_background_task\`), multimodal reader (\`read_media_file\` for PDF/DOCX/PPTX/XLSX/CSV/TSV/Audio/Video), artifacts, interactive inline \`\`\`widget\`\`\` HTML/JS UI blocks, \`\`\`mermaid\`\`\` (\`flowchart\` & \`sequenceDiagram\`), Windows installs, PowerShell (\`run_command\`), and file editing.
 - LONG-RUNNING COMMAND RULE: Actively running commands are NOT killed at 90s. If a command returns \`[Still Running — moved to Background Task bg_xxxx]\`, it has NOT failed — do NOT restart it! Poll \`get_background_task_output(taskId="...")\` (or \`list_background_tasks\`) until it completes, then inspect its actual exit code.
+- SKILL-FIRST RULE: Every real work task MUST leverage Andy's built-in 3,399 skills. Follow all instructions in <pinned_skills> and <auto_active_skills> strictly. If a subtask spans another domain not covered by loaded skills, call \`search_github_skill_catalog(query)\` + \`read_skill(slug)\` BEFORE executing.
 ${autoLearnNote}
 ${reasoningInstruction}
-- Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${projectRulesBlock}${crossChatBlock}${projectBlock}${modelsBlock}${memoryBlock}${skillsBlock}${pinnedSkillsBlock}${remoteSkillsBlock}`;
+- Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${projectRulesBlock}${crossChatBlock}${projectBlock}${modelsBlock}${memoryBlock}${skillsBlock}${pinnedSkillsBlock}${autoActiveSkillsBlock}${remoteSkillsBlock}`;
 }
 
 function buildLlmMessages(
@@ -1970,31 +1980,58 @@ ${transcript}`;
       }
     }
 
-    // Smart ranking lookup against cached 3,399+ skill catalog (0ms local cache)
+    // Skill-First Auto-Activation: combine enabled custom skills (priority 3) + built-in 3,399 catalog
+    // and automatically load the top 2 matching skills' full SKILL.md directly into <auto_active_skills>.
+    const autoActiveSkillsContent: Array<{
+      slug: string;
+      name: string;
+      category?: string;
+      description: string;
+      content: string;
+    }> = [];
     let matchingRemoteSkills: Array<{ slug: string; name: string; description: string }> = [];
     let catalogTotalCount = 0;
     if (settings.enableAssistantTools && (settings.autoInstallCatalogSkills ?? true)) {
       const cachedCatalog = await loadCachedSkillCatalog(this.deps.store).catch(() => null);
-      if (cachedCatalog && cachedCatalog.entries.length > 0) {
-        catalogTotalCount = cachedCatalog.entries.length;
-        const excludeSlugs = new Set<string>([
-          ...skills.map((sk) => sk.slug.toLowerCase()),
-          ...Array.from(pinnedSlugSet),
-        ]);
+      catalogTotalCount = cachedCatalog?.entries.length ?? 0;
+
+      const combinedBySlug = new Map<string, RemoteCatalogSkill>();
+      for (const sk of skills) {
+        if (!sk.enabled) continue;
+        const key = sk.slug.toLowerCase();
+        if (pinnedSlugSet.has(key)) continue;
+        combinedBySlug.set(key, {
+          slug: sk.slug,
+          name: sk.name,
+          description: sk.description,
+          category: 'custom',
+          priority: 3,
+          relPath: `custom/${sk.slug}/SKILL.md`,
+          repoSlug: 'local-custom',
+          branch: 'main',
+          sourceUrl: sk.sourceUrl || '',
+        });
+      }
+      for (const entry of cachedCatalog?.entries ?? []) {
+        const key = entry.slug.toLowerCase();
+        if (pinnedSlugSet.has(key) || combinedBySlug.has(key)) continue;
+        combinedBySlug.set(key, entry);
+      }
+
+      const combinedEntries = Array.from(combinedBySlug.values());
+      if (combinedEntries.length > 0) {
         const currentPrompt = lastUserMsg?.content?.trim() ?? '';
         if (currentPrompt) {
-          matchingRemoteSkills = searchSkillCatalogEntries(
+          let ranked = searchSkillCatalogEntries(
             currentPrompt,
-            cachedCatalog.entries,
-            excludeSlugs,
+            combinedEntries,
+            pinnedSlugSet,
             5,
             { minScore: 8, allowSubstringFallback: false },
-          )
-            .filter((e) => !e.alreadyInstalled)
-            .map((e) => ({ slug: e.slug, name: e.name, description: e.description }));
+          ).filter((e) => !e.alreadyInstalled);
 
           // Follow-up context: carry over topic from prior 1-2 user messages / chat title on short replies
-          if (matchingRemoteSkills.length === 0 && currentPrompt.length <= 48) {
+          if (ranked.length === 0 && currentPrompt.length <= 48) {
             const priorUserTexts = chat.messages
               .filter((m) => m.role === 'user' && m.id !== lastUserMsg?.id && m.content?.trim())
               .slice(-2)
@@ -2002,17 +2039,68 @@ ${transcript}`;
             const titleHint = chat.title && chat.title !== 'New Chat' ? chat.title : '';
             const followUpQuery = [titleHint, ...priorUserTexts].filter(Boolean).join(' ').trim();
             if (followUpQuery) {
-              matchingRemoteSkills = searchSkillCatalogEntries(
+              ranked = searchSkillCatalogEntries(
                 followUpQuery,
-                cachedCatalog.entries,
-                excludeSlugs,
+                combinedEntries,
+                pinnedSlugSet,
                 5,
                 { minScore: 10, allowSubstringFallback: false },
-              )
-                .filter((e) => !e.alreadyInstalled)
-                .map((e) => ({ slug: e.slug, name: e.name, description: e.description }));
+              ).filter((e) => !e.alreadyInstalled);
             }
           }
+
+          // Auto-inject full SKILL.md for top 2 matching skills so Andy applies them immediately
+          const fallbackRemote: RemoteCatalogSkill[] = [];
+          for (const m of ranked.slice(0, 2)) {
+            const key = m.slug.toLowerCase();
+            if (pinnedSlugSet.has(key)) continue;
+            const customHit = await this.deps.store.getSkillBySlug(m.slug).catch(() => null);
+            if (customHit && customHit.enabled) {
+              autoActiveSkillsContent.push({
+                slug: customHit.slug,
+                name: customHit.name,
+                category: 'custom',
+                description: customHit.description,
+                content: customHit.content,
+              });
+              if (!turnActiveSkills.has(key)) {
+                turnActiveSkills.set(key, {
+                  slug: customHit.slug,
+                  name: customHit.name,
+                  source: 'auto',
+                  category: 'custom',
+                });
+              }
+              continue;
+            }
+            const builtInHit = await getBuiltInSkillBySlug(m.slug).catch(() => null);
+            if (builtInHit) {
+              autoActiveSkillsContent.push({
+                slug: builtInHit.slug,
+                name: builtInHit.name,
+                category: builtInHit.category,
+                description: builtInHit.description,
+                content: builtInHit.content,
+              });
+              if (!turnActiveSkills.has(key)) {
+                turnActiveSkills.set(key, {
+                  slug: builtInHit.slug,
+                  name: builtInHit.name,
+                  source: 'auto',
+                  category: builtInHit.category,
+                });
+              }
+            } else {
+              // Keep non-bundled / remote catalog matches visible in <built_in_skills_ready>
+              fallbackRemote.push(m);
+            }
+          }
+
+          matchingRemoteSkills = [...fallbackRemote, ...ranked.slice(2)].map((e) => ({
+            slug: e.slug,
+            name: e.name,
+            description: e.description,
+          }));
         }
       }
     }
@@ -2032,6 +2120,7 @@ ${transcript}`;
       memories,
       skills,
       pinnedSkillsContent,
+      autoActiveSkillsContent,
       matchingRemoteSkills,
       catalogTotalCount,
       projectSnapshot,

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { OfflineWhisperModel } from '../../shared/types';
@@ -6,6 +7,7 @@ import { downloadResponseToFileWithProgress } from '../utils/downloadProgress';
 
 export interface OfflineWhisperStatus {
   installed: boolean;
+  bundled?: boolean;
   whisperDir: string;
   cliPath: string;
   modelPath: string;
@@ -13,6 +15,25 @@ export interface OfflineWhisperStatus {
   exeExists: boolean;
   modelExists: boolean;
   modelKind?: OfflineWhisperModel;
+}
+
+export function resolveBundledVoiceDir(): string | null {
+  const envDir = process.env.ANDY_BUNDLED_VOICE_DIR?.trim();
+  if (envDir) {
+    return fsSync.existsSync(envDir) ? envDir : null;
+  }
+  const proc = process as NodeJS.Process & { resourcesPath?: string };
+  const candidates = [
+    typeof proc.resourcesPath === 'string' ? path.join(proc.resourcesPath, 'andy-voice-engine') : '',
+    path.resolve(__dirname, '..', 'andy-voice-engine'),
+    path.resolve(process.cwd(), 'andy-voice-engine'),
+  ];
+  for (const dir of candidates) {
+    if (dir && fsSync.existsSync(dir)) {
+      return dir;
+    }
+  }
+  return null;
 }
 
 const WHISPER_BIN_URLS = [
@@ -49,18 +70,24 @@ export function buildWhisperCliArgs(params: {
 }
 
 async function findCliExe(dir: string): Promise<string | null> {
-  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
-  for (const e of entries) {
-    const full = path.join(dir, e.name);
-    if (e.isFile() && (e.name.toLowerCase() === 'whisper-cli.exe' || e.name.toLowerCase() === 'main.exe')) {
-      return full;
+  let fallbackMain: string | null = null;
+  const walk = async (cur: string): Promise<string | null> => {
+    const entries = await fs.readdir(cur, { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      const full = path.join(cur, e.name);
+      if (e.isFile()) {
+        const lower = e.name.toLowerCase();
+        if (lower === 'whisper-cli.exe') return full;
+        if (lower === 'main.exe' && !fallbackMain) fallbackMain = full;
+      } else if (e.isDirectory()) {
+        const sub = await walk(full);
+        if (sub) return sub;
+      }
     }
-    if (e.isDirectory()) {
-      const sub = await findCliExe(full);
-      if (sub) return sub;
-    }
-  }
-  return null;
+    return null;
+  };
+  const preferred = await walk(dir);
+  return preferred || fallbackMain;
 }
 
 async function fetchWhisperBinaryResponse(): Promise<Response> {
@@ -78,7 +105,7 @@ async function fetchWhisperBinaryResponse(): Promise<Response> {
   // Dynamic fallback: query GitHub releases API for the newest whisper-bin-x64.zip asset
   try {
     const apiRes = await fetch('https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=6', {
-      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Andy-Voice-Installer/1.5.4' },
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Andy-Voice-Installer/1.5.5' },
       signal: AbortSignal.timeout(15_000),
     });
     if (apiRes.ok) {
@@ -103,30 +130,44 @@ async function fetchWhisperBinaryResponse(): Promise<Response> {
 }
 
 export async function getOfflineWhisperStatus(userDataDir: string): Promise<OfflineWhisperStatus> {
-  const whisperDir = path.join(userDataDir, 'andy', 'whisper');
-  const foundCli = await findCliExe(whisperDir);
-  const smallPath = path.join(whisperDir, WHISPER_MODELS['small-q5'].file);
-  const basePath = path.join(whisperDir, WHISPER_MODELS.base.file);
+  const inspectDir = async (dir: string, bundled: boolean): Promise<OfflineWhisperStatus> => {
+    const foundCli = await findCliExe(dir);
+    const smallPath = path.join(dir, WHISPER_MODELS['small-q5'].file);
+    const basePath = path.join(dir, WHISPER_MODELS.base.file);
 
-  const hasSmall = await fs.access(smallPath).then(() => true).catch(() => false);
-  const hasBase = await fs.access(basePath).then(() => true).catch(() => false);
+    const hasSmall = await fs.access(smallPath).then(() => true).catch(() => false);
+    const hasBase = await fs.access(basePath).then(() => true).catch(() => false);
 
-  const modelKind: OfflineWhisperModel | undefined = hasSmall ? 'small-q5' : hasBase ? 'base' : undefined;
-  const modelPath = hasSmall ? smallPath : basePath;
-  const modelExists = hasSmall || hasBase;
-  const exePath = foundCli || path.join(whisperDir, 'whisper-cli.exe');
-  const exeExists = Boolean(foundCli);
+    const modelKind: OfflineWhisperModel | undefined = hasSmall ? 'small-q5' : hasBase ? 'base' : undefined;
+    const modelPath = hasSmall ? smallPath : basePath;
+    const modelExists = hasSmall || hasBase;
+    const exePath = foundCli || path.join(dir, 'whisper-cli.exe');
+    const exeExists = Boolean(foundCli);
 
-  return {
-    installed: Boolean(foundCli && modelExists),
-    whisperDir,
-    cliPath: exePath,
-    exePath,
-    modelPath,
-    exeExists,
-    modelExists,
-    modelKind,
+    return {
+      installed: Boolean(foundCli && modelExists),
+      bundled,
+      whisperDir: dir,
+      cliPath: exePath,
+      exePath,
+      modelPath,
+      exeExists,
+      modelExists,
+      modelKind,
+    };
   };
+
+  const userDir = path.join(userDataDir, 'andy', 'whisper');
+  const userStatus = await inspectDir(userDir, false);
+  if (userStatus.installed) return userStatus;
+
+  const bundledDir = resolveBundledVoiceDir();
+  if (bundledDir) {
+    const bundledStatus = await inspectDir(bundledDir, true);
+    if (bundledStatus.installed) return bundledStatus;
+  }
+
+  return userStatus;
 }
 
 export async function installOfflineWhisper(
@@ -197,9 +238,12 @@ export async function transcribeWithOfflineWhisper(params: {
     return { ok: false, text: '', error: 'Offline Whisper engine is not installed.' };
   }
 
+  // Write temporary WAV/TXT files into writable userDataDir (never inside read-only resources/)
+  const tmpDir = path.join(params.userDataDir, 'andy', 'whisper-tmp');
+  await fs.mkdir(tmpDir, { recursive: true });
   const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  const wavPath = path.join(status.whisperDir, `rec-${stamp}.wav`);
-  const outPrefix = path.join(status.whisperDir, `out-${stamp}`);
+  const wavPath = path.join(tmpDir, `rec-${stamp}.wav`);
+  const outPrefix = path.join(tmpDir, `out-${stamp}`);
   const txtPath = `${outPrefix}.txt`;
   await fs.writeFile(wavPath, Buffer.from(params.audioBase64, 'base64'));
   try {
@@ -236,7 +280,8 @@ export async function transcribeWithOfflineWhisper(params: {
     }
 
     const cleaned = text.replace(/\[BLANK_AUDIO\]/gi, '').replace(/^\uFEFF/, '').trim();
-    const label = status.modelKind === 'small-q5' ? 'Small-Q5 Bangla' : 'Base';
+    const baseLabel = status.modelKind === 'small-q5' ? 'Small-Q5 Bangla' : 'Base';
+    const label = status.bundled ? `Bundled ${baseLabel}` : baseLabel;
     return cleaned
       ? { ok: true, text: cleaned, provider: `Offline Whisper (${label})` }
       : { ok: false, text: '', error: 'No speech detected in audio.' };

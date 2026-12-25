@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { UpdateCheckResult, UpdateStatus } from '../../shared/types';
-import { downloadResponseWithProgress } from '../utils/downloadProgress';
+import { downloadResponseToFileWithProgress } from '../utils/downloadProgress';
 
 const APP_REPO = 'prantosarker222/Andy';
 const RELEASES_URL = `https://github.com/${APP_REPO}/releases`;
@@ -397,16 +397,26 @@ export class AutoUpdaterService {
     });
     this.deps.onProgress({ percent: 0, status: 'Connecting to GitHub...' });
 
+    let tmpPath = '';
     try {
-      const res = await fetch(downloadUrl, { signal: AbortSignal.timeout(180_000) });
+      const res = await fetch(downloadUrl, { signal: AbortSignal.timeout(900_000) });
       if (!res.ok || !res.body) {
         throw new Error(`Download failed (HTTP ${res.status})`);
       }
       const dlLabel = path.basename(new URL(downloadUrl).pathname) || 'Andy-Setup.exe';
-      const { buffer: buf } = await downloadResponseWithProgress({
+      const cacheDir = this.getUpdateCacheDir();
+      await fs.mkdir(cacheDir, { recursive: true });
+      const safeVer = versionLabel.replace(/[^a-zA-Z0-9._-]/g, '');
+      const destPath = path.join(cacheDir, `Andy-Setup-${safeVer}.exe`);
+      tmpPath = `${destPath}.part`;
+      await fs.rm(tmpPath, { force: true }).catch(() => {});
+
+      const { bytesWritten } = await downloadResponseToFileWithProgress({
         response: res,
+        destPath: tmpPath,
         label: dlLabel,
         intervalMs: 1000,
+        idleTimeoutMs: 60_000,
         onProgress: (snap) => {
           const pct = snap.percent >= 0 ? Math.min(99, snap.percent) : 50;
           this.setStatus({ phase: 'downloading', progressPercent: pct, progressStatus: snap.barLine });
@@ -414,30 +424,33 @@ export class AutoUpdaterService {
         },
       });
 
-      if (buf.byteLength < MIN_INSTALLER_BYTES) {
+      if (bytesWritten < MIN_INSTALLER_BYTES) {
         throw new Error('Downloaded installer looks incomplete.');
       }
 
       if (expectedSha256?.trim()) {
         this.deps.onProgress({ percent: 95, status: 'Verifying SHA-256 checksum...' });
-        const actualSha = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
+        const actualSha = await new Promise<string>((resolve, reject) => {
+          const hash = crypto.createHash('sha256');
+          const stream = fsSync.createReadStream(tmpPath);
+          stream.on('data', (chunk) => hash.update(chunk));
+          stream.on('error', reject);
+          stream.on('end', () => resolve(hash.digest('hex').toLowerCase()));
+        });
         const wantSha = expectedSha256.replace(/^sha256:/i, '').trim().toLowerCase();
         if (actualSha !== wantSha) {
           throw new Error(`SHA-256 verification failed! Expected ${wantSha.slice(0, 12)}..., got ${actualSha.slice(0, 12)}...`);
         }
       }
 
-      const cacheDir = this.getUpdateCacheDir();
-      await fs.mkdir(cacheDir, { recursive: true });
       const oldEntries = await fs.readdir(cacheDir).catch(() => []);
       for (const name of oldEntries) {
         if (/^Andy-Setup-.*\.exe$/i.test(name)) {
           await fs.unlink(path.join(cacheDir, name)).catch(() => {});
         }
       }
-      const safeVer = versionLabel.replace(/[^a-zA-Z0-9._-]/g, '');
-      const destPath = path.join(cacheDir, `Andy-Setup-${safeVer}.exe`);
-      await fs.writeFile(destPath, buf);
+      await fs.rename(tmpPath, destPath);
+      tmpPath = '';
 
       this.setStatus({
         phase: 'downloaded',
@@ -455,6 +468,9 @@ export class AutoUpdaterService {
       );
       return { ok: true, filePath: destPath };
     } catch (err) {
+      if (tmpPath) {
+        await fs.rm(tmpPath, { force: true }).catch(() => {});
+      }
       const error = err instanceof Error ? err.message : String(err);
       this.setStatus({ phase: 'error', error, progressStatus: undefined });
       return { ok: false, error };

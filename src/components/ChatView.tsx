@@ -494,6 +494,13 @@ const AssistantBubble: React.FC<{
         >
           {message.activeSkills.map((sk) => {
             const isPinned = sk.source === 'pinned';
+            const isAuto = sk.source === 'auto';
+            const labelSuffix = isPinned ? ' (Pinned)' : isAuto ? ' (Auto)' : '';
+            const titleText = isPinned
+              ? `Pinned skill: ${sk.slug} — click to open Skills`
+              : isAuto
+                ? `Auto-activated Skill-First guide: ${sk.slug} — click to open Skills`
+                : `Skill read during this turn: ${sk.slug} — click to open Skills`;
             return (
               <button
                 key={`${sk.source}-${sk.slug}`}
@@ -502,7 +509,7 @@ const AssistantBubble: React.FC<{
                   setDrawerTab('skills');
                   setShowDrawer(true);
                 }}
-                title={`${isPinned ? 'Pinned skill' : 'Skill read during this turn'}: ${sk.slug} — click to open Skills`}
+                title={titleText}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -513,14 +520,14 @@ const AssistantBubble: React.FC<{
                   fontWeight: 500,
                   cursor: 'pointer',
                   border: `1px solid ${isPinned ? 'rgba(139,92,246,0.45)' : 'rgba(45,212,191,0.4)'}`,
-                  background: isPinned ? 'rgba(139,92,246,0.12)' : 'rgba(45,212,191,0.1)',
+                  background: isPinned ? 'rgba(139,92,246,0.12)' : isAuto ? 'rgba(45,212,191,0.12)' : 'rgba(34,197,94,0.1)',
                   color: isPinned ? 'var(--violet)' : 'var(--teal)',
                 }}
               >
                 {isPinned ? <Pin size={10} /> : <Sparkles size={10} />}
                 <span>
                   Skill Active: <strong>{sk.name}</strong>
-                  {isPinned ? ' (Pinned)' : ''}
+                  {labelSuffix}
                 </span>
               </button>
             );
