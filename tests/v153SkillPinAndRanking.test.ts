@@ -241,7 +241,7 @@ describe('v1.5.3 Smart Skill Ranking & Pin to Chat', () => {
     await fs.writeFile(
       cachePath,
       JSON.stringify({
-        cacheVersion: 2,
+        cacheVersion: 3,
         repoSlug: 'prantosarker222/Andy',
         branch: 'main',
         syncedAt: Date.now(),

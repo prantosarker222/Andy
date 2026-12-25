@@ -488,7 +488,7 @@ export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
   {
     name: 'read_skill',
     description:
-      'Read the full SKILL.md instructions of ANY custom skill OR any of the 3,399 built-in pre-installed skills instantly by slug or name.',
+      'Read the full SKILL.md instructions of ANY custom skill OR any of Andy\'s curated built-in pre-installed skills instantly by slug or name.',
     parameters: {
       type: 'object',
       properties: { slug: { type: 'string' } },
@@ -1269,7 +1269,7 @@ function buildSystemPrompt(params: {
 
   const autoActiveSkillsBlock =
     params.autoActiveSkillsContent && params.autoActiveSkillsContent.length > 0
-      ? `\n<auto_active_skills count="${params.autoActiveSkillsContent.length}">\nMANDATORY SKILL-FIRST EXECUTION: These specialized skills from Andy's built-in 3,399-skill pack were automatically activated for this task. You MUST apply their workflows, checklists, and standards directly while solving the user's request:\n${params.autoActiveSkillsContent
+      ? `\n<auto_active_skills count="${params.autoActiveSkillsContent.length}">\nMANDATORY SKILL-FIRST EXECUTION: These specialized skills from Andy's curated built-in skill pack were automatically activated for this task. You MUST apply their workflows, checklists, and standards directly while solving the user's request:\n${params.autoActiveSkillsContent
           .map((s) => `### ${s.name} (${s.slug})\n${s.content.slice(0, 3500)}`)
           .join('\n\n')}\n</auto_active_skills>`
       : '';
@@ -1322,7 +1322,7 @@ ${modeBlock}
 - Available capabilities: clarifying questions (\`ask_user\`), live Chromium browsing (\`web_search\`, \`browse_url\`, \`browser_interact\`), Windows native desktop control (\`list_desktop_windows\`, \`desktop_action\`), site monitoring, scheduled automations (interval, cron, one-shot), GitHub tools, subagents, parallel swarm (\`run_swarm\`), background tasks (\`run_background_command\`, \`list_background_tasks\`, \`get_background_task_output\`, \`send_task_input\`, \`kill_background_task\`), multimodal reader (\`read_media_file\` for PDF/DOCX/PPTX/XLSX/CSV/TSV/Audio/Video), artifacts, interactive inline \`\`\`widget\`\`\` HTML/JS UI blocks, \`\`\`mermaid\`\`\` (\`flowchart\` & \`sequenceDiagram\`), Windows installs, PowerShell (\`run_command\`), and file editing.
 - LONG-RUNNING COMMAND RULE: Actively running commands are NOT killed at 90s. If a command returns \`[Still Running — moved to Background Task bg_xxxx]\`, it has NOT failed — do NOT restart it! Poll \`get_background_task_output(taskId="...")\` (or \`list_background_tasks\`) until it completes, then inspect its actual exit code.
 - POWERSHELL 5.1 TIP: Avoid brittle nested-quote regex one-liners in \`run_command\`; for HTML/JSON/text parsing, write a clean temporary \`.mjs\` or \`.py\` script via \`write_file\`, run it, and delete it when done (or use \`browse_url\` / \`read_file\`).
-- SKILL-FIRST RULE: Every real work task MUST leverage Andy's built-in 3,399 skills. Follow all instructions in <pinned_skills> and <auto_active_skills> strictly. If a subtask spans another domain not covered by loaded skills, call \`search_github_skill_catalog(query)\` + \`read_skill(slug)\` BEFORE executing.
+- SKILL-FIRST RULE: Every real work task MUST leverage Andy's curated built-in skills. Follow all instructions in <pinned_skills> and <auto_active_skills> strictly. If a subtask spans another domain not covered by loaded skills, call \`search_github_skill_catalog(query)\` + \`read_skill(slug)\` BEFORE executing.
 ${autoLearnNote}
 ${reasoningInstruction}
 - Report only exact URLs, file paths, artifacts, and command outputs you directly observed.${projectRulesBlock}${crossChatBlock}${projectBlock}${modelsBlock}${memoryBlock}${skillsBlock}${pinnedSkillsBlock}${autoActiveSkillsBlock}${remoteSkillsBlock}`;
@@ -1981,7 +1981,7 @@ ${transcript}`;
       }
     }
 
-    // Skill-First Auto-Activation: combine enabled custom skills (priority 3) + built-in 3,399 catalog
+    // Skill-First Auto-Activation: combine enabled custom skills (priority 3) + curated built-in catalog
     // and automatically load the top 2 matching skills' full SKILL.md directly into <auto_active_skills>.
     const autoActiveSkillsContent: Array<{
       slug: string;

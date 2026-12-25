@@ -28,13 +28,14 @@ afterEach(async () => {
   }
 });
 
-describe('v1.5.2 First-Class Pre-Installed Built-in Skills (3,399 Ready Offline)', () => {
-  it('browses, filters by category & Bangla query, and paginates all 3,399 built-in skills cleanly', async () => {
+describe('v1.5.2 First-Class Pre-Installed Built-in Skills (Curated Pack Ready Offline)', () => {
+  it('browses, filters by category & Bangla query, and paginates curated built-in skills cleanly', async () => {
     process.env.ANDY_BUNDLED_SKILLS_DIR = path.resolve(process.cwd(), 'andy-skills-backup');
 
     const page1 = await listBuiltInSkillsPage({ offset: 0, limit: 25 });
-    expect(page1.total).toBe(3399);
-    expect(page1.filteredTotal).toBe(3399);
+    expect(page1.total).toBeGreaterThanOrEqual(400);
+    expect(page1.total).toBeLessThanOrEqual(620);
+    expect(page1.filteredTotal).toBe(page1.total);
     expect(page1.items.length).toBe(25);
     expect(page1.categories.length).toBeGreaterThan(5);
 
@@ -43,7 +44,7 @@ describe('v1.5.2 First-Class Pre-Installed Built-in Skills (3,399 Ready Offline)
     expect(page2.items[0].slug).not.toBe(page1.items[0].slug);
 
     const designCat = await listBuiltInSkillsPage({ category: 'design-ui', limit: 20 });
-    expect(designCat.filteredTotal).toBeGreaterThan(100);
+    expect(designCat.filteredTotal).toBeGreaterThanOrEqual(40);
     expect(designCat.items.every((i) => i.category === 'design-ui')).toBe(true);
 
     const bnSearch = await listBuiltInSkillsPage({ query: 'ডিজাইন', limit: 10 });

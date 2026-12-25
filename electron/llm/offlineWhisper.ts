@@ -103,7 +103,7 @@ async function fetchWhisperBinaryResponse(): Promise<Response> {
   // Dynamic fallback: query GitHub releases API for the newest whisper-bin-x64.zip asset
   try {
     const apiRes = await fetch('https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=6', {
-      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Andy-Voice-Installer/1.6.1' },
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Andy-Voice-Installer/1.6.2' },
       signal: AbortSignal.timeout(15_000),
     });
     if (apiRes.ok) {

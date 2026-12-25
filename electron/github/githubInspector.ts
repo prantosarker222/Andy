@@ -69,7 +69,7 @@ export function parseGitHubUrl(input: string): ParsedGitHubTarget {
 function ghHeaders(pat?: string): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/vnd.github+json',
-    'User-Agent': 'Andy-Agent/1.6.1',
+    'User-Agent': 'Andy-Agent/1.6.2',
   };
   if (pat?.trim()) {
     headers.Authorization = `Bearer ${pat.trim()}`;

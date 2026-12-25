@@ -182,7 +182,7 @@ export const AssistantDrawer: React.FC<{ width?: number; isOverlay?: boolean }> 
     };
   }, []);
 
-  // Skills state (Built-in 3,399+ pack + Custom/GitHub skills)
+  // Skills state (Curated built-in pack + Custom/GitHub skills)
   const [ghUrl, setGhUrl] = useState('');
   const [showGhImport, setShowGhImport] = useState(false);
   const [importingGh, setImportingGh] = useState(false);
@@ -222,7 +222,7 @@ export const AssistantDrawer: React.FC<{ width?: number; isOverlay?: boolean }> 
     }
   };
 
-  // Immediately hydrate all 3,399 built-in skills whenever the Skills tab opens or filters change
+  // Immediately hydrate curated built-in skills whenever the Skills tab opens or filters change
   useEffect(() => {
     if (drawerTab !== 'skills') return;
     const timer = setTimeout(() => {
@@ -1063,7 +1063,7 @@ export const AssistantDrawer: React.FC<{ width?: number; isOverlay?: boolean }> 
                   }}
                 >
                   <CheckCircle2 size={10} style={{ marginRight: 3 }} />
-                  {builtInTotal > 0 ? builtInTotal.toLocaleString() : '3,399'} Built-in Active
+                  {builtInTotal > 0 ? `${builtInTotal.toLocaleString()} Built-in Active` : 'Built-in Skills Active'}
                 </span>
                 <span className="badge" style={{ fontSize: 10.5 }}>
                   {skills.length} Custom
@@ -1192,7 +1192,11 @@ export const AssistantDrawer: React.FC<{ width?: number; isOverlay?: boolean }> 
               <input
                 className="input"
                 style={{ width: '100%', height: 30, fontSize: 11.5, paddingLeft: 26, paddingRight: skillQuery ? 24 : 8 }}
-                placeholder="Search 3,399 built-in & custom skills (বাংলা / English)..."
+                placeholder={
+                  builtInTotal > 0
+                    ? `Search ${builtInTotal.toLocaleString()} curated built-in & custom skills (বাংলা / English)...`
+                    : 'Search built-in & custom skills (বাংলা / English)...'
+                }
                 value={skillQuery}
                 onChange={(e) => setSkillQuery(e.target.value)}
               />
@@ -1463,7 +1467,7 @@ export const AssistantDrawer: React.FC<{ width?: number; isOverlay?: boolean }> 
               </div>
             )}
 
-            {/* Built-in 3,399 skills directly visible & ready offline */}
+            {/* Curated built-in skills directly visible & ready offline */}
             {skillCategory !== 'custom' && (
               <>
                 {builtInItems.map((item) => (

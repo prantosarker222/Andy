@@ -135,14 +135,15 @@ describe('v1.4.0 Built-in Unified Skill Pack (Offline, Zero PAT, Single Repo)', 
     expect(saved.skillsCatalogRepo).toBe('prantosarker222/Andy');
   });
 
-  it('verifies the real bundled repository pack has 3,399 readable skills', async () => {
+  it('verifies the real bundled repository pack has curated readable skills', async () => {
     delete process.env.ANDY_BUNDLED_SKILLS_DIR;
     const repoBackupDir = path.resolve(process.cwd(), 'andy-skills-backup');
     process.env.ANDY_BUNDLED_SKILLS_DIR = repoBackupDir;
 
     const catalogRaw = await fs.readFile(path.join(repoBackupDir, 'catalog.json'), 'utf8');
     const entries = JSON.parse(catalogRaw) as Array<{ slug: string; relPath: string; repoSlug: string }>;
-    expect(entries.length).toBe(3399);
+    expect(entries.length).toBeGreaterThanOrEqual(400);
+    expect(entries.length).toBeLessThanOrEqual(620);
     expect(entries[0].repoSlug).toBe('prantosarker222/Andy');
 
     const sampleText = readSkillFromBundledPack(entries[0].slug, entries[0].relPath);

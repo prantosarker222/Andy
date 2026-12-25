@@ -9,7 +9,7 @@ import { isDiscoverableSkillFile, parseSkillFrontmatter } from './githubInspecto
 const DEFAULT_CATALOG_REPO = 'prantosarker222/Andy';
 const CATALOG_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const CATALOG_CACHE_FILENAME = 'skills-catalog-cache.json';
-const CATALOG_CACHE_VERSION = 2;
+const CATALOG_CACHE_VERSION = 3;
 
 const BANGLA_KEYWORD_EXPANSION: Array<{ match: RegExp; english: string[] }> = [
   { match: /ডিজাইন|ইউআই|ইউএক্স|ল্যান্ডিং|সুন্দর|ওয়েব|ওয়েব|থিম/i, english: ['design', 'ui', 'ux', 'landing', 'frontend', 'css', 'tailwind'] },
@@ -85,7 +85,7 @@ function cleanRepoSlug(raw: string): string {
 function ghHeaders(pat?: string, accept = 'application/vnd.github+json'): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: accept,
-    'User-Agent': 'Andy-Skill-Catalog/1.6.1',
+    'User-Agent': 'Andy-Skill-Catalog/1.6.2',
   };
   if (pat?.trim()) {
     headers.Authorization = `Bearer ${pat.trim()}`;
@@ -258,7 +258,7 @@ export async function loadCachedSkillCatalog(store: AnddyStore): Promise<Catalog
     // Fall through to bundled catalog
   }
 
-  // Always fall back to the built-in 3,399-skill pack so chat auto-discovery works offline from message #1
+  // Always fall back to the curated built-in skill pack so chat auto-discovery works offline from message #1
   const bundled = await loadBundledSkillCatalog();
   if (bundled.length > 0) {
     return {
@@ -322,7 +322,7 @@ function mergeCatalogEntries(base: RemoteCatalogSkill[], overlay: RemoteCatalogS
 
 /**
  * Syncs the skill catalog index.
- * - For the default repo (`prantosarker222/Andy`), serves the **built-in 3,399-skill pack**
+ * - For the default repo (`prantosarker222/Andy`), serves the **curated built-in skill pack**
  *   instantly offline with zero GitHub PAT required, and merges any remote updates when `force=true`.
  * - For custom GitHub repos, prefers `andy-skills-backup/catalog.json`, then `catalog.json`,
  *   then `skills.json`, and falls back to scanning the GitHub Git Tree API (`?recursive=1`).
@@ -513,7 +513,7 @@ export async function syncRemoteSkillCatalog(params: {
       entries = Array.from(bySlug.values());
     }
 
-    // When syncing default repo, merge remote entries on top of bundled 3,399 pack
+    // When syncing default repo, merge remote entries on top of bundled curated pack
     const finalEntries = isDefaultRepo && bundledEntries.length > 0
       ? mergeCatalogEntries(bundledEntries, entries)
       : entries;
@@ -583,7 +583,7 @@ export async function syncRemoteSkillCatalog(params: {
 }
 
 /**
- * Smart weighted search across 3,399+ catalog skills.
+ * Smart weighted search across curated catalog skills.
  * - Filters English & Bangla filler/stop-words so casual chat/greetings don't trigger noise.
  * - Uses word-boundary & multi-word phrase matching (no false substring hits like "ai" in "email").
  * - Includes Bangla -> English domain keyword expansion and multi-token coverage bonuses.
