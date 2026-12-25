@@ -570,7 +570,7 @@ export class AnddyStore {
             ? parsed.clarificationPolicy
             : 'when_ambiguous',
         maxCommandRetries:
-          typeof parsed.maxCommandRetries === 'number' && parsed.maxCommandRetries >= 0 && parsed.maxCommandRetries <= 5
+          typeof parsed.maxCommandRetries === 'number' && parsed.maxCommandRetries >= 0 && parsed.maxCommandRetries <= 10
             ? Math.round(parsed.maxCommandRetries)
             : 3,
         commandTimeoutSec:

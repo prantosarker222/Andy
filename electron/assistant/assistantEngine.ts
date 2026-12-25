@@ -1321,6 +1321,7 @@ ${modeBlock}
   3. CLEANUP & VERIFY: Remove temporary files and run relevant checks via \`run_command\` before finishing an implementation task.
 - Available capabilities: clarifying questions (\`ask_user\`), live Chromium browsing (\`web_search\`, \`browse_url\`, \`browser_interact\`), Windows native desktop control (\`list_desktop_windows\`, \`desktop_action\`), site monitoring, scheduled automations (interval, cron, one-shot), GitHub tools, subagents, parallel swarm (\`run_swarm\`), background tasks (\`run_background_command\`, \`list_background_tasks\`, \`get_background_task_output\`, \`send_task_input\`, \`kill_background_task\`), multimodal reader (\`read_media_file\` for PDF/DOCX/PPTX/XLSX/CSV/TSV/Audio/Video), artifacts, interactive inline \`\`\`widget\`\`\` HTML/JS UI blocks, \`\`\`mermaid\`\`\` (\`flowchart\` & \`sequenceDiagram\`), Windows installs, PowerShell (\`run_command\`), and file editing.
 - LONG-RUNNING COMMAND RULE: Actively running commands are NOT killed at 90s. If a command returns \`[Still Running — moved to Background Task bg_xxxx]\`, it has NOT failed — do NOT restart it! Poll \`get_background_task_output(taskId="...")\` (or \`list_background_tasks\`) until it completes, then inspect its actual exit code.
+- POWERSHELL 5.1 TIP: Avoid brittle nested-quote regex one-liners in \`run_command\`; for HTML/JSON/text parsing, write a clean temporary \`.mjs\` or \`.py\` script via \`write_file\`, run it, and delete it when done (or use \`browse_url\` / \`read_file\`).
 - SKILL-FIRST RULE: Every real work task MUST leverage Andy's built-in 3,399 skills. Follow all instructions in <pinned_skills> and <auto_active_skills> strictly. If a subtask spans another domain not covered by loaded skills, call \`search_github_skill_catalog(query)\` + \`read_skill(slug)\` BEFORE executing.
 ${autoLearnNote}
 ${reasoningInstruction}
@@ -2177,7 +2178,9 @@ ${transcript}`;
 
     const maxSteps = mode === 'goal' ? 80 : 45;
     let consecutiveNudges = 0;
-    let commandFailuresInTurn = 0;
+    let consecutiveCommandFailures = 0;
+    let lastFailedCmdNorm = '';
+    let sameCommandFailures = 0;
     let planArtifactCreatedInTurn: string | undefined;
     let askedClarificationInTurn = false;
     let checkpointSavedInTurn = false;
@@ -2671,38 +2674,73 @@ ${transcript}`;
             activity.result = err instanceof Error ? err.message : String(err);
           }
 
-          if (tc.name === 'run_command' && activity.status === 'error') {
-            commandFailuresInTurn += 1;
-            batchFailures.push({
-              cmd: String(tc.arguments?.command ?? '').slice(0, 140),
-              excerpt: (activity.result || 'Command failed').slice(-600),
-            });
+          if (tc.name === 'run_command') {
+            if (activity.status === 'completed') {
+              consecutiveCommandFailures = 0;
+              lastFailedCmdNorm = '';
+              sameCommandFailures = 0;
+            } else if (activity.status === 'error') {
+              consecutiveCommandFailures += 1;
+              const rawCmd = String(tc.arguments?.command ?? '');
+              const normCmd = rawCmd.trim().replace(/\s+/g, ' ').toLowerCase();
+              if (normCmd && normCmd === lastFailedCmdNorm) {
+                sameCommandFailures += 1;
+              } else {
+                lastFailedCmdNorm = normCmd;
+                sameCommandFailures = 1;
+              }
+              batchFailures.push({
+                cmd: rawCmd.slice(0, 140),
+                excerpt: (activity.result || 'Command failed').slice(-600),
+              });
+            }
+          } else if (
+            activity.status === 'completed' &&
+            tc.name !== 'update_focus' &&
+            tc.name !== 'update_steps'
+          ) {
+            consecutiveCommandFailures = 0;
+            lastFailedCmdNorm = '';
+            sameCommandFailures = 0;
           }
 
           this.deps.emit({ type: 'tool_result', chatId: chat.id, messageId: assistantMsg.id, tool: activity });
         }
 
         if (batchFailures.length > 0 && mode !== 'ask' && mode !== 'plan') {
-          const maxRetries = latestSettings.maxCommandRetries ?? 3;
-          if (commandFailuresInTurn <= maxRetries) {
-            const pendingList = (chat.steps ?? [])
-              .filter((s) => s.status !== 'done')
-              .map((s) => `- [${s.status}] ${s.title}`)
-              .join('\n');
-            const detail = batchFailures
-              .map((f, i) => `(${i + 1}) Command: \`${f.cmd}\`\nError excerpt:\n${f.excerpt}`)
-              .join('\n\n');
-            continuationTurns.push({
-              role: 'user',
-              content:
-                `Command failed (retry ${commandFailuresInTurn}/${maxRetries}). Do NOT stop and do NOT restart/re-scaffold from scratch.\n` +
-                `Diagnose the exact root cause below, fix it in-place, re-run verification, and finish all remaining steps:\n\n${detail}` +
-                (pendingList ? `\n\nRemaining steps:\n${pendingList}` : ''),
-            });
-          } else {
+          const configuredRetries = latestSettings.maxCommandRetries ?? 3;
+          if (configuredRetries === 0) {
             assistantMsg.interrupted = true;
-            assistantMsg.lastError = `Command failed after ${maxRetries} automatic retry attempt(s). Click Continue to keep going.`;
+            assistantMsg.lastError = 'Command failed (automatic retries disabled in Settings). Click Continue to keep going.';
             maxRetriesExceeded = true;
+          } else {
+            const sameCmdLimit = Math.max(3, configuredRetries);
+            const consecutiveHardLimit = Math.max(6, configuredRetries * 2);
+            if (sameCommandFailures <= sameCmdLimit && consecutiveCommandFailures < consecutiveHardLimit) {
+              const pendingList = (chat.steps ?? [])
+                .filter((s) => s.status !== 'done')
+                .map((s) => `- [${s.status}] ${s.title}`)
+                .join('\n');
+              const detail = batchFailures
+                .map((f, i) => `(${i + 1}) Command: \`${f.cmd}\`\nError excerpt:\n${f.excerpt}`)
+                .join('\n\n');
+              const needsPivot = consecutiveCommandFailures >= configuredRetries || sameCommandFailures >= 2;
+              const pivotGuidance = needsPivot
+                ? '\n\nSTRATEGY PIVOT: STOP repeating brittle PowerShell one-liners — pivot your strategy! Write a clean temporary .mjs or .py script via write_file and execute it (then remove temp files), or use built-in tools (browse_url, read_file, search_files) to extract the data cleanly and finish all remaining steps.'
+                : '';
+              continuationTurns.push({
+                role: 'user',
+                content:
+                  `Command failed (consecutive failure ${consecutiveCommandFailures}/${consecutiveHardLimit}). Do NOT stop and do NOT restart/re-scaffold from scratch.\n` +
+                  `Diagnose the exact root cause below, fix it in-place, re-run verification, and finish all remaining steps:\n\n${detail}` +
+                  pivotGuidance +
+                  (pendingList ? `\n\nRemaining steps:\n${pendingList}` : ''),
+              });
+            } else {
+              assistantMsg.interrupted = true;
+              assistantMsg.lastError = `Command failed ${consecutiveCommandFailures} consecutive time(s) without progress. Click Continue to keep going.`;
+              maxRetriesExceeded = true;
+            }
           }
         }
 
