@@ -52,8 +52,10 @@ import {
   buildPoolRosterSummary,
   buildProfileFromPoolEntry,
   estimateModelContextWindow,
+  isChatCapableProfile,
   isChatCompatibleRole,
   pickRoutedProfile,
+  resolveChatSafeProfile,
   resolveModelProfileByHint,
   selectCouncilTeam,
 } from '../llm/modelPool';
@@ -1624,6 +1626,10 @@ export class AssistantEngine {
     for (const m of chat.messages) {
       if (m.awaitingPlanApproval) m.awaitingPlanApproval = false;
     }
+    const settings = await this.deps.store.getSettings();
+    if (settings.profiles.some((p) => p.id === settings.activeProfileId)) {
+      chat.modelProfileId = settings.activeProfileId;
+    }
     chat.mode = 'agent';
     chat.messages.push({
       id: `msg_${crypto.randomUUID().slice(0, 8)}`,
@@ -1641,6 +1647,10 @@ export class AssistantEngine {
     for (const m of chat.messages) {
       if (m.interrupted) m.interrupted = false;
       if (m.awaitingClarification) m.awaitingClarification = false;
+    }
+    const settings = await this.deps.store.getSettings();
+    if (settings.profiles.some((p) => p.id === settings.activeProfileId)) {
+      chat.modelProfileId = settings.activeProfileId;
     }
     const pendingSteps = (chat.steps ?? []).filter((s) => s.status !== 'done').map((s) => `- [${s.status}] ${s.title}`);
     const stepSummary = pendingSteps.length > 0 ? `\nRemaining steps:\n${pendingSteps.join('\n')}` : '';
@@ -1750,10 +1760,7 @@ export class AssistantEngine {
       return chat;
     }
     const settings = await this.deps.store.getSettings();
-    const profile: ModelProfile =
-      settings.profiles.find((p) => p.id === chat.modelProfileId) ??
-      settings.profiles.find((p) => p.id === settings.activeProfileId) ??
-      settings.profiles[0];
+    const profile: ModelProfile = resolveChatSafeProfile(settings, chat.modelProfileId);
 
     const keepRecentCount = Math.min(8, Math.max(4, Math.floor(chat.messages.length / 2)));
     const older = chat.messages.slice(0, -keepRecentCount);
@@ -1799,10 +1806,7 @@ export class AssistantEngine {
     const source = await this.deps.store.getChat(chatId);
     if (!source) throw new Error('Chat not found.');
     const settings = await this.deps.store.getSettings();
-    const profile: ModelProfile =
-      settings.profiles.find((p) => p.id === source.modelProfileId) ??
-      settings.profiles.find((p) => p.id === settings.activeProfileId) ??
-      settings.profiles[0];
+    const profile: ModelProfile = resolveChatSafeProfile(settings, source.modelProfileId);
 
     let summary = '';
     const transcript = source.messages
@@ -1895,10 +1899,7 @@ export class AssistantEngine {
       this.deps.store.listMemories(),
       this.deps.store.listSkills(),
     ]);
-    const profile: ModelProfile =
-      settings.profiles.find((p) => p.id === chat.modelProfileId) ??
-      settings.profiles.find((p) => p.id === settings.activeProfileId) ??
-      settings.profiles[0];
+    const profile: ModelProfile = resolveChatSafeProfile(settings, chat.modelProfileId);
 
     const transcript = chat.messages
       .slice(-14)
@@ -1991,18 +1992,20 @@ ${transcript}`;
       ? await buildProjectSnapshot(settings.workingDirectory)
       : '';
     const mode: AgentMode = chat.mode ?? settings.agentMode ?? 'agent';
-    const baseProfile: ModelProfile =
-      settings.profiles.find((p) => p.id === chat.modelProfileId) ??
-      settings.profiles.find((p) => p.id === settings.activeProfileId) ??
-      settings.profiles[0];
-    const plannerProfile =
+    const baseProfile: ModelProfile = resolveChatSafeProfile(
+      settings,
+      chat.modelProfileId || settings.activeProfileId,
+    );
+    const plannerCandidate =
       mode === 'plan' && settings.plannerProfileId
         ? settings.profiles.find((p) => p.id === settings.plannerProfileId)
         : undefined;
-    const executorProfile =
+    const plannerProfile = isChatCapableProfile(plannerCandidate) ? plannerCandidate : undefined;
+    const executorCandidate =
       (mode === 'agent' || mode === 'goal') && settings.executorProfileId
         ? settings.profiles.find((p) => p.id === settings.executorProfileId)
         : undefined;
+    const executorProfile = isChatCapableProfile(executorCandidate) ? executorCandidate : undefined;
     const profile: ModelProfile = plannerProfile ?? executorProfile ?? baseProfile;
     if (plannerProfile && plannerProfile.id !== baseProfile.id) {
       const focus = `Planning with ${plannerProfile.name}...`;

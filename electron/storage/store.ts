@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { estimateCallCostUsd } from '../llm/costEstimator';
+import { classifyModelRole } from '../llm/modelPool';
 import type {
   AnddySettings,
   ChatSession,
@@ -615,7 +616,20 @@ export class AnddyStore {
           typeof parsed.checkpointLimit === 'number' && parsed.checkpointLimit >= 5 && parsed.checkpointLimit <= 50
             ? Math.round(parsed.checkpointLimit)
             : 20,
-        modelPool: Array.isArray(parsed.modelPool) ? parsed.modelPool : [],
+        modelPool: Array.isArray(parsed.modelPool)
+          ? parsed.modelPool.map((entry) => {
+              const detected = classifyModelRole(entry.id || '');
+              if (
+                detected === 'audio' ||
+                detected === 'moderation' ||
+                detected === 'image' ||
+                detected === 'embed'
+              ) {
+                return { ...entry, role: detected };
+              }
+              return entry;
+            })
+          : [],
         modelPoolSyncedAt: typeof parsed.modelPoolSyncedAt === 'number' ? parsed.modelPoolSyncedAt : undefined,
         autoRouteModels: parsed.autoRouteModels ?? true,
         multiModelChainEnabled: parsed.multiModelChainEnabled ?? true,

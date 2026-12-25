@@ -21,8 +21,9 @@ const AppShell: React.FC = () => {
   });
   const [drawerWidth, setDrawerWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem('andy_drawer_w'));
-    return saved >= 260 && saved <= 560 ? saved : 360;
+    return saved >= 260 && saved <= 920 ? saved : 360;
   });
+  const [isResizing, setIsResizing] = useState(false);
   const dragRef = useRef<{ side: 'left' | 'right'; startX: number; startW: number } | null>(null);
 
   useEffect(() => {
@@ -55,6 +56,8 @@ const AppShell: React.FC = () => {
 
   const startResize = (side: 'left' | 'right', e: React.MouseEvent) => {
     e.preventDefault();
+    setIsResizing(true);
+    document.body.style.userSelect = 'none';
     dragRef.current = {
       side,
       startX: e.clientX,
@@ -68,24 +71,30 @@ const AppShell: React.FC = () => {
         setSidebarWidth(next);
         localStorage.setItem('andy_sidebar_w', String(next));
       } else {
-        const next = Math.min(560, Math.max(260, dragRef.current.startW - dx));
+        const maxDrawer = Math.min(920, Math.max(360, window.innerWidth - 360));
+        const next = Math.min(maxDrawer, Math.max(260, dragRef.current.startW - dx));
         setDrawerWidth(next);
         localStorage.setItem('andy_drawer_w', String(next));
       }
     };
     const onUp = () => {
       dragRef.current = null;
+      setIsResizing(false);
+      document.body.style.userSelect = '';
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   const hasOverlay = (isSidebarOverlay && showSidebar) || (isDrawerOverlay && showDrawer);
 
   return (
     <div className="anddy-shell">
+      {isResizing && <div className="resize-drag-shield" aria-hidden="true" />}
       <TitleBar />
       <div className="anddy-body">
         {hasOverlay && (

@@ -2,7 +2,7 @@ export type ApiProtocol = 'openai-compatible' | 'gemini' | 'anthropic';
 
 export type ModelCapability = 'text' | 'image' | 'video' | 'vision' | 'audio';
 
-export type ModelRole = 'general' | 'reasoning' | 'coder' | 'vision' | 'fast' | 'image' | 'embed';
+export type ModelRole = 'general' | 'reasoning' | 'coder' | 'vision' | 'fast' | 'image' | 'embed' | 'audio' | 'moderation';
 
 export type ModelHealthStatus = 'unknown' | 'live' | 'rate_limited' | 'no_access' | 'error';
 

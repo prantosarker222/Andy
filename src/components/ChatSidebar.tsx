@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Archive,
@@ -607,9 +608,10 @@ export const ChatSidebar: React.FC<{ width?: number; isOverlay?: boolean }> = ({
         </div>
       )}
 
-      {/* Universal Trash Bin Modal */}
-      {showTrashModal && (
-        <div className="modal-backdrop" onClick={() => setShowTrashModal(false)}>
+      {/* Universal Trash Bin Modal (portaled so it escapes overlay sidebar stacking context) */}
+      {showTrashModal &&
+        createPortal(
+          <div className="modal-backdrop" onClick={() => setShowTrashModal(false)}>
           <div
             className="modal-card"
             style={{ width: 'min(640px, 92vw)', maxHeight: '82vh' }}
@@ -783,8 +785,9 @@ export const ChatSidebar: React.FC<{ width?: number; isOverlay?: boolean }> = ({
               )}
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
     </aside>
   );
 };

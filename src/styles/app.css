@@ -33,14 +33,29 @@
   overflow: hidden;
 }
 
+.titlebar-drag-spacer {
+  flex: 1 1 28px;
+  min-width: 28px;
+  align-self: stretch;
+  -webkit-app-region: drag;
+}
+
 .titlebar-mid {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
-  flex: 1 1 0;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
+}
+
+.titlebar button,
+.titlebar input,
+.titlebar select,
+.titlebar a,
+.titlebar .win-ctrls {
+  -webkit-app-region: no-drag;
 }
 
 .titlebar-right {
@@ -1296,7 +1311,15 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 100;
+  z-index: 200;
+}
+
+.resize-drag-shield {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  cursor: col-resize;
+  background: transparent;
 }
 
 .modal-card {

@@ -413,6 +413,7 @@ const AssistantBubble: React.FC<{
     void (async () => {
       try {
         const res = await window.anddy.voice.synthesize(message.content, {
+          provider: settings?.ttsProvider ?? 'auto',
           voice: settings?.ttsVoice,
           language: settings?.replyLanguage ?? 'auto',
         });
@@ -779,6 +780,7 @@ export const ChatView: React.FC = () => {
     void (async () => {
       try {
         const res = await window.anddy.voice.synthesize(cleanSpeech, {
+          provider: settings?.ttsProvider ?? 'auto',
           voice: settings?.ttsVoice,
           language: settings?.replyLanguage ?? 'auto',
         });

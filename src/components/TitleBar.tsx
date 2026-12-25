@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowUpCircle,
@@ -47,7 +48,9 @@ export const TitleBar: React.FC = () => {
     setShowSidebar,
     showDrawer,
     setShowDrawer,
+    showSettings,
     setShowSettings,
+    showCommandPalette,
     setActiveModelProfile,
     usePoolModel,
     syncAllModelPools,
@@ -63,6 +66,12 @@ export const TitleBar: React.FC = () => {
   const [updateError, setUpdateError] = useState<string | null>(null);
 
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (showSettings || showCommandPalette) {
+      setModelMenuOpen(false);
+    }
+  }, [showSettings, showCommandPalette]);
   const [modelMenuPos, setModelMenuPos] = useState<{ top: number; left: number; width: number }>({
     top: 48,
     left: 12,
@@ -219,8 +228,8 @@ export const TitleBar: React.FC = () => {
 
   return (
     <header className="titlebar">
-      {/* Left zone: sidebar toggle, brand, truncating project pill */}
-      <div className="titlebar-left no-drag">
+      {/* Left zone: sidebar toggle, brand (draggable), truncating project pill */}
+      <div className="titlebar-left">
         <button
           className={`pill-btn ${showSidebar ? 'active' : ''}`}
           onClick={() => setShowSidebar(!showSidebar)}
@@ -250,8 +259,11 @@ export const TitleBar: React.FC = () => {
         </button>
       </div>
 
-      {/* Middle zone: flexible, shrinks gracefully so right controls NEVER clip */}
-      <div className="titlebar-mid no-drag">
+      {/* Dedicated unobstructed drag region for moving the frameless window */}
+      <div className="titlebar-drag-spacer" aria-hidden="true" />
+
+      {/* Middle zone: shrinks gracefully so drag handle & right controls stay accessible */}
+      <div className="titlebar-mid">
         {settings && (
           <>
             <button
@@ -315,18 +327,20 @@ export const TitleBar: React.FC = () => {
               <ChevronDown size={12} style={{ flexShrink: 0, opacity: 0.75 }} />
             </button>
 
-            {modelMenuOpen && modelChoices && (
-              <div
-                ref={modelPopoverRef}
-                className="model-switcher-popover no-drag"
-                style={{
-                  top: `${modelMenuPos.top}px`,
-                  left: `${modelMenuPos.left}px`,
-                  width: `${modelMenuPos.width}px`,
-                }}
-                role="dialog"
-                aria-label="Switch connected AI model"
-              >
+            {modelMenuOpen &&
+              modelChoices &&
+              createPortal(
+                <div
+                  ref={modelPopoverRef}
+                  className="model-switcher-popover no-drag"
+                  style={{
+                    top: `${modelMenuPos.top}px`,
+                    left: `${modelMenuPos.left}px`,
+                    width: `${modelMenuPos.width}px`,
+                  }}
+                  role="dialog"
+                  aria-label="Switch connected AI model"
+                >
                 {activeIsNonChat && activeProfile && (
                   <div className="model-switcher-warn">
                     <AlertTriangle size={12} style={{ flexShrink: 0 }} />
@@ -538,8 +552,9 @@ export const TitleBar: React.FC = () => {
                     <span>Manage API keys in Settings</span>
                   </button>
                 </div>
-              </div>
-            )}
+              </div>,
+                document.body,
+              )}
           </>
         )}
 
@@ -602,7 +617,7 @@ export const TitleBar: React.FC = () => {
       </div>
 
       {/* Pinned right zone: Assistant, HUD, Settings, and Minimize/Maximize/Close ALWAYS visible */}
-      <div className="titlebar-right no-drag">
+      <div className="titlebar-right">
         <button
           className={`pill-btn ${showDrawer ? 'active' : ''}`}
           onClick={() => setShowDrawer(!showDrawer)}

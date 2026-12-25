@@ -22,6 +22,7 @@ import {
   TelemetrySummaryItem,
 } from '../../shared/types';
 import { useAnddyStore } from '../state/useAnddyStore';
+import { isChatUsableProfile } from '../utils/modelSelector';
 
 interface MarketplacePluginPreset {
   name: string;
@@ -227,7 +228,7 @@ const MCP_PRESETS: MarketplacePluginPreset[] = [
 const MCP_CATEGORIES = ['All', 'Dev', 'Productivity', 'Design', 'Database', 'Web', 'Cloud'] as const;
 
 export const SettingsModal: React.FC = () => {
-  const { settings, showSettings, setShowSettings, saveSettings, setShowCommandPalette, toggleTheme, toggleAlwaysOnTop } =
+  const { settings, showSettings, setShowSettings, saveSettings, setShowCommandPalette } =
     useAnddyStore();
   const [tab, setTab] = useState<'general' | 'agent' | 'models' | 'personas' | 'mcp' | 'voice' | 'data'>('general');
   const prevOpenRef = useRef(false);
@@ -351,9 +352,29 @@ export const SettingsModal: React.FC = () => {
   const currentProfile = draft.profiles.find((p) => p.id === selectedProfileId) ?? draft.profiles[0];
   const currentPersona = draft.personas.find((p) => p.id === selectedPersonaId) ?? draft.personas[0];
 
+  const closeWithoutSaving = () => {
+    document.documentElement.dataset.theme = settings?.theme === 'light' ? 'light' : 'dark';
+    setShowSettings(false);
+  };
+
   const selectProfile = (id: string) => {
+    if (id === selectedProfileId) return;
+    let nextProfiles = draft.profiles;
+    if (currentProfile) {
+      try {
+        const customHeaders = headersJson.trim() ? (JSON.parse(headersJson) as Record<string, string>) : {};
+        const eb = extraBodyJson.trim() ? (JSON.parse(extraBodyJson) as Record<string, unknown>) : {};
+        const extraBody = Object.keys(eb).length > 0 ? eb : undefined;
+        nextProfiles = draft.profiles.map((p) =>
+          p.id === currentProfile.id ? { ...p, customHeaders, extraBody } : p,
+        );
+        setDraft({ ...draft, profiles: nextProfiles });
+      } catch {
+        // Keep existing profile JSON fields if current draft text is invalid JSON
+      }
+    }
     setSelectedProfileId(id);
-    const prof = draft.profiles.find((p) => p.id === id);
+    const prof = nextProfiles.find((p) => p.id === id);
     setHeadersJson(JSON.stringify(prof?.customHeaders ?? {}, null, 2));
     setExtraBodyJson(JSON.stringify(prof?.extraBody ?? {}, null, 2));
     setStatus(null);
@@ -483,7 +504,7 @@ export const SettingsModal: React.FC = () => {
   };
 
   return (
-    <div className="modal-backdrop" onClick={() => setShowSettings(false)}>
+    <div className="modal-backdrop" onClick={closeWithoutSaving}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div
           style={{
@@ -521,7 +542,7 @@ export const SettingsModal: React.FC = () => {
               </button>
             ))}
           </div>
-          <button className="icon-btn" onClick={() => setShowSettings(false)}>
+          <button className="icon-btn" onClick={closeWithoutSaving}>
             <X size={16} />
           </button>
         </div>
@@ -567,7 +588,7 @@ export const SettingsModal: React.FC = () => {
                 className={`btn ${draft.theme !== 'light' ? 'btn-primary' : ''}`}
                 onClick={() => {
                   setDraft({ ...draft, theme: 'dark' });
-                  if (settings?.theme === 'light') void toggleTheme();
+                  document.documentElement.dataset.theme = 'dark';
                 }}
               >
                 Dark Theme (Black)
@@ -576,7 +597,7 @@ export const SettingsModal: React.FC = () => {
                 className={`btn ${draft.theme === 'light' ? 'btn-primary' : ''}`}
                 onClick={() => {
                   setDraft({ ...draft, theme: 'light' });
-                  if (settings?.theme !== 'light') void toggleTheme();
+                  document.documentElement.dataset.theme = 'light';
                 }}
               >
                 White (Light) Theme
@@ -585,7 +606,6 @@ export const SettingsModal: React.FC = () => {
                 className={`btn ${draft.alwaysOnTop ? 'btn-primary' : ''}`}
                 onClick={() => {
                   setDraft({ ...draft, alwaysOnTop: !draft.alwaysOnTop });
-                  void toggleAlwaysOnTop();
                 }}
               >
                 {draft.alwaysOnTop ? 'Pinned Always on Top' : 'Pin Always on Top'}
@@ -801,7 +821,7 @@ export const SettingsModal: React.FC = () => {
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.6.3'}</strong>
+                Installed Version: <strong>v{appVersion || '1.6.4'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -1173,7 +1193,7 @@ export const SettingsModal: React.FC = () => {
                   }
                 >
                   <option value="">Default (Active Model)</option>
-                  {draft.profiles.map((p) => (
+                  {draft.profiles.filter(isChatUsableProfile).map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name} ({p.model})
                     </option>
@@ -1190,7 +1210,7 @@ export const SettingsModal: React.FC = () => {
                   }
                 >
                   <option value="">Default (Active Model)</option>
-                  {draft.profiles.map((p) => (
+                  {draft.profiles.filter(isChatUsableProfile).map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name} ({p.model})
                     </option>
@@ -1223,11 +1243,18 @@ export const SettingsModal: React.FC = () => {
                     }
                   >
                     <option value="">Auto (Best Available)</option>
-                    {draft.profiles.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({p.model})
-                      </option>
-                    ))}
+                    {draft.profiles
+                      .filter((p) => {
+                        if (roleKey === 'image') return p.capability === 'image';
+                        if (roleKey === 'video') return p.capability === 'video';
+                        if (roleKey === 'vision') return isChatUsableProfile(p);
+                        return isChatUsableProfile(p);
+                      })
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.model})
+                        </option>
+                      ))}
                   </select>
                 </label>
               ))}
@@ -2936,7 +2963,7 @@ export const SettingsModal: React.FC = () => {
             </span>
           )}
           <div style={{ display: 'flex', gap: 8 }}>
-            <button className="btn" onClick={() => setShowSettings(false)}>
+            <button className="btn" onClick={closeWithoutSaving}>
               Cancel
             </button>
             <button className="btn btn-primary" onClick={() => void handleSave()}>

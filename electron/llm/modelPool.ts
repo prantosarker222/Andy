@@ -16,6 +16,8 @@ export function estimateModelContextWindow(modelId: string): number {
 
 export function classifyModelRole(modelId: string): ModelRole {
   const id = modelId.toLowerCase();
+  if (/(whisper|tts|playai|speech|transcrib|parakeet|canary[-_]?1b|cosyvoice|kokoro)/i.test(id)) return 'audio';
+  if (/(moderation|llama[-_]?guard|shieldgemma|nemoguard|prompt[-_]?guard)/i.test(id)) return 'moderation';
   if (/(embed|rerank|bge-|e5-|nv-embed|text-embedding)/i.test(id)) return 'embed';
   if (/(flux|sdxl|stable-diffusion|imagen|dall-e|gpt-image|ideogram|recraft)/i.test(id)) return 'image';
   if (/(-vl|vision|pixtral|llava|neva|paligemma|internvl|qwen2.*vl|phi-.*vision|vlm)/i.test(id)) return 'vision';
@@ -34,6 +36,14 @@ export function describeModelCapabilities(
   const id = modelId.toLowerCase();
   const caps: string[] = [];
 
+  if (role === 'audio') {
+    caps.push('Speech / Audio', 'Voice STT/TTS');
+    return { capabilities: caps, description: 'Audio transcription or speech synthesis utility model.' };
+  }
+  if (role === 'moderation') {
+    caps.push('Safety Guard');
+    return { capabilities: caps, description: 'Content moderation & safety classifier model.' };
+  }
   if (role === 'embed') {
     caps.push('Embeddings', 'RAG Search');
     return { capabilities: caps, description: 'Semantic vector search & document retrieval.' };
@@ -70,6 +80,8 @@ export function describeModelCapabilities(
     general: 'Balanced general-purpose chat and assistant tasks.',
     image: 'Generates images from text prompts.',
     embed: 'Semantic vector search & document retrieval.',
+    audio: 'Audio transcription or speech synthesis utility model.',
+    moderation: 'Content moderation & safety classifier model.',
   };
   return {
     capabilities: Array.from(new Set(caps)),
@@ -79,6 +91,39 @@ export function describeModelCapabilities(
 
 export function isChatCompatibleRole(role: ModelRole): boolean {
   return role === 'general' || role === 'reasoning' || role === 'coder' || role === 'fast' || role === 'vision';
+}
+
+export function isChatCapableProfile(profile?: ModelProfile | null): boolean {
+  if (!profile) return false;
+  if (profile.capability === 'audio' || profile.capability === 'image' || profile.capability === 'video') {
+    return false;
+  }
+  return isChatCompatibleRole(classifyModelRole(profile.model || ''));
+}
+
+export function resolveChatSafeProfile(
+  settings: { profiles: ModelProfile[]; activeProfileId: string; modelPool?: ModelPoolEntry[] },
+  preferredId?: string,
+): ModelProfile {
+  const byId = (id?: string) => (id ? settings.profiles.find((p) => p.id === id) : undefined);
+  const hasAnyReadyChat = settings.profiles.some((p) => isChatCapableProfile(p) && hasProfileCredentials(p));
+
+  const preferred = byId(preferredId) ?? byId(settings.activeProfileId);
+  if (isChatCapableProfile(preferred) && (hasProfileCredentials(preferred!) || !hasAnyReadyChat)) {
+    return preferred!;
+  }
+
+  const readyChat = settings.profiles.find((p) => isChatCapableProfile(p) && hasProfileCredentials(p));
+  if (readyChat) return readyChat;
+
+  for (const entry of settings.modelPool ?? []) {
+    if (!isChatCompatibleRole(entry.role) || entry.healthStatus === 'no_access') continue;
+    const built = buildProfileFromPoolEntry(entry, settings.profiles, settings.profiles[0]);
+    if (hasProfileCredentials(built)) return built;
+  }
+
+  const anyChat = settings.profiles.find((p) => isChatCapableProfile(p));
+  return anyChat ?? preferred ?? settings.profiles[0];
 }
 
 export function countPoolByRole(entries: ModelPoolEntry[]): Record<string, number> {

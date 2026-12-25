@@ -1466,7 +1466,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const toggleAlwaysOnTop = useCallback(async () => {
     if (!settings) return;
     const next = await window.anddy.window.setAlwaysOnTop(!settings.alwaysOnTop);
-    setSettings({ ...settings, alwaysOnTop: next });
+    const saved = await window.anddy.settings.save({ ...settings, alwaysOnTop: next });
+    setSettings(saved);
   }, [settings]);
 
   const toggleAssistantTools = useCallback(async () => {

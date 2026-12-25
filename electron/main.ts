@@ -458,7 +458,6 @@ async function createWindow() {
     icon: createTrayIcon(),
     alwaysOnTop: isSmokeTest ? false : settings.alwaysOnTop,
     frame: false,
-    titleBarStyle: 'hidden',
     backgroundColor: '#09090b',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -922,7 +921,10 @@ function registerIpc() {
     }
     const saved = await store.saveSettings(s);
     const label = saved.assistantName?.trim() || 'Andy';
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setTitle(label);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setTitle(label);
+      mainWindow.setAlwaysOnTop(Boolean(saved.alwaysOnTop));
+    }
     applyTrayBranding(label);
     void watcherService?.refreshWatchers();
     autoUpdater?.syncPrefs({ autoInstallOnQuit: saved.autoInstallOnQuit ?? true });

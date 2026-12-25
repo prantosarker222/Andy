@@ -119,6 +119,7 @@ export const AssistantDrawer: React.FC<{ width?: number; isOverlay?: boolean }> 
     setViewingDiff,
     revertFileChange,
     usePoolModel,
+    syncAllModelPools,
     saveSettings,
     sendMessage,
   } = useAnddyStore();
@@ -2602,16 +2603,12 @@ export const AssistantDrawer: React.FC<{ width?: number; isOverlay?: boolean }> 
                   disabled={syncingPoolSide || testingPoolSide || !settings}
                   onClick={async () => {
                     if (!settings) return;
-                    const activeProf = settings.profiles.find((p) => p.id === settings.activeProfileId) ?? settings.profiles[0];
-                    if (!activeProf) return;
                     setSyncingPoolSide(true);
                     setPoolSideMsg('');
                     try {
-                      const res = await window.anddy.llm.syncModelPool(activeProf);
+                      const res = await syncAllModelPools();
                       if (res.ok) {
-                        const updated = await window.anddy.settings.get();
-                        await saveSettings(updated);
-                        setPoolSideMsg(`Synced ${res.entries.length} models from ${activeProf.name}`);
+                        setPoolSideMsg(`Synced ${res.count} models across ${res.syncedProviders ?? 1} provider(s)`);
                       } else {
                         setPoolSideMsg(res.error || 'Sync failed');
                       }
@@ -2633,7 +2630,7 @@ export const AssistantDrawer: React.FC<{ width?: number; isOverlay?: boolean }> 
               onChange={(e) => setPoolSearch(e.target.value)}
             />
             <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-              {(['all', 'reasoning', 'coder', 'vision', 'fast', 'general', 'image', 'embed'] as const).map((r) => {
+              {(['all', 'reasoning', 'coder', 'vision', 'fast', 'general', 'audio', 'moderation', 'image', 'embed'] as const).map((r) => {
                 const count =
                   r === 'all'
                     ? (settings?.modelPool?.length ?? 0)
@@ -2678,7 +2675,9 @@ export const AssistantDrawer: React.FC<{ width?: number; isOverlay?: boolean }> 
                   const isActive =
                     activeProf?.model.toLowerCase() === m.id.toLowerCase() &&
                     activeProf?.baseUrl.trim().toLowerCase() === m.baseUrl.trim().toLowerCase();
-                  const isChat = m.role !== 'embed' && m.role !== 'image';
+                  const isChat =
+                    !['embed', 'image', 'audio', 'moderation'].includes(m.role) &&
+                    !/(whisper|tts|playai|llama[-_]?guard|shieldgemma|moderation)/i.test(m.id);
                   const priorityIds = settings?.modelPriorityIds ?? [];
                   const priorityIdx = priorityIds.indexOf(m.id);
                   const isRagSelected = settings?.ragEmbeddingModel === m.id;
