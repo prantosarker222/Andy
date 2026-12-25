@@ -804,7 +804,7 @@ export const SettingsModal: React.FC = () => {
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.5.5'}</strong>
+                Installed Version: <strong>v{appVersion || '1.5.6'}</strong>
               </span>
               <button
                 className="btn btn-sm"

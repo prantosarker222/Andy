@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type {
   AgentMode,
   AnddySettings,
@@ -30,6 +30,7 @@ import type {
   WorkflowStep,
   WorkflowTriggerKind,
 } from '../../shared/types';
+import { applyStreamEventToChat } from './chatStreamReducer';
 
 export type DrawerTab =
   | 'tasks'
@@ -86,8 +87,11 @@ interface AnddyContextValue {
   setSnippingImage: (att: ChatAttachment | null) => void;
   captureSnipScreen: () => Promise<void>;
   isStreaming: boolean;
+  streamingChatIds: Record<string, boolean>;
+  unreadDoneChatIds: Record<string, boolean>;
   isReflecting: boolean;
   pendingApproval: ApprovalRequest | null;
+  pendingApprovals: ApprovalRequest[];
   showSidebar: boolean;
   setShowSidebar: (v: boolean) => void;
   showDrawer: boolean;
@@ -290,11 +294,14 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [workflows, setWorkflows] = useState<WorkflowChain[]>([]);
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [subagents, setSubagents] = useState<SubagentBadge[]>([]);
-  const [activeModelChain, setActiveModelChain] = useState<ModelChainStepStatus[]>([]);
+  const [modelChainsByChat, setModelChainsByChat] = useState<Record<string, ModelChainStepStatus[]>>({});
   const [snippingImage, setSnippingImage] = useState<ChatAttachment | null>(null);
-  const [isStreaming, setIsStreaming] = useState(false);
+  const [streamingChatIds, setStreamingChatIds] = useState<Record<string, boolean>>({});
+  const [unreadDoneChatIds, setUnreadDoneChatIds] = useState<Record<string, boolean>>({});
   const [isReflecting, setIsReflecting] = useState(false);
-  const [pendingApproval, setPendingApproval] = useState<ApprovalRequest | null>(null);
+  const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
+  const liveChatsRef = useRef<Record<string, ChatSession>>({});
+  const activeChatIdRef = useRef<string | null>(null);
   const [showSidebar, setShowSidebar] = useState(
     () => typeof window === 'undefined' || window.innerWidth > 768,
   );
@@ -310,11 +317,21 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [viewingFile, setViewingFile] = useState<{ filePath: string; content: string } | null>(null);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [queuedMessages, setQueuedMessages] = useState<QueuedPromptItem[]>([]);
-  const [queuePausedOnError, setQueuePausedOnError] = useState(false);
+  const [queuePausedByChat, setQueuePausedByChat] = useState<Record<string, boolean>>({});
   const [connectionStatus, setConnectionStatus] = useState<ModelConnectionStatus>({
     state: 'checking',
     message: 'Checking model connection...',
   });
+
+  useEffect(() => {
+    activeChatIdRef.current = activeChat?.id ?? null;
+  }, [activeChat?.id]);
+
+  const isStreaming = Boolean(activeChat && streamingChatIds[activeChat.id]);
+  const activeModelChain = activeChat ? (modelChainsByChat[activeChat.id] ?? []) : [];
+  const pendingApproval = activeChat
+    ? (pendingApprovals.find((a) => a.chatId === activeChat.id) ?? null)
+    : null;
 
   const checkProfileConnection = useCallback(async (profile?: ModelProfile) => {
     if (!profile) {
@@ -487,7 +504,10 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     return window.anddy.assistant.onEvent((event) => {
       if (event.type === 'approval_required') {
-        setPendingApproval(event.request);
+        setPendingApprovals((prev) => {
+          const next = prev.filter((a) => a.approvalId !== event.request.approvalId);
+          return [...next, event.request];
+        });
         return;
       }
       if (event.type === 'tasks_updated') {
@@ -523,7 +543,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
       if (event.type === 'model_chain_update') {
-        setActiveModelChain(event.steps);
+        setModelChainsByChat((prev) => ({ ...prev, [event.chatId]: event.steps }));
         return;
       }
       if (event.type === 'subagent_update') {
@@ -537,171 +557,41 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
 
-      setActiveChat((prev) => {
-        if (!prev || prev.id !== event.chatId) return prev;
-
-        switch (event.type) {
-          case 'steps_updated':
-            return { ...prev, steps: event.steps };
-          case 'focus_update':
-            return { ...prev, focusText: event.focusText };
-          case 'artifact_created':
-            return { ...prev, artifacts: [...(prev.artifacts ?? []), event.artifact] };
-          case 'file_changed':
-            return { ...prev, fileChanges: [...(prev.fileChanges ?? []), event.change] };
-          case 'plan_approval_required':
-            return {
-              ...prev,
-              messages: prev.messages.map((m) =>
-                m.id === event.messageId ? { ...m, awaitingPlanApproval: true } : m,
-              ),
-            };
-          case 'clarification_required':
-            return {
-              ...prev,
-              messages: prev.messages.map((m) =>
-                m.id === event.messageId
-                  ? {
-                      ...m,
-                      awaitingClarification: true,
-                      clarificationQuestion: event.question,
-                      clarificationOptions: event.options,
-                    }
-                  : m,
-              ),
-            };
-          case 'text_delta': {
-            const msgs = [...prev.messages];
-            const idx = msgs.findIndex((m) => m.id === event.messageId);
-            if (idx === -1) {
-              msgs.push({
-                id: event.messageId,
-                role: 'assistant',
-                content: event.delta,
-                toolActivities: [],
-                timestamp: Date.now(),
-              });
-            } else {
-              msgs[idx] = { ...msgs[idx], content: msgs[idx].content + event.delta };
-            }
-            return { ...prev, messages: msgs };
-          }
-          case 'thinking_delta': {
-            const msgs = [...prev.messages];
-            const idx = msgs.findIndex((m) => m.id === event.messageId);
-            if (idx === -1) {
-              msgs.push({
-                id: event.messageId,
-                role: 'assistant',
-                content: '',
-                thinking: event.delta,
-                toolActivities: [],
-                timestamp: Date.now(),
-              });
-            } else {
-              msgs[idx] = { ...msgs[idx], thinking: (msgs[idx].thinking || '') + event.delta };
-            }
-            return { ...prev, messages: msgs };
-          }
-          case 'message_reset': {
-            const msgs = [...prev.messages];
-            const idx = msgs.findIndex((m) => m.id === event.messageId);
-            if (idx !== -1) {
-              msgs[idx] = { ...msgs[idx], content: '', thinking: '' };
-            }
-            return { ...prev, messages: msgs };
-          }
-          case 'tool_start':
-          case 'tool_result': {
-            const msgs = [...prev.messages];
-            const idx = msgs.findIndex((m) => m.id === event.messageId);
-            if (idx === -1) {
-              msgs.push({
-                id: event.messageId,
-                role: 'assistant',
-                content: '',
-                toolActivities: [event.tool],
-                timestamp: Date.now(),
-              });
-              return { ...prev, messages: msgs };
-            }
-            const cur = msgs[idx];
-            const list = [...(cur.toolActivities ?? [])];
-            const tIdx = list.findIndex((t) => t.id === event.tool.id);
-            if (tIdx === -1) list.push(event.tool);
-            else list[tIdx] = event.tool;
-            msgs[idx] = { ...cur, toolActivities: list };
-            return { ...prev, messages: msgs };
-          }
-          case 'tool_output_delta': {
-            const msgs = [...prev.messages];
-            const idx = msgs.findIndex((m) => m.id === event.messageId);
-            if (idx === -1) return prev;
-            const cur = msgs[idx];
-            const list = (cur.toolActivities ?? []).map((t) =>
-              t.id === event.toolId ? { ...t, result: (t.result || '') + event.delta } : t,
-            );
-            msgs[idx] = { ...cur, toolActivities: list };
-            return { ...prev, messages: msgs };
-          }
-          case 'skills_activated': {
-            const msgs = [...prev.messages];
-            const idx = msgs.findIndex((m) => m.id === event.messageId);
-            if (idx === -1) {
-              msgs.push({
-                id: event.messageId,
-                role: 'assistant',
-                content: '',
-                toolActivities: [],
-                activeSkills: event.skills,
-                timestamp: Date.now(),
-              });
-            } else {
-              msgs[idx] = { ...msgs[idx], activeSkills: event.skills };
-            }
-            return { ...prev, messages: msgs };
-          }
-          case 'done':
-            return event.chat;
-          case 'error': {
-            const msgs = [...prev.messages];
-            const last = msgs[msgs.length - 1];
-            if (last && last.role === 'assistant') {
-              msgs[msgs.length - 1] = {
-                ...last,
-                interrupted: true,
-                lastError: event.error,
-                content: last.content ? `${last.content}\n\n**Error:** ${event.error}` : `**Error:** ${event.error}`,
-              };
-              return { ...prev, messages: msgs };
-            }
-            return {
-              ...prev,
-              messages: [
-                ...msgs,
-                {
-                  id: `err_${Date.now()}`,
-                  role: 'assistant',
-                  content: `**Error:** ${event.error}`,
-                  interrupted: true,
-                  lastError: event.error,
-                  timestamp: Date.now(),
-                },
-              ],
-            };
-          }
-          default:
-            return prev;
+      if ('chatId' in event) {
+        const cached = liveChatsRef.current[event.chatId];
+        if (event.type === 'done') {
+          delete liveChatsRef.current[event.chatId];
+        } else if (cached) {
+          liveChatsRef.current[event.chatId] = applyStreamEventToChat(cached, event);
         }
+      }
+
+      setActiveChat((prev) => {
+        if (!prev || !('chatId' in event) || prev.id !== event.chatId) return prev;
+        return applyStreamEventToChat(prev, event);
       });
 
-      if (event.type === 'artifact_created') {
+      if (event.type === 'artifact_created' && activeChatIdRef.current === event.chatId) {
         setViewingArtifact(event.artifact);
       }
       if (event.type === 'done') {
-        setIsStreaming(false);
-        setPendingApproval(null);
-        setActiveModelChain([]);
+        delete liveChatsRef.current[event.chatId];
+        setStreamingChatIds((prev) => {
+          if (!prev[event.chatId]) return prev;
+          const next = { ...prev };
+          delete next[event.chatId];
+          return next;
+        });
+        setModelChainsByChat((prev) => {
+          if (!(event.chatId in prev)) return prev;
+          const next = { ...prev };
+          delete next[event.chatId];
+          return next;
+        });
+        setPendingApprovals((prev) => prev.filter((a) => a.chatId !== event.chatId));
+        if (activeChatIdRef.current !== event.chatId) {
+          setUnreadDoneChatIds((prev) => ({ ...prev, [event.chatId]: true }));
+        }
         setConnectionStatus((prev) =>
           prev.state === 'connected'
             ? prev
@@ -710,10 +600,21 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         void refreshChats();
       }
       if (event.type === 'error') {
-        setIsStreaming(false);
-        setPendingApproval(null);
-        setActiveModelChain([]);
-        setQueuePausedOnError(true);
+        delete liveChatsRef.current[event.chatId];
+        setStreamingChatIds((prev) => {
+          if (!prev[event.chatId]) return prev;
+          const next = { ...prev };
+          delete next[event.chatId];
+          return next;
+        });
+        setModelChainsByChat((prev) => {
+          if (!(event.chatId in prev)) return prev;
+          const next = { ...prev };
+          delete next[event.chatId];
+          return next;
+        });
+        setPendingApprovals((prev) => prev.filter((a) => a.chatId !== event.chatId));
+        setQueuePausedByChat((prev) => ({ ...prev, [event.chatId]: true }));
         setConnectionStatus({ state: 'error', message: event.error });
         void refreshChats();
       }
@@ -727,6 +628,17 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [refreshChats, settings?.activePersonaId, settings?.activeProfileId]);
 
   const selectChat = useCallback(async (id: string) => {
+    setUnreadDoneChatIds((prev) => {
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    const liveCached = liveChatsRef.current[id];
+    if (liveCached) {
+      setActiveChat(liveCached);
+      return;
+    }
     const c = await window.anddy.chats.get(id);
     if (c) setActiveChat(c);
   }, []);
@@ -769,6 +681,35 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const deleteChat = useCallback(
     async (id: string) => {
+      if (streamingChatIds[id]) {
+        await window.anddy.assistant.stop(id).catch(() => {});
+      }
+      delete liveChatsRef.current[id];
+      setStreamingChatIds((prev) => {
+        if (!prev[id]) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setUnreadDoneChatIds((prev) => {
+        if (!prev[id]) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setModelChainsByChat((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setPendingApprovals((prev) => prev.filter((a) => a.chatId !== id));
+      setQueuePausedByChat((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
       await window.anddy.chats.delete(id);
       const next = await window.anddy.chats.list();
       setChats(next);
@@ -780,7 +721,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
     },
-    [activeChat?.id, createChat],
+    [activeChat?.id, createChat, streamingChatIds],
   );
 
   const exportActiveChat = useCallback(async () => {
@@ -840,29 +781,44 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         explicitChat ??
         activeChat ??
         (await window.anddy.chats.create(settings.activePersonaId, settings.activeProfileId));
-      if (!activeChat) setActiveChat(targetChat);
+      const optimisticChat: ChatSession = {
+        ...targetChat,
+        messages: [
+          ...targetChat.messages,
+          {
+            id: `local_${Date.now()}`,
+            role: 'user',
+            content: prompt,
+            attachments: atts,
+            timestamp: Date.now(),
+          },
+        ],
+      };
 
-      setQueuePausedOnError(false);
-      setActiveModelChain([]);
-      setIsStreaming(true);
+      liveChatsRef.current[targetChat.id] = optimisticChat;
+      setQueuePausedByChat((prev) => {
+        if (!prev[targetChat.id]) return prev;
+        const next = { ...prev };
+        delete next[targetChat.id];
+        return next;
+      });
+      setModelChainsByChat((prev) => {
+        if (!(targetChat.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetChat.id];
+        return next;
+      });
+      setUnreadDoneChatIds((prev) => {
+        if (!prev[targetChat.id]) return prev;
+        const next = { ...prev };
+        delete next[targetChat.id];
+        return next;
+      });
+      setStreamingChatIds((prev) => ({ ...prev, [targetChat.id]: true }));
 
-      setActiveChat((prev) =>
-        prev
-          ? {
-              ...prev,
-              messages: [
-                ...prev.messages,
-                {
-                  id: `local_${Date.now()}`,
-                  role: 'user',
-                  content: prompt,
-                  attachments: atts,
-                  timestamp: Date.now(),
-                },
-              ],
-            }
-          : prev,
-      );
+      if (!activeChat || activeChatIdRef.current === targetChat.id) {
+        setActiveChat(optimisticChat);
+      }
 
       await window.anddy.assistant.send({
         chatId: targetChat.id,
@@ -878,12 +834,12 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const sendMessage = useCallback(
     async (prompt: string) => {
-      if (!settings || isStreaming) return;
+      if (!settings || (activeChat && streamingChatIds[activeChat.id])) return;
       const atts = attachments;
       setAttachments([]);
       await dispatchPrompt(prompt, atts);
     },
-    [attachments, dispatchPrompt, isStreaming, settings],
+    [activeChat, attachments, dispatchPrompt, settings, streamingChatIds],
   );
 
   const enqueueMessage = useCallback(
@@ -891,7 +847,12 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!activeChat) return;
       const atts = attachments;
       setAttachments([]);
-      setQueuePausedOnError(false);
+      setQueuePausedByChat((prev) => {
+        if (!prev[activeChat.id]) return prev;
+        const next = { ...prev };
+        delete next[activeChat.id];
+        return next;
+      });
       setQueuedMessages((prev) => [
         ...prev,
         {
@@ -914,43 +875,80 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   useEffect(() => {
-    if (isStreaming || queuePausedOnError || !settings || !activeChat) return;
-    const nextItem = queuedMessages.find((q) => q.chatId === activeChat.id);
-    if (!nextItem) return;
-    setQueuedMessages((prev) => prev.filter((q) => q.id !== nextItem.id));
-    void dispatchPrompt(nextItem.prompt, nextItem.attachments, activeChat);
-  }, [activeChat, dispatchPrompt, isStreaming, queuePausedOnError, queuedMessages, settings]);
+    if (!settings || queuedMessages.length === 0) return;
+    const seenChatIds = new Set<string>();
+    const readyItems: QueuedPromptItem[] = [];
+    for (const item of queuedMessages) {
+      if (seenChatIds.has(item.chatId)) continue;
+      seenChatIds.add(item.chatId);
+      if (streamingChatIds[item.chatId] || queuePausedByChat[item.chatId]) continue;
+      readyItems.push(item);
+    }
+    if (readyItems.length === 0) return;
+    const readyIds = new Set(readyItems.map((r) => r.id));
+    setQueuedMessages((prev) => prev.filter((q) => !readyIds.has(q.id)));
+    for (const item of readyItems) {
+      if (activeChat && activeChat.id === item.chatId) {
+        void dispatchPrompt(item.prompt, item.attachments, activeChat);
+      } else {
+        void window.anddy.chats.get(item.chatId).then((fetched) => {
+          if (fetched) void dispatchPrompt(item.prompt, item.attachments, fetched);
+        });
+      }
+    }
+  }, [activeChat, dispatchPrompt, queuePausedByChat, queuedMessages, settings, streamingChatIds]);
 
   const regenerateLast = useCallback(async () => {
-    if (!activeChat || !settings || isStreaming) return;
-    setIsStreaming(true);
+    if (!activeChat || !settings || streamingChatIds[activeChat.id]) return;
+    liveChatsRef.current[activeChat.id] = activeChat;
+    setStreamingChatIds((prev) => ({ ...prev, [activeChat.id]: true }));
     await window.anddy.assistant.regenerate(activeChat.id, settings.activePersonaId, settings.activeProfileId);
-  }, [activeChat, isStreaming, settings]);
+  }, [activeChat, settings, streamingChatIds]);
 
   const stopStreaming = useCallback(async () => {
     if (!activeChat) return;
-    await window.anddy.assistant.stop(activeChat.id);
-    setIsStreaming(false);
-    setPendingApproval(null);
+    const targetId = activeChat.id;
+    await window.anddy.assistant.stop(targetId);
+    delete liveChatsRef.current[targetId];
+    setStreamingChatIds((prev) => {
+      if (!prev[targetId]) return prev;
+      const next = { ...prev };
+      delete next[targetId];
+      return next;
+    });
+    setModelChainsByChat((prev) => {
+      if (!(targetId in prev)) return prev;
+      const next = { ...prev };
+      delete next[targetId];
+      return next;
+    });
+    setPendingApprovals((prev) => prev.filter((a) => a.chatId !== targetId));
   }, [activeChat]);
 
   const approveAction = useCallback(async (approvalId: string, decision: ApprovalDecision) => {
-    setPendingApproval(null);
+    setPendingApprovals((prev) => prev.filter((a) => a.approvalId !== approvalId));
     await window.anddy.assistant.approveAction(approvalId, decision);
   }, []);
 
   const approvePlan = useCallback(async () => {
     if (!activeChat) return;
-    setIsStreaming(true);
+    liveChatsRef.current[activeChat.id] = activeChat;
+    setStreamingChatIds((prev) => ({ ...prev, [activeChat.id]: true }));
     await window.anddy.assistant.approvePlan(activeChat.id);
   }, [activeChat]);
 
   const resumeActiveChat = useCallback(async () => {
-    if (!activeChat || isStreaming) return;
-    setQueuePausedOnError(false);
-    setIsStreaming(true);
+    if (!activeChat || streamingChatIds[activeChat.id]) return;
+    liveChatsRef.current[activeChat.id] = activeChat;
+    setQueuePausedByChat((prev) => {
+      if (!prev[activeChat.id]) return prev;
+      const next = { ...prev };
+      delete next[activeChat.id];
+      return next;
+    });
+    setStreamingChatIds((prev) => ({ ...prev, [activeChat.id]: true }));
     await window.anddy.assistant.resume(activeChat.id);
-  }, [activeChat, isStreaming]);
+  }, [activeChat, streamingChatIds]);
 
   const revertFileChange = useCallback(
     async (changeId: string) => {
@@ -1506,8 +1504,11 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setSnippingImage,
         captureSnipScreen,
         isStreaming,
+        streamingChatIds,
+        unreadDoneChatIds,
         isReflecting,
         pendingApproval,
+        pendingApprovals,
         showSidebar,
         setShowSidebar,
         showDrawer,

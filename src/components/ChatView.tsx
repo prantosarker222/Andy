@@ -757,8 +757,11 @@ export const ChatView: React.FC = () => {
   }, [handsFree]);
 
   // Auto-read assistant reply when Hands-Free mode is active (Neural TTS with browser fallback)
+  const prevChatIdRef = useRef<string | null>(null);
   useEffect(() => {
-    const justFinished = prevStreamingRef.current && !isStreaming;
+    const sameChat = prevChatIdRef.current === (activeChat?.id ?? null);
+    const justFinished = sameChat && prevStreamingRef.current && !isStreaming;
+    prevChatIdRef.current = activeChat?.id ?? null;
     prevStreamingRef.current = isStreaming;
     if (!justFinished || !handsFreeRef.current) return;
 

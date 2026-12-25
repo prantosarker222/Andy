@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Archive, ArchiveRestore, Check, Download, FileDown, MessageSquare, Pencil, Pin, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
+import { AlertCircle, Archive, ArchiveRestore, Check, Download, FileDown, Loader2, MessageSquare, Pencil, Pin, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
 import { useAnddyStore } from '../state/useAnddyStore';
 
 export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
@@ -7,6 +7,9 @@ export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
     settings,
     chats,
     activeChat,
+    streamingChatIds,
+    unreadDoneChatIds,
+    pendingApprovals,
     createChat,
     selectChat,
     renameChat,
@@ -93,6 +96,9 @@ export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
 
   const renderChatRow = (c: (typeof chats)[number]) => {
     const isEditing = editingId === c.id;
+    const isRunning = Boolean(streamingChatIds[c.id]);
+    const isDoneUnread = !isRunning && Boolean(unreadDoneChatIds[c.id]);
+    const needsApproval = pendingApprovals.some((a) => a.chatId === c.id);
     return (
       <div
         key={c.id}
@@ -105,7 +111,17 @@ export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
           setEditingTitle(c.title);
         }}
       >
-        <MessageSquare size={13} color={c.pinned ? 'var(--teal)' : 'var(--text-muted)'} />
+        {needsApproval ? (
+          <span title="Waiting for approval" style={{ display: 'inline-flex', flexShrink: 0 }}>
+            <AlertCircle size={13} color="#f59e0b" />
+          </span>
+        ) : isRunning ? (
+          <span title="Running in background..." style={{ display: 'inline-flex', flexShrink: 0 }}>
+            <Loader2 size={13} className="spin" color="var(--teal)" />
+          </span>
+        ) : (
+          <MessageSquare size={13} color={c.pinned ? 'var(--teal)' : 'var(--text-muted)'} />
+        )}
         {isEditing ? (
           <input
             className="input"
@@ -127,6 +143,18 @@ export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }} title={c.title}>
             {c.title}
           </span>
+        )}
+        {!isEditing && isDoneUnread && (
+          <span
+            title="Finished in background"
+            style={{
+              width: 7,
+              height: 7,
+              borderRadius: '50%',
+              background: 'var(--teal)',
+              flexShrink: 0,
+            }}
+          />
         )}
         <span className="chat-row-actions" onClick={(e) => e.stopPropagation()}>
           {isEditing ? (
