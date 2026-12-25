@@ -57,12 +57,16 @@ import { InAppBrowserPane } from './InAppBrowserPane';
 import { RemoteCompanionPanel } from './RemoteCompanionPanel';
 import { XtermTerminalPanel } from './XtermTerminalPanel';
 
-export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) => {
+export const AssistantDrawer: React.FC<{ width?: number; isOverlay?: boolean }> = ({
+  width = 360,
+  isOverlay = false,
+}) => {
   const {
     settings,
     activeChat,
     subagents,
     showDrawer,
+    setShowDrawer,
     drawerTab,
     setDrawerTab,
     browserUrl,
@@ -546,20 +550,32 @@ export const AssistantDrawer: React.FC<{ width?: number }> = ({ width = 356 }) =
   const fileChanges = activeChat?.fileChanges ?? [];
 
   return (
-    <aside className="assistant-drawer" style={{ width }}>
+    <aside className={`assistant-drawer ${isOverlay ? 'overlay' : ''}`} style={{ width }}>
       <div className="drawer-tabs">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            className={`drawer-tab ${drawerTab === t.id ? 'active' : ''}`}
-            onClick={() => setDrawerTab(t.id)}
-            title={t.label}
-          >
-            {t.icon}
-            <span>{t.label}</span>
-            {typeof t.count === 'number' && t.count > 0 && <span className="drawer-count">{t.count}</span>}
-          </button>
-        ))}
+        <div className="drawer-tabs-list">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              className={`drawer-tab ${drawerTab === t.id ? 'active' : ''}`}
+              onClick={() => setDrawerTab(t.id)}
+              title={t.label}
+            >
+              {t.icon}
+              <span>{t.label}</span>
+              {typeof t.count === 'number' && t.count > 0 && <span className="drawer-count">{t.count}</span>}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          className="icon-btn"
+          style={{ flexShrink: 0, alignSelf: 'flex-start' }}
+          title="Close Assistant panel"
+          aria-label="Close Assistant panel"
+          onClick={() => setShowDrawer(false)}
+        >
+          <X size={14} />
+        </button>
       </div>
 
       {subagents.length > 0 && (

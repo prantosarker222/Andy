@@ -2,7 +2,10 @@ import React, { useEffect, useState } from 'react';
 import { AlertCircle, Archive, ArchiveRestore, Check, Download, FileDown, Loader2, MessageSquare, Pencil, Pin, Plus, Search, Sparkles, Trash2, X } from 'lucide-react';
 import { useAnddyStore } from '../state/useAnddyStore';
 
-export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
+export const ChatSidebar: React.FC<{ width?: number; isOverlay?: boolean }> = ({
+  width = 256,
+  isOverlay = false,
+}) => {
   const {
     settings,
     chats,
@@ -206,13 +209,18 @@ export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
   };
 
   return (
-    <aside className="chat-sidebar" style={{ width }}>
-      <div style={{ padding: 10, display: 'flex', gap: 6, borderBottom: '1px solid var(--border-subtle)' }}>
-        <button className="btn btn-primary" style={{ flex: 1 }} onClick={() => void createChat()}>
-          <Plus size={14} /> New Chat
+    <aside className={`chat-sidebar ${isOverlay ? 'overlay' : ''}`} style={{ width }}>
+      <div style={{ padding: 10, display: 'flex', gap: 5, alignItems: 'center', borderBottom: '1px solid var(--border-subtle)' }}>
+        <button
+          className="btn btn-primary"
+          style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', padding: '0 10px', fontSize: 12 }}
+          onClick={() => void createChat()}
+        >
+          <Plus size={14} style={{ flexShrink: 0 }} /> New Chat
         </button>
         <button
           className="btn"
+          style={{ padding: '0 7px', flexShrink: 0 }}
           title="Export active chat as Markdown"
           disabled={!activeChat || activeChat.messages.length === 0}
           onClick={() => void exportActiveChat()}
@@ -221,6 +229,7 @@ export const ChatSidebar: React.FC<{ width?: number }> = ({ width = 264 }) => {
         </button>
         <button
           className="btn"
+          style={{ padding: '0 7px', flexShrink: 0 }}
           title="Export active chat as PDF"
           disabled={!activeChat || activeChat.messages.length === 0}
           onClick={() => void exportActiveChatPdf()}

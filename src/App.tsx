@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AssistantDrawer } from './components/AssistantDrawer';
 import { ChatSidebar } from './components/ChatSidebar';
 import { ChatView } from './components/ChatView';
@@ -11,16 +11,47 @@ import { TitleBar } from './components/TitleBar';
 import { AnddyProvider, useAnddyStore } from './state/useAnddyStore';
 
 const AppShell: React.FC = () => {
-  const { showSidebar, showDrawer } = useAnddyStore();
+  const { showSidebar, setShowSidebar, showDrawer, setShowDrawer } = useAnddyStore();
+  const [windowWidth, setWindowWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
+  );
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem('andy_sidebar_w'));
-    return saved >= 180 && saved <= 440 ? saved : 264;
+    return saved >= 200 && saved <= 420 ? saved : 256;
   });
   const [drawerWidth, setDrawerWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem('andy_drawer_w'));
-    return saved >= 240 && saved <= 560 ? saved : 356;
+    return saved >= 260 && saved <= 560 ? saved : 360;
   });
   const dragRef = useRef<{ side: 'left' | 'right'; startX: number; startW: number } | null>(null);
+
+  useEffect(() => {
+    const onResize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const isCompactViewport = windowWidth < 900;
+  const isSidebarOverlay = isCompactViewport;
+  const isDrawerOverlay = isCompactViewport || (windowWidth < 1160 && showSidebar && showDrawer);
+
+  // Guarantee center ChatView always gets at least ~400px when panels are docked side-by-side
+  const maxDockedBudget = Math.max(420, windowWidth - 400);
+  let effectiveSidebarW = isSidebarOverlay ? Math.min(280, Math.max(220, windowWidth - 48)) : sidebarWidth;
+  let effectiveDrawerW = isDrawerOverlay ? Math.min(drawerWidth, Math.max(280, windowWidth - 44)) : drawerWidth;
+
+  if (!isSidebarOverlay && !isDrawerOverlay && showSidebar && showDrawer) {
+    const total = effectiveSidebarW + effectiveDrawerW;
+    if (total > maxDockedBudget) {
+      const ratio = maxDockedBudget / total;
+      effectiveSidebarW = Math.max(200, Math.round(effectiveSidebarW * ratio));
+      effectiveDrawerW = Math.max(260, Math.round(effectiveDrawerW * ratio));
+    }
+  } else if (!isSidebarOverlay && showSidebar && effectiveSidebarW > windowWidth - 380) {
+    effectiveSidebarW = Math.max(200, windowWidth - 380);
+  } else if (!isDrawerOverlay && showDrawer && effectiveDrawerW > windowWidth - 380) {
+    effectiveDrawerW = Math.max(260, windowWidth - 380);
+  }
 
   const startResize = (side: 'left' | 'right', e: React.MouseEvent) => {
     e.preventDefault();
@@ -33,11 +64,11 @@ const AppShell: React.FC = () => {
       if (!dragRef.current) return;
       const dx = mv.clientX - dragRef.current.startX;
       if (dragRef.current.side === 'left') {
-        const next = Math.min(440, Math.max(180, dragRef.current.startW + dx));
+        const next = Math.min(420, Math.max(200, dragRef.current.startW + dx));
         setSidebarWidth(next);
         localStorage.setItem('andy_sidebar_w', String(next));
       } else {
-        const next = Math.min(560, Math.max(240, dragRef.current.startW - dx));
+        const next = Math.min(560, Math.max(260, dragRef.current.startW - dx));
         setDrawerWidth(next);
         localStorage.setItem('andy_drawer_w', String(next));
       }
@@ -51,21 +82,39 @@ const AppShell: React.FC = () => {
     window.addEventListener('mouseup', onUp);
   };
 
+  const hasOverlay = (isSidebarOverlay && showSidebar) || (isDrawerOverlay && showDrawer);
+
   return (
     <div className="anddy-shell">
       <TitleBar />
       <div className="anddy-body">
+        {hasOverlay && (
+          <div
+            className="panel-backdrop"
+            onClick={() => {
+              if (isDrawerOverlay && showDrawer) setShowDrawer(false);
+              else if (isSidebarOverlay && showSidebar) setShowSidebar(false);
+            }}
+          />
+        )}
+
         {showSidebar && (
           <>
-            <ChatSidebar width={sidebarWidth} />
-            <div className="resize-handle" onMouseDown={(e) => startResize('left', e)} title="Drag to resize sidebar" />
+            <ChatSidebar width={effectiveSidebarW} isOverlay={isSidebarOverlay} />
+            {!isSidebarOverlay && (
+              <div className="resize-handle" onMouseDown={(e) => startResize('left', e)} title="Drag to resize sidebar" />
+            )}
           </>
         )}
+
         <ChatView />
+
         {showDrawer && (
           <>
-            <div className="resize-handle" onMouseDown={(e) => startResize('right', e)} title="Drag to resize Assistant panel" />
-            <AssistantDrawer width={drawerWidth} />
+            {!isDrawerOverlay && (
+              <div className="resize-handle" onMouseDown={(e) => startResize('right', e)} title="Drag to resize Assistant panel" />
+            )}
+            <AssistantDrawer width={effectiveDrawerW} isOverlay={isDrawerOverlay} />
           </>
         )}
       </div>

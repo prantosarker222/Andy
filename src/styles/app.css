@@ -6,10 +6,10 @@
   background: var(--bg-app);
 }
 
-/* TitleBar */
+/* TitleBar: 3-zone responsive layout — right controls NEVER clip */
 .titlebar {
-  height: 40px;
-  min-height: 40px;
+  height: 42px;
+  min-height: 42px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -20,6 +20,73 @@
   -webkit-app-region: drag;
   user-select: none;
   overflow: hidden;
+  position: relative;
+  z-index: 70;
+}
+
+.titlebar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.titlebar-mid {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.titlebar-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  flex-shrink: 0;
+}
+
+.titlebar-project-pill {
+  min-width: 0;
+  max-width: 190px;
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+
+.titlebar-project-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.titlebar-model-select {
+  min-width: 72px;
+  max-width: 210px;
+  flex: 0 1 210px;
+  text-overflow: ellipsis;
+}
+
+.titlebar-update-btn {
+  flex-shrink: 0;
+  max-width: 165px;
+  overflow: hidden;
+}
+
+.titlebar-update-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.titlebar-width-pill {
+  flex-shrink: 0;
 }
 
 .no-drag {
@@ -57,6 +124,7 @@
   color: var(--text-secondary);
   font-size: 12px;
   cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .pill-btn:hover {
@@ -74,12 +142,13 @@
 .win-ctrls {
   display: flex;
   align-items: stretch;
-  height: 40px;
-  margin-left: 6px;
+  height: 42px;
+  margin-left: 4px;
+  flex-shrink: 0;
 }
 
 .win-btn {
-  width: 44px;
+  width: 42px;
   border: none;
   background: transparent;
   color: var(--text-secondary);
@@ -87,6 +156,7 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
 }
 
 .win-btn:hover {
@@ -104,17 +174,37 @@
   flex: 1;
   min-height: 0;
   display: flex;
+  position: relative;
+  overflow: hidden;
+}
+
+.panel-backdrop {
+  position: fixed;
+  inset: 42px 0 0 0;
+  background: rgba(4, 6, 10, 0.5);
+  backdrop-filter: blur(2px);
+  z-index: 50;
 }
 
 /* Left Chat Sidebar */
 .chat-sidebar {
-  width: 264px;
-  min-width: 230px;
+  width: 256px;
+  min-width: 200px;
+  flex-shrink: 0;
   background: var(--bg-surface);
   border-right: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+
+.chat-sidebar.overlay {
+  position: fixed;
+  top: 42px;
+  left: 0;
+  bottom: 0;
+  z-index: 60;
+  box-shadow: 10px 0 36px rgba(0, 0, 0, 0.6);
 }
 
 .sidebar-list {
@@ -142,6 +232,7 @@
 .chat-row.selected {
   background: var(--bg-active);
   color: var(--text-primary);
+  box-shadow: inset 2.5px 0 0 var(--teal);
 }
 
 .chat-row-actions {
@@ -483,13 +574,22 @@ textarea {
 }
 
 .drawer-tabs {
-  min-height: 38px;
+  min-height: 40px;
   padding: 5px 6px;
   border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.drawer-tabs-list {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 3px;
+  flex: 1;
+  min-width: 0;
 }
 
 .drawer-tab {
@@ -625,6 +725,7 @@ textarea {
 
 .composer-card:focus-within {
   border-color: var(--teal);
+  box-shadow: 0 0 0 2px rgba(20, 184, 166, 0.16), 0 8px 30px rgba(0, 0, 0, 0.32);
 }
 
 .composer-input {
@@ -640,13 +741,23 @@ textarea {
 
 /* Right Assistant Drawer */
 .assistant-drawer {
-  width: 310px;
-  min-width: 280px;
+  width: 360px;
+  min-width: 260px;
+  flex-shrink: 0;
   background: var(--bg-surface);
   border-left: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+
+.assistant-drawer.overlay {
+  position: fixed;
+  top: 42px;
+  right: 0;
+  bottom: 0;
+  z-index: 60;
+  box-shadow: -10px 0 36px rgba(0, 0, 0, 0.6);
 }
 
 /* Shared controls */
@@ -928,56 +1039,62 @@ textarea {
   resize: vertical;
 }
 
-@media (max-width: 768px) {
-  .titlebar {
-    padding: env(safe-area-inset-top, 4px) 10px 4px;
-    height: auto;
-    min-height: 44px;
-    flex-wrap: wrap;
-    gap: 6px;
+@media (max-width: 1120px) {
+  .titlebar-width-label,
+  .titlebar-project-prefix {
+    display: none;
   }
-
-  .sidebar,
-  .chat-sidebar {
-    position: fixed;
-    top: 48px;
-    left: 0;
-    bottom: 0;
-    width: min(280px, 85vw);
-    z-index: 60;
-    box-shadow: 8px 0 32px rgba(0, 0, 0, 0.65);
+  .titlebar-width-pill {
+    padding: 0 7px;
   }
-
-  .drawer {
-    position: fixed;
-    top: 48px;
-    right: 0;
-    bottom: 0;
-    width: min(340px, 92vw);
-    z-index: 60;
-    box-shadow: -8px 0 32px rgba(0, 0, 0, 0.65);
-  }
-
-  .chat-scroll {
-    padding: 14px 12px;
-  }
-
-  .composer-dock {
-    padding: 8px 10px calc(10px + env(safe-area-inset-bottom, 0px));
-  }
-
-  .welcome-grid {
-    grid-template-columns: 1fr;
+  .titlebar-model-select {
+    max-width: 165px;
+    flex-basis: 165px;
   }
 }
 
 @media (max-width: 1040px) {
   .titlebar .pill-btn {
     padding: 0 7px;
-    font-size: 11px;
+    font-size: 11.5px;
   }
+  .titlebar-conn-text,
+  .titlebar-assistant-label {
+    display: none;
+  }
+  .titlebar-model-select {
+    max-width: 145px;
+    flex-basis: 145px;
+  }
+}
 
-  .titlebar select.pill-btn {
-    max-width: 150px !important;
+@media (max-width: 960px) {
+  .titlebar-project-label {
+    display: none;
+  }
+  .titlebar-project-pill {
+    padding: 0 7px;
+  }
+}
+
+@media (max-width: 880px) {
+  .titlebar-hud-btn {
+    display: none;
+  }
+  .titlebar-model-select {
+    max-width: 120px;
+    flex-basis: 120px;
+  }
+}
+
+@media (max-width: 768px) {
+  .chat-scroll {
+    padding: 14px 12px;
+  }
+  .composer-dock {
+    padding: 8px 10px calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+  .welcome-grid {
+    grid-template-columns: 1fr;
   }
 }

@@ -528,32 +528,16 @@ export const SettingsModal: React.FC = () => {
 
         {tab === 'general' ? (
           <div style={{ flex: 1, padding: 20, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ fontWeight: 600, fontSize: 14 }}>Identity & Workspace</div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Assistant Name (Locked)</span>
-                <input
-                  className="input"
-                  value={draft.assistantName?.trim() || 'Andy'}
-                  readOnly
-                  disabled
-                  title="Assistant name is locked and cannot be edited."
-                  style={{ opacity: 0.72, cursor: 'not-allowed' }}
-                />
-                <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                  Fixed name — cannot be edited.
-                </span>
-              </label>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Project Display Name (optional)</span>
-                <input
-                  className="input"
-                  placeholder="Leave blank to use folder name"
-                  value={draft.projectDisplayName ?? ''}
-                  onChange={(e) => setDraft({ ...draft, projectDisplayName: e.target.value })}
-                />
-              </label>
-            </div>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>Workspace</div>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Project Display Name (optional)</span>
+              <input
+                className="input"
+                placeholder="Leave blank to use folder name"
+                value={draft.projectDisplayName ?? ''}
+                onChange={(e) => setDraft({ ...draft, projectDisplayName: e.target.value })}
+              />
+            </label>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '8px 10px', borderRadius: 8, background: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -817,7 +801,7 @@ export const SettingsModal: React.FC = () => {
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.5.8'}</strong>
+                Installed Version: <strong>v{appVersion || '1.5.9'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -1025,7 +1009,7 @@ export const SettingsModal: React.FC = () => {
                 </select>
               </label>
               <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Auto-Continue Command Retries (0–5)</span>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Auto-Continue Command Retries (0–10)</span>
                 <input
                   className="input"
                   type="number"
@@ -2899,22 +2883,16 @@ export const SettingsModal: React.FC = () => {
                       {draft.activePersonaId === currentPersona.id ? 'Active Persona' : 'Set as Active'}
                     </button>
                   </div>
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                      {currentPersona.id === 'persona-anddy' ? 'Name (Locked)' : 'Name'}
-                    </span>
-                    <input
-                      className="input"
-                      value={currentPersona.name}
-                      readOnly={currentPersona.id === 'persona-anddy'}
-                      disabled={currentPersona.id === 'persona-anddy'}
-                      style={currentPersona.id === 'persona-anddy' ? { opacity: 0.72, cursor: 'not-allowed' } : undefined}
-                      onChange={(e) => {
-                        if (currentPersona.id === 'persona-anddy') return;
-                        updatePersona({ name: e.target.value });
-                      }}
-                    />
-                  </label>
+                  {currentPersona.id !== 'persona-anddy' && (
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Name</span>
+                      <input
+                        className="input"
+                        value={currentPersona.name}
+                        onChange={(e) => updatePersona({ name: e.target.value })}
+                      />
+                    </label>
+                  )}
                   <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                     <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Description</span>
                     <input

@@ -450,10 +450,10 @@ async function createWindow() {
   const settings = await store.getSettings();
 
   mainWindow = new BrowserWindow({
-    width: 1180,
+    width: 1200,
     height: 780,
-    minWidth: 860,
-    minHeight: 580,
+    minWidth: 720,
+    minHeight: 500,
     show: !isSmokeTest && !startInTray,
     icon: createTrayIcon(),
     alwaysOnTop: isSmokeTest ? false : settings.alwaysOnTop,

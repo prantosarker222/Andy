@@ -1315,14 +1315,14 @@ export function initAndroidBridge() {
       delete: async () => [],
     },
     app: {
-      getVersion: async () => '1.5.8',
+      getVersion: async () => '1.5.9',
       checkForUpdate: async () => ({
         hasUpdate: false,
-        currentVersion: '1.5.8',
-        latestVersion: '1.5.8',
+        currentVersion: '1.5.9',
+        latestVersion: '1.5.9',
         releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
       }),
-      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.5.8' }),
+      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.5.9' }),
       downloadAndInstallUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       installDownloadedUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       onUpdateProgress: () => () => {},
