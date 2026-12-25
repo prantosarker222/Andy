@@ -426,7 +426,7 @@ export const AssistantDrawer: React.FC<{ width?: number; isOverlay?: boolean }> 
   const handleTogglePinSkill = async (skill: { slug: string; name: string; category?: string }) => {
     const res = await togglePinSkillToChat(skill);
     if (res.limitReached) {
-      setSkillMsg('Max 5 skills can be pinned per chat.');
+      setSkillMsg('Max 12 skills can be pinned per chat.');
     } else if (res.pinned) {
       setSkillMsg(`Pinned "${skill.name}" to current chat.`);
     } else {

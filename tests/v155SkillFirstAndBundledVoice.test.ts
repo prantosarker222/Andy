@@ -81,7 +81,7 @@ describe('v1.5.5 Skill-First Auto-Activation & Bundled Offline Bangla Voice', ()
     const lastEn = enEvents[enEvents.length - 1];
     if (lastEn.type === 'skills_activated') {
       expect(lastEn.skills.length).toBeGreaterThanOrEqual(1);
-      expect(lastEn.skills.length).toBeLessThanOrEqual(2);
+      expect(lastEn.skills.length).toBeLessThanOrEqual(8);
       expect(lastEn.skills.every((sk) => sk.source === 'auto')).toBe(true);
     }
 

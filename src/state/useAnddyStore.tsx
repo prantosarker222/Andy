@@ -1207,7 +1207,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setActiveChat(saved);
         return { pinned: false };
       }
-      if (existing.length >= 5) {
+      if (existing.length >= 12) {
         return { pinned: false, limitReached: true };
       }
       const nextChat: ChatSession = {

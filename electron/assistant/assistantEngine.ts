@@ -107,10 +107,104 @@ const SUBAGENT_IMPLEMENTED_TOOLS = new Set([
   'search_knowledge_base',
 ]);
 
+export const MAX_AUTO_ACTIVE_SKILLS = 8;
+export const MAX_PINNED_SKILLS = 12;
+const AUTO_SKILLS_TOTAL_CHAR_BUDGET = 22_000;
+const PINNED_SKILLS_TOTAL_CHAR_BUDGET = 24_000;
+
 const MID_TASK_NARRATION_REGEX =
-  /\b(next[,]?\s+i\s+will|now\s+i\s+will|let\s+me\s+now|proceeding\s+to|i'll\s+now|now\s+let's|going\s+to\s+run|next\s+step\s+is|i\s+will\s+now)\b/i;
+  /(\b(next[,]?\s+i\s+will|now\s+i\s+will|let\s+me\s+now|proceeding\s+to|i'll\s+now|now\s+let's|going\s+to\s+run|next\s+step\s+is|i\s+will\s+now)\b|এখন\s+আমি|পরবর্তী\s+ধাপে|এবার\s+আমি|শুরু\s+করছি|এখন\s+চেক\s+করব)/i;
 
 const QUESTION_END_REGEX = /[?？]\s*$/;
+
+const PURE_QUESTION_PROMPT_RE =
+  /(\b(can we|is it possible|how does|what is|why does|explain|tell me about|what do you think)\b|করা\s+যাবে\s+কি|সম্ভব\s+কি|কীভাবে\s+কাজ\s+করে|কেন\s+হয়|বুঝিয়ে\s+বলো)/i;
+
+const EXPLICIT_ACTION_PROMPT_RE =
+  /(\b(build|create|make|fix|implement|install|setup|set up|configure|audit|check|scrape|deploy|run|write|edit|update|refactor|debug|download|generate|convert|optimize|design|add|remove|delete|automate|solve|complete|finish)\b|তৈরি\s*কর|বানাও|বানিয়ে|ফিক্স\s*কর|ঠিক\s*কর|ইনস্টল\s*কর|সেটআপ|অডিট\s*কর|চেক\s*কর|চালু\s*কর|রিমুভ\s*কর|ডিলিট\s*কর|অ্যাড\s*কর|যোগ\s*কর|আপডেট\s*কর|ডাউনলোড\s*কর|করে\s*দাও|করে\s*দে|(?:\s|^)করো(?:\s|$|[।.,!?]))/i;
+
+const PASSIVE_ADVICE_RESPONSE_RE =
+  /(\b(follow these steps|here('s| is) how (you can|to)|you can run|you should run|run the following|run this command|steps to (do|fix|build|install|set up)|to get started[,]? run|would you like me to (start|proceed|do this|implement|build|run)|shall i (start|proceed|continue|implement|build|run)|let me know if you want me to (start|proceed|do|implement|build))\b|আপনি\s+(নিচের|এই|এভাবে|প্রথমে)|ধাপগুলো\s+অনুসরণ|কমান্ড(টি)?\s+রান\s+করুন|করতে\s+পারেন|শুরু\s+করব\s*কি|আমি\s+কি\s+শুরু|এগিয়ে\s+যাব\s*কি)/i;
+
+export interface AutonomousContinuationCheck {
+  mode: AgentMode;
+  userPrompt: string;
+  assistantText: string;
+  toolsExecutedInTurn: number;
+  hasIncompleteSteps: boolean;
+  askedClarificationInTurn: boolean;
+  consecutiveNudges: number;
+  enableAssistantTools: boolean;
+}
+
+export function evaluateAutonomousContinuation(
+  input: AutonomousContinuationCheck,
+): { shouldNudge: boolean; focusText?: string; nudgeMessage?: string } {
+  if (
+    !input.enableAssistantTools ||
+    input.askedClarificationInTurn ||
+    input.mode === 'ask' ||
+    input.mode === 'plan' ||
+    input.consecutiveNudges >= 5
+  ) {
+    return { shouldNudge: false };
+  }
+
+  const trimmed = input.assistantText.trim();
+  const endsWithQuestion = QUESTION_END_REGEX.test(trimmed);
+  const looksLikeDiySteps =
+    trimmed.length > 260 &&
+    (/(?:^|\n)\s*1\.\s+[\s\S]*\n\s*2\.\s+/.test(trimmed) ||
+      /```(?:bash|sh|powershell|pwsh|cmd|shell)\b/i.test(trimmed));
+
+  // Rule A — Goal Mode zero-action guard (ALWAYS nudge if 0 tools executed yet, even if asking permission)
+  if (input.mode === 'goal' && input.toolsExecutedInTurn === 0 && input.consecutiveNudges < 3) {
+    return {
+      shouldNudge: true,
+      focusText: 'Goal Mode: starting autonomous execution...',
+      nudgeMessage:
+        'GOAL MODE IS ACTIVE — DO NOT just explain, plan in text, or ask permission to begin. You have executed 0 tools so far. Immediately call `update_steps` and your execution tools (`list_dir`, `read_file`, `write_file`, `edit_file`, `run_command`, `browse_url`, etc.) right now to actually DO the work yourself end-to-end.',
+    };
+  }
+
+  // Rule B — Agent Mode explicit-action passive-advice guard
+  if (
+    input.mode === 'agent' &&
+    input.toolsExecutedInTurn === 0 &&
+    input.consecutiveNudges < 2 &&
+    EXPLICIT_ACTION_PROMPT_RE.test(input.userPrompt) &&
+    !PURE_QUESTION_PROMPT_RE.test(input.userPrompt) &&
+    (PASSIVE_ADVICE_RESPONSE_RE.test(trimmed) || looksLikeDiySteps)
+  ) {
+    return {
+      shouldNudge: true,
+      focusText: 'Executing directly with tools instead of giving instructions...',
+      nudgeMessage:
+        'STOP giving DIY instructions or telling the user what to run. You are an autonomous AI agent with full tool access. Immediately execute the task YOURSELF using your tools (`list_dir`, `read_file`, `write_file`, `edit_file`, `run_command`, `browse_url`, etc.) and report verified results only after completing the work.',
+    };
+  }
+
+  // Rule C — Incomplete steps or mid-task narration
+  if (input.hasIncompleteSteps && (input.mode === 'goal' || !endsWithQuestion)) {
+    return {
+      shouldNudge: true,
+      focusText: 'Continuing unfinished steps...',
+      nudgeMessage:
+        'You still have unfinished work or pending steps. Do NOT stop to narrate and do NOT restart from scratch — immediately call the next tool to continue, fix any error, and complete all remaining steps.',
+    };
+  }
+
+  if (MID_TASK_NARRATION_REGEX.test(trimmed) && !endsWithQuestion) {
+    return {
+      shouldNudge: true,
+      focusText: 'Continuing unfinished steps...',
+      nudgeMessage:
+        'You stopped right after narrating your next step. Immediately call the next tool to execute it yourself and keep going until the task is complete.',
+    };
+  }
+
+  return { shouldNudge: false };
+}
 
 export const ASSISTANT_TOOLS: LlmToolDefinition[] = [
   {
@@ -1203,11 +1297,13 @@ function buildSystemPrompt(params: {
   if (!params.toolsEnabled) return baseWithName;
 
   const clarificationRule =
-    params.clarificationPolicy === 'always_ask'
-      ? '- CLARIFICATION POLICY (ALWAYS ASK): Before making ANY file edit, project creation, or mutating command, confirm requirements with `ask_user` unless the user just approved a plan or answered your question.'
-      : params.clarificationPolicy === 'autonomous'
-        ? '- CLARIFICATION POLICY (AUTONOMOUS): Only call `ask_user` when critical information is completely missing or an action is irreversible.'
-        : '- CLARIFICATION POLICY (ASK WHEN AMBIGUOUS): If the user’s request lacks key details, has multiple valid approaches, or might just be a question, call `ask_user` with 2–4 crisp options BEFORE editing files or building anything.';
+    params.mode === 'goal'
+      ? '- GOAL MODE EXECUTION POLICY: The user has explicitly delegated this goal to you for end-to-end autonomous execution. NEVER stop on turn 1 to ask permission or write a DIY guide. Immediately inspect the workspace, call `update_steps`, execute every step yourself via tools, fix errors automatically, verify results, and only finish once every step is "done". Only call `ask_user` if a secret/password/account credential is missing and impossible to obtain locally.'
+      : params.clarificationPolicy === 'always_ask'
+        ? '- CLARIFICATION POLICY (ALWAYS ASK): Before making ANY file edit, project creation, or mutating command, confirm requirements with `ask_user` unless the user just approved a plan or answered your question.'
+        : params.clarificationPolicy === 'autonomous'
+          ? '- CLARIFICATION POLICY (AUTONOMOUS): Only call `ask_user` when critical information is completely missing or an action is irreversible.'
+          : '- CLARIFICATION POLICY (ASK WHEN AMBIGUOUS): If the user’s request lacks key details, has multiple valid approaches, or might just be a question, call `ask_user` with 2–4 crisp options BEFORE editing files or building anything.';
 
   const intentRule = `STRICT INTENT CLASSIFICATION (READ THIS FIRST):
 1. QUESTION / FEASIBILITY / DISCUSSION ("করা যাবে কি?", "can we", "is it possible", "how", "why", "explain", "what do you think"):
@@ -1238,6 +1334,11 @@ function buildSystemPrompt(params: {
 - Apply Strict Intent Classification above: answer questions without editing, clarify ambiguous requests via \`ask_user\`, and execute explicit action requests end-to-end.
 - When a command fails during an approved task, read the error, fix the root cause, and continue from where you stopped.`;
 
+  const autonomousRule =
+    params.mode === 'agent' || params.mode === 'goal'
+      ? `\n- AUTONOMOUS EXECUTION RULE (ACTION OVER ADVICE): You are an AUTONOMOUS EXECUTION AGENT — NOT a tutorial/advice chatbot. Whenever the user requests an action or sets a Goal, DO IT YOURSELF immediately using your tools (\`list_dir\`, \`read_file\`, \`write_file\`, \`edit_file\`, \`run_command\`, \`browse_url\`, \`desktop_action\`, etc.). NEVER tell the user "follow these steps", "run this command yourself", or ask "would you like me to proceed?" when they already told you to do it. Skills are INTERNAL playbooks for YOU to execute silently via tools — NEVER recite skill checklists back to the user as homework.`
+      : '';
+
   const reasoningInstruction =
     params.thinkingEffort === 'high'
       ? '- Think deeply before each phase: verify intent, inspect prerequisites, handle Windows edge cases, and verify every build/test output.'
@@ -1260,17 +1361,26 @@ function buildSystemPrompt(params: {
           .join('\n')}\nCall read_skill(slug) whenever a task matches one of these skills.\n</installed_skills>`
       : '';
 
+  const pinnedCharLimit = Math.max(
+    1800,
+    Math.min(4500, Math.floor(PINNED_SKILLS_TOTAL_CHAR_BUDGET / Math.max(1, params.pinnedSkillsContent?.length ?? 1))),
+  );
+  const autoCharLimit = Math.max(
+    1800,
+    Math.min(3500, Math.floor(AUTO_SKILLS_TOTAL_CHAR_BUDGET / Math.max(1, params.autoActiveSkillsContent?.length ?? 1))),
+  );
+
   const pinnedSkillsBlock =
     params.pinnedSkillsContent && params.pinnedSkillsContent.length > 0
-      ? `\n<pinned_skills count="${params.pinnedSkillsContent.length}">\nThe user explicitly PINNED these skills for this chat. Follow their rules, workflows, and checklists carefully:\n${params.pinnedSkillsContent
-          .map((s) => `### ${s.name} (${s.slug})\n${s.content.slice(0, 4500)}`)
+      ? `\n<pinned_skills count="${params.pinnedSkillsContent.length}">\nThe user explicitly PINNED these skills for this chat. These skills are INTERNAL EXECUTION PLAYBOOKS for YOU to apply directly by calling tools — NEVER recite them back to the user as DIY steps or instructions to run manually:\n${params.pinnedSkillsContent
+          .map((s) => `### ${s.name} (${s.slug})\n${s.content.slice(0, pinnedCharLimit)}`)
           .join('\n\n')}\n</pinned_skills>`
       : '';
 
   const autoActiveSkillsBlock =
     params.autoActiveSkillsContent && params.autoActiveSkillsContent.length > 0
-      ? `\n<auto_active_skills count="${params.autoActiveSkillsContent.length}">\nMANDATORY SKILL-FIRST EXECUTION: These specialized skills from Andy's curated built-in skill pack were automatically activated for this task. You MUST apply their workflows, checklists, and standards directly while solving the user's request:\n${params.autoActiveSkillsContent
-          .map((s) => `### ${s.name} (${s.slug})\n${s.content.slice(0, 3500)}`)
+      ? `\n<auto_active_skills count="${params.autoActiveSkillsContent.length}">\nMANDATORY SKILL-FIRST EXECUTION: These specialized skills from Andy's curated built-in skill pack were automatically activated for this task. These skills are INTERNAL EXECUTION PLAYBOOKS for YOU to apply directly by calling tools — NEVER recite them back to the user as DIY steps or instructions to run manually:\n${params.autoActiveSkillsContent
+          .map((s) => `### ${s.name} (${s.slug})\n${s.content.slice(0, autoCharLimit)}`)
           .join('\n\n')}\n</auto_active_skills>`
       : '';
 
@@ -1314,7 +1424,7 @@ YOUR NAME: ${name} (Windows Autonomous AI Assistant)
 - PROJECT FOLDER RULE: Save ALL created/edited files, downloads, cloned repos, artifacts, and screenshots inside "${params.workingDirectory}" unless the user explicitly specifies another path.
 ${intentRule}
 ${clarificationRule}
-${modeBlock}
+${modeBlock}${autonomousRule}
 - CODEBASE & CLEAN ORGANIZATION RULES:
   1. INSPECT EXISTING FILES FIRST: Before changing anything, review <project_workspace> and use \`list_dir\`, \`search_files\`, and \`read_file\`. Continue directly on top of the existing project!
   2. NO CLUTTER OR DUPLICATE FILES: Prefer \`edit_file\` on existing files rather than creating duplicate versions.
@@ -1942,7 +2052,7 @@ ${transcript}`;
     }> = [];
     const turnActiveSkills = new Map<string, ActiveSkillBadge>();
     const pinnedSlugSet = new Set<string>();
-    for (const pin of (chat.pinnedSkills ?? []).slice(0, 5)) {
+    for (const pin of (chat.pinnedSkills ?? []).slice(0, MAX_PINNED_SKILLS)) {
       const key = pin.slug.toLowerCase();
       if (pinnedSlugSet.has(key)) continue;
       pinnedSlugSet.add(key);
@@ -2023,13 +2133,40 @@ ${transcript}`;
       if (combinedEntries.length > 0) {
         const currentPrompt = lastUserMsg?.content?.trim() ?? '';
         if (currentPrompt) {
-          let ranked = searchSkillCatalogEntries(
+          const rankedBySlug = new Map<string, RemoteCatalogSkill & { alreadyInstalled?: boolean }>();
+          const primaryRanked = searchSkillCatalogEntries(
             currentPrompt,
             combinedEntries,
             pinnedSlugSet,
-            5,
+            16,
             { minScore: 8, allowSubstringFallback: false },
           ).filter((e) => !e.alreadyInstalled);
+          for (const item of primaryRanked) {
+            rankedBySlug.set(item.slug.toLowerCase(), item);
+          }
+
+          // Multi-domain clause scan: pick up specialized skills across every clause in a compound prompt
+          const clauses = currentPrompt
+            .split(/[,.;\n]+|\s+(?:and|with|plus|এবং|আর|সাথে|ও)\s+/i)
+            .map((part) => part.trim())
+            .filter((part) => part.length >= 6);
+          if (clauses.length >= 2) {
+            for (const clause of clauses.slice(0, 6)) {
+              const clauseHits = searchSkillCatalogEntries(
+                clause,
+                combinedEntries,
+                pinnedSlugSet,
+                4,
+                { minScore: 10, allowSubstringFallback: false },
+              ).filter((e) => !e.alreadyInstalled);
+              for (const item of clauseHits) {
+                const k = item.slug.toLowerCase();
+                if (!rankedBySlug.has(k)) rankedBySlug.set(k, item);
+              }
+            }
+          }
+
+          let ranked = Array.from(rankedBySlug.values());
 
           // Follow-up context: carry over topic from prior 1-2 user messages / chat title on short replies
           if (ranked.length === 0 && currentPrompt.length <= 48) {
@@ -2044,15 +2181,15 @@ ${transcript}`;
                 followUpQuery,
                 combinedEntries,
                 pinnedSlugSet,
-                5,
+                12,
                 { minScore: 10, allowSubstringFallback: false },
               ).filter((e) => !e.alreadyInstalled);
             }
           }
 
-          // Auto-inject full SKILL.md for top 2 matching skills so Andy applies them immediately
+          // Auto-inject full SKILL.md for up to MAX_AUTO_ACTIVE_SKILLS (8) matching skills
           const fallbackRemote: RemoteCatalogSkill[] = [];
-          for (const m of ranked.slice(0, 2)) {
+          for (const m of ranked.slice(0, MAX_AUTO_ACTIVE_SKILLS)) {
             const key = m.slug.toLowerCase();
             if (pinnedSlugSet.has(key)) continue;
             const customHit = await this.deps.store.getSkillBySlug(m.slug).catch(() => null);
@@ -2097,7 +2234,10 @@ ${transcript}`;
             }
           }
 
-          matchingRemoteSkills = [...fallbackRemote, ...ranked.slice(2)].map((e) => ({
+          matchingRemoteSkills = [
+            ...fallbackRemote,
+            ...ranked.slice(MAX_AUTO_ACTIVE_SKILLS, MAX_AUTO_ACTIVE_SKILLS + 6),
+          ].map((e) => ({
             slug: e.slug,
             name: e.name,
             description: e.description,
@@ -2178,6 +2318,7 @@ ${transcript}`;
 
     const maxSteps = mode === 'goal' ? 80 : 45;
     let consecutiveNudges = 0;
+    let toolsExecutedInTurn = 0;
     let consecutiveCommandFailures = 0;
     let lastFailedCmdNorm = '';
     let sameCommandFailures = 0;
@@ -2525,28 +2666,26 @@ ${transcript}`;
             break;
           }
 
-          // Never nudge if the model is asking the user a question
-          const endingWithQuestion = QUESTION_END_REGEX.test(assistantMsg.content.trim());
-          if (endingWithQuestion) {
-            break;
-          }
-
-          // Continuous Execution Watchdog: keep going if steps are incomplete or model only narrated next step
+          // Autonomous Execution Watchdog: prevent passive DIY advice / zero-action stops in Goal & Agent modes
           const hasIncompleteSteps = Boolean(
             chat.steps && chat.steps.some((s) => s.status === 'pending' || s.status === 'in_progress'),
           );
-          const looksMidTask = MID_TASK_NARRATION_REGEX.test(assistantMsg.content);
-
-          if ((hasIncompleteSteps || looksMidTask) && consecutiveNudges < 5 && settings.enableAssistantTools) {
+          const check = evaluateAutonomousContinuation({
+            mode,
+            userPrompt: lastUserMsg?.content ?? '',
+            assistantText: assistantMsg.content || res.text || '',
+            toolsExecutedInTurn,
+            hasIncompleteSteps,
+            askedClarificationInTurn,
+            consecutiveNudges,
+            enableAssistantTools: settings.enableAssistantTools,
+          });
+          if (check.shouldNudge && check.nudgeMessage) {
             consecutiveNudges += 1;
-            const focus = 'Continuing unfinished steps...';
+            const focus = check.focusText || 'Continuing unfinished steps...';
             chat.focusText = focus;
             this.deps.emit({ type: 'focus_update', chatId: chat.id, focusText: focus });
-            continuationTurns.push({
-              role: 'user',
-              content:
-                'You still have unfinished work or pending steps. Do NOT stop to narrate and do NOT restart from scratch — immediately call the next tool to continue, fix any error, and complete all remaining steps.',
-            });
+            continuationTurns.push({ role: 'user', content: check.nudgeMessage });
             await this.deps.store.saveChat(chat);
             continue;
           }
@@ -2564,6 +2703,7 @@ ${transcript}`;
               ...res.toolCalls.filter((tc) => tc.name !== 'ask_user'),
             ]
           : res.toolCalls;
+        toolsExecutedInTurn += orderedToolCalls.length;
 
         const batchFailures: Array<{ cmd: string; excerpt: string }> = [];
         for (const tc of orderedToolCalls) {
