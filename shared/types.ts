@@ -1073,6 +1073,14 @@ export interface AnddyApi {
       counts: Record<string, number>;
       error?: string;
     }>;
+    syncAllModelPools: () => Promise<{
+      ok: boolean;
+      entries: ModelPoolEntry[];
+      counts: Record<string, number>;
+      syncedProviders?: number;
+      error?: string;
+      errors?: string[];
+    }>;
     testModelPool: (limit?: number) => Promise<{
       ok: boolean;
       entries: ModelPoolEntry[];

@@ -1,20 +1,43 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpCircle,
+  Check,
+  ChevronDown,
+  ChevronRight,
   FolderOpen,
   ListTodo,
   Maximize2,
   Minus,
   PanelLeft,
   PanelLeftClose,
+  RefreshCw,
+  Search,
   Settings,
   Sparkles,
   Square,
   X,
 } from 'lucide-react';
-import type { UpdateStatus } from '../../shared/types';
+import type { ModelRole, UpdateStatus } from '../../shared/types';
 import { isMobileRuntime } from '../mobile/androidBridge';
 import { useAnddyStore } from '../state/useAnddyStore';
+import {
+  buildTopBarModelChoices,
+  formatContextBadge,
+  formatModelShortName,
+  getProviderLabel,
+  isChatUsableProfile,
+  normalizeEndpointKey,
+} from '../utils/modelSelector';
+
+const ROLE_FILTERS: Array<{ id: 'all' | ModelRole; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'reasoning', label: 'Reasoning' },
+  { id: 'coder', label: 'Coder' },
+  { id: 'vision', label: 'Vision' },
+  { id: 'fast', label: 'Fast' },
+  { id: 'general', label: 'General' },
+];
 
 export const TitleBar: React.FC = () => {
   const {
@@ -26,6 +49,8 @@ export const TitleBar: React.FC = () => {
     setShowDrawer,
     setShowSettings,
     setActiveModelProfile,
+    usePoolModel,
+    syncAllModelPools,
     setChatWidthMode,
     connectionStatus,
     recheckConnection,
@@ -36,6 +61,110 @@ export const TitleBar: React.FC = () => {
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   const [updateProgress, setUpdateProgress] = useState<{ percent: number; status: string } | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [modelMenuPos, setModelMenuPos] = useState<{ top: number; left: number; width: number }>({
+    top: 48,
+    left: 12,
+    width: 370,
+  });
+  const [modelSearch, setModelSearch] = useState('');
+  const [modelRoleFilter, setModelRoleFilter] = useState<'all' | ModelRole>('all');
+  const [showUnconfigured, setShowUnconfigured] = useState(false);
+  const [syncingModels, setSyncingModels] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+
+  const modelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const modelPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  const modelChoices = useMemo(
+    () => (settings ? buildTopBarModelChoices(settings) : null),
+    [settings],
+  );
+
+  const activeProfile = useMemo(() => {
+    if (!settings) return null;
+    return settings.profiles.find((p) => p.id === settings.activeProfileId) ?? settings.profiles[0] ?? null;
+  }, [settings]);
+
+  const activeIsNonChat = Boolean(activeProfile && !isChatUsableProfile(activeProfile));
+
+  const positionModelPopover = () => {
+    const btn = modelBtnRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const width = Math.min(370, Math.max(280, window.innerWidth - 24));
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+    const top = Math.min(rect.bottom + 6, Math.max(48, window.innerHeight - 200));
+    setModelMenuPos({ top, left, width });
+  };
+
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    positionModelPopover();
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (modelPopoverRef.current?.contains(target)) return;
+      if (modelBtnRef.current?.contains(target)) return;
+      setModelMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setModelMenuOpen(false);
+    };
+    const onResize = () => positionModelPopover();
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [modelMenuOpen]);
+
+  const handleSyncModels = async () => {
+    if (syncingModels) return;
+    setSyncingModels(true);
+    setSyncMsg(null);
+    const res = await syncAllModelPools();
+    setSyncingModels(false);
+    if (res.ok) {
+      setSyncMsg({ text: `Synced ${res.count} models`, isError: false });
+    } else {
+      setSyncMsg({ text: res.error || 'Sync failed', isError: true });
+    }
+  };
+
+  const normalizedQuery = modelSearch.trim().toLowerCase();
+
+  const filteredReadyProfiles = useMemo(() => {
+    if (!modelChoices) return [];
+    if (modelRoleFilter !== 'all') return [];
+    return modelChoices.readyProfiles.filter((p) => {
+      if (!normalizedQuery) return true;
+      const hay = `${p.name} ${p.model} ${getProviderLabel(p.baseUrl)} ${p.capability || ''}`.toLowerCase();
+      return hay.includes(normalizedQuery);
+    });
+  }, [modelChoices, modelRoleFilter, normalizedQuery]);
+
+  const filteredPoolEntries = useMemo(() => {
+    if (!modelChoices) return [];
+    return modelChoices.connectedPoolEntries.filter((entry) => {
+      if (modelRoleFilter !== 'all' && entry.role !== modelRoleFilter) return false;
+      if (!normalizedQuery) return true;
+      const hay = `${entry.id} ${formatModelShortName(entry.id)} ${entry.role} ${getProviderLabel(entry.baseUrl)} ${(entry.capabilities ?? []).join(' ')}`.toLowerCase();
+      return hay.includes(normalizedQuery);
+    });
+  }, [modelChoices, modelRoleFilter, normalizedQuery]);
+
+  const filteredUnconfigured = useMemo(() => {
+    if (!modelChoices || modelRoleFilter !== 'all') return [];
+    return modelChoices.unconfiguredProfiles.filter((p) => {
+      if (!normalizedQuery) return true;
+      const hay = `${p.name} ${p.model} ${getProviderLabel(p.baseUrl)}`.toLowerCase();
+      return hay.includes(normalizedQuery);
+    });
+  }, [modelChoices, modelRoleFilter, normalizedQuery]);
 
   useEffect(() => {
     void window.anddy.window.isMaximized().then(setIsMaximized);
@@ -156,18 +285,261 @@ export const TitleBar: React.FC = () => {
                       : 'Offline'}
               </span>
             </button>
-            <select
-              className="pill-btn titlebar-model-select"
-              value={settings.activeProfileId}
-              onChange={(e) => void setActiveModelProfile(e.target.value)}
-              title="Switch active AI model"
+            <button
+              ref={modelBtnRef}
+              type="button"
+              className={`pill-btn titlebar-model-select ${modelMenuOpen ? 'active' : ''} ${activeIsNonChat ? 'warn' : ''}`}
+              onClick={() => {
+                setSyncMsg(null);
+                setModelMenuOpen((prev) => !prev);
+              }}
+              title={
+                activeProfile
+                  ? `${activeProfile.name}\n${activeProfile.model}${activeIsNonChat ? '\n(Non-chat utility profile — click to switch to a chat model)' : '\n(Click to switch across all connected models)'}`
+                  : 'Switch active AI model'
+              }
+              aria-haspopup="listbox"
+              aria-expanded={modelMenuOpen}
             >
-              {settings.profiles.map((p) => (
-                <option key={p.id} value={p.id} style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
-                  {p.name} ({p.model})
-                </option>
-              ))}
-            </select>
+              {activeIsNonChat && (
+                <span className="model-warn-dot" aria-hidden="true" />
+              )}
+              <span className="titlebar-model-label">
+                {activeProfile
+                  ? activeProfile.name || formatModelShortName(activeProfile.model)
+                  : 'Select Model'}
+              </span>
+              {modelChoices && modelChoices.totalConnectedCount > 0 && (
+                <span className="model-count-chip">{modelChoices.totalConnectedCount}</span>
+              )}
+              <ChevronDown size={12} style={{ flexShrink: 0, opacity: 0.75 }} />
+            </button>
+
+            {modelMenuOpen && modelChoices && (
+              <div
+                ref={modelPopoverRef}
+                className="model-switcher-popover no-drag"
+                style={{
+                  top: `${modelMenuPos.top}px`,
+                  left: `${modelMenuPos.left}px`,
+                  width: `${modelMenuPos.width}px`,
+                }}
+                role="dialog"
+                aria-label="Switch connected AI model"
+              >
+                {activeIsNonChat && activeProfile && (
+                  <div className="model-switcher-warn">
+                    <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+                    <span>
+                      <strong>{activeProfile.name}</strong> is a {activeProfile.capability || 'utility'} profile — pick a chat model below.
+                    </span>
+                  </div>
+                )}
+
+                <div className="model-switcher-header">
+                  <div className="model-switcher-search">
+                    <Search size={12} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                    <input
+                      autoFocus
+                      type="text"
+                      value={modelSearch}
+                      onChange={(e) => setModelSearch(e.target.value)}
+                      placeholder="Search connected models..."
+                    />
+                    {modelSearch && (
+                      <button
+                        type="button"
+                        className="model-search-clear"
+                        onClick={() => setModelSearch('')}
+                        title="Clear search"
+                      >
+                        <X size={11} />
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="pill-btn model-sync-btn"
+                    onClick={() => void handleSyncModels()}
+                    disabled={syncingModels}
+                    title="Sync available models from all configured API keys"
+                  >
+                    <RefreshCw size={12} className={syncingModels ? 'spin' : ''} />
+                    <span>{syncingModels ? 'Syncing' : 'Sync'}</span>
+                  </button>
+                </div>
+
+                {syncMsg && (
+                  <div className={`model-sync-status ${syncMsg.isError ? 'error' : ''}`}>
+                    {syncMsg.text}
+                  </div>
+                )}
+
+                <div className="model-switcher-roles">
+                  {ROLE_FILTERS.map((rf) => (
+                    <button
+                      key={rf.id}
+                      type="button"
+                      className={`model-role-chip ${modelRoleFilter === rf.id ? 'active' : ''}`}
+                      onClick={() => setModelRoleFilter(rf.id)}
+                    >
+                      {rf.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="model-switcher-list">
+                  {filteredReadyProfiles.length > 0 && (
+                    <>
+                      <div className="model-switcher-section-label">
+                        Ready Profiles ({filteredReadyProfiles.length})
+                      </div>
+                      {filteredReadyProfiles.map((p) => {
+                        const isActive = p.id === settings.activeProfileId;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className={`model-switcher-item ${isActive ? 'active' : ''}`}
+                            onClick={() => {
+                              void setActiveModelProfile(p.id);
+                              setModelMenuOpen(false);
+                            }}
+                          >
+                            <div className="model-item-main">
+                              <span className="model-health-dot live" />
+                              <span className="model-item-title">{p.name}</span>
+                              {isActive && <Check size={13} className="model-item-check" />}
+                            </div>
+                            <div className="model-item-meta">
+                              <span className="model-item-id">{p.model}</span>
+                              <span className="model-provider-tag">{getProviderLabel(p.baseUrl)}</span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </>
+                  )}
+
+                  {filteredPoolEntries.length > 0 && (
+                    <>
+                      <div className="model-switcher-section-label">
+                        Connected API Key Models ({filteredPoolEntries.length})
+                      </div>
+                      {filteredPoolEntries.map((entry) => {
+                        const isActive = Boolean(
+                          activeProfile &&
+                            activeProfile.model.toLowerCase() === entry.id.toLowerCase() &&
+                            normalizeEndpointKey(activeProfile.baseUrl) === normalizeEndpointKey(entry.baseUrl),
+                        );
+                        const ctxBadge = formatContextBadge(entry.contextWindow);
+                        const dotClass =
+                          entry.healthStatus === 'live'
+                            ? 'live'
+                            : entry.healthStatus === 'rate_limited'
+                              ? 'rate_limited'
+                              : 'unknown';
+                        return (
+                          <button
+                            key={`${entry.baseUrl}::${entry.id}`}
+                            type="button"
+                            className={`model-switcher-item ${isActive ? 'active' : ''}`}
+                            onClick={() => {
+                              void usePoolModel(entry);
+                              setModelMenuOpen(false);
+                            }}
+                            title={entry.description || entry.id}
+                          >
+                            <div className="model-item-main">
+                              <span className={`model-health-dot ${dotClass}`} />
+                              <span className="model-item-title">{formatModelShortName(entry.id)}</span>
+                              {isActive && <Check size={13} className="model-item-check" />}
+                            </div>
+                            <div className="model-item-meta">
+                              <span className="model-item-id">{entry.id}</span>
+                              <span className="model-provider-tag">{getProviderLabel(entry.baseUrl)}</span>
+                              <span className="model-role-tag">{entry.role}</span>
+                              {ctxBadge && <span className="model-ctx-tag">{ctxBadge}</span>}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </>
+                  )}
+
+                  {modelChoices.connectedPoolEntries.length === 0 && !normalizedQuery && modelRoleFilter === 'all' && (
+                    <div className="model-switcher-empty">
+                      <div>No extra pool models synced yet.</div>
+                      <button
+                        type="button"
+                        className="pill-btn active"
+                        onClick={() => void handleSyncModels()}
+                        disabled={syncingModels}
+                      >
+                        <RefreshCw size={12} className={syncingModels ? 'spin' : ''} />
+                        <span>Sync Models from API Keys</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {filteredReadyProfiles.length === 0 &&
+                    filteredPoolEntries.length === 0 &&
+                    (normalizedQuery || modelRoleFilter !== 'all') && (
+                      <div className="model-switcher-empty">
+                        <div>No connected models match your filter.</div>
+                      </div>
+                    )}
+
+                  {filteredUnconfigured.length > 0 && (
+                    <div className="model-switcher-unconfigured">
+                      <button
+                        type="button"
+                        className="model-switcher-toggle"
+                        onClick={() => setShowUnconfigured((v) => !v)}
+                      >
+                        {showUnconfigured ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                        <span>Other Profiles — No API Key ({filteredUnconfigured.length})</span>
+                      </button>
+                      {showUnconfigured &&
+                        filteredUnconfigured.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className="model-switcher-item muted"
+                            onClick={() => {
+                              void setActiveModelProfile(p.id);
+                              setModelMenuOpen(false);
+                            }}
+                          >
+                            <div className="model-item-main">
+                              <span className="model-health-dot unknown" />
+                              <span className="model-item-title">{p.name}</span>
+                            </div>
+                            <div className="model-item-meta">
+                              <span className="model-item-id">{p.model}</span>
+                              <span className="model-provider-tag">{getProviderLabel(p.baseUrl)}</span>
+                            </div>
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="model-switcher-footer">
+                  <button
+                    type="button"
+                    className="model-switcher-footer-btn"
+                    onClick={() => {
+                      setModelMenuOpen(false);
+                      setShowSettings(true);
+                    }}
+                  >
+                    <Settings size={12} />
+                    <span>Manage API keys in Settings</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </>
         )}
 

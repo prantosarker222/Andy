@@ -91,15 +91,23 @@ export function countPoolByRole(entries: ModelPoolEntry[]): Record<string, numbe
 
 export async function syncModelPoolFromProfile(
   profile: ModelProfile,
+  existingPool: ModelPoolEntry[] = [],
 ): Promise<{ ok: boolean; entries: ModelPoolEntry[]; counts: Record<string, number>; error?: string }> {
   const res = await listModels(profile);
   if (!res.ok) {
     return { ok: false, entries: [], counts: {}, error: res.error || 'Failed to fetch models.' };
   }
+  const baseKey = profile.baseUrl.trim().toLowerCase().replace(/\/+$/, '');
+  const prevByKey = new Map<string, ModelPoolEntry>();
+  for (const prev of existingPool) {
+    const pKey = `${prev.baseUrl.trim().toLowerCase().replace(/\/+$/, '')}::${prev.id.toLowerCase()}`;
+    prevByKey.set(pKey, prev);
+  }
   const now = Date.now();
   const entries: ModelPoolEntry[] = res.models.map((id) => {
     const role = classifyModelRole(id);
     const meta = describeModelCapabilities(id, role);
+    const prev = prevByKey.get(`${baseKey}::${id.toLowerCase()}`);
     return {
       id,
       role,
@@ -110,13 +118,98 @@ export async function syncModelPoolFromProfile(
       capabilities: meta.capabilities,
       description: meta.description,
       contextWindow: estimateModelContextWindow(id),
-      healthStatus: 'unknown',
+      healthStatus: prev?.healthStatus ?? 'unknown',
+      latencyMs: prev?.latencyMs,
+      healthError: prev?.healthError,
+      lastCheckedAt: prev?.lastCheckedAt,
     };
   });
   return {
     ok: true,
     entries,
     counts: countPoolByRole(entries),
+  };
+}
+
+export async function syncAllConfiguredModelPools(
+  profiles: ModelProfile[],
+  existingPool: ModelPoolEntry[] = [],
+): Promise<{
+  ok: boolean;
+  entries: ModelPoolEntry[];
+  counts: Record<string, number>;
+  syncedProviders: number;
+  errors: string[];
+}> {
+  const norm = (u: string) => (u || '').trim().toLowerCase().replace(/\/+$/, '');
+  const seedsByBase = new Map<string, ModelProfile>();
+
+  for (const p of profiles) {
+    if (!p.apiKey?.trim()) continue;
+    if (p.capability === 'image' || p.capability === 'video') continue;
+    const baseKey = norm(p.baseUrl);
+    if (!baseKey || baseKey.includes('/v1/genai')) continue;
+    const current = seedsByBase.get(baseKey);
+    if (!current) {
+      seedsByBase.set(baseKey, p);
+    } else if (current.capability === 'audio' && p.capability !== 'audio') {
+      // Prefer a non-audio (text/vision) profile as the seed when available
+      seedsByBase.set(baseKey, p);
+    }
+  }
+
+  const seeds = Array.from(seedsByBase.entries());
+  if (seeds.length === 0) {
+    return {
+      ok: false,
+      entries: [...existingPool],
+      counts: countPoolByRole(existingPool),
+      syncedProviders: 0,
+      errors: ['No configured API keys found.'],
+    };
+  }
+
+  const results = await Promise.allSettled(
+    seeds.map(async ([baseKey, seed]) => {
+      const res = await syncModelPoolFromProfile(seed, existingPool);
+      return { baseKey, seed, res };
+    }),
+  );
+
+  const succeededBases = new Set<string>();
+  const freshEntries: ModelPoolEntry[] = [];
+  const errors: string[] = [];
+  let syncedProviders = 0;
+
+  for (const settled of results) {
+    if (settled.status === 'rejected') {
+      errors.push(settled.reason instanceof Error ? settled.reason.message : String(settled.reason));
+      continue;
+    }
+    const { baseKey, seed, res } = settled.value;
+    if (res.ok && res.entries.length > 0) {
+      succeededBases.add(baseKey);
+      freshEntries.push(...res.entries);
+      syncedProviders += 1;
+    } else if (res.error) {
+      errors.push(`${seed.name}: ${res.error}`);
+    }
+  }
+
+  // Keep previous entries for endpoints that weren't successfully refreshed so transient errors don't wipe them
+  const preserved = existingPool.filter((e) => !succeededBases.has(norm(e.baseUrl)));
+  const dedup = new Map<string, ModelPoolEntry>();
+  for (const entry of [...preserved, ...freshEntries]) {
+    dedup.set(`${norm(entry.baseUrl)}::${entry.id.toLowerCase()}`, entry);
+  }
+  const merged = Array.from(dedup.values());
+
+  return {
+    ok: syncedProviders > 0 || merged.length > 0,
+    entries: merged,
+    counts: countPoolByRole(merged),
+    syncedProviders,
+    errors,
   };
 }
 

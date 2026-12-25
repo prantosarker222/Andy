@@ -273,6 +273,7 @@ interface AnddyContextValue {
   saveSettings: (next: AnddySettings) => Promise<void>;
   setActiveModelProfile: (profileId: string) => Promise<void>;
   usePoolModel: (entry: ModelPoolEntry) => Promise<void>;
+  syncAllModelPools: () => Promise<{ ok: boolean; count: number; syncedProviders?: number; error?: string }>;
   setActivePersona: (personaId: string) => Promise<void>;
   toggleAlwaysOnTop: () => Promise<void>;
   toggleAssistantTools: () => Promise<void>;
@@ -1384,18 +1385,25 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const usePoolModel = useCallback(
     async (entry: ModelPoolEntry) => {
       if (!settings) return;
+      const norm = (u: string) => (u || '').trim().toLowerCase().replace(/\/+$/, '');
       const existing = settings.profiles.find(
         (p) =>
           p.model.toLowerCase() === entry.id.toLowerCase() &&
-          p.baseUrl.trim().toLowerCase() === entry.baseUrl.trim().toLowerCase(),
+          norm(p.baseUrl) === norm(entry.baseUrl),
       );
       if (existing) {
         await setActiveModelProfile(existing.id);
         return;
       }
       const source =
-        settings.profiles.find((p) => p.id === entry.sourceProfileId) ??
-        settings.profiles.find((p) => p.baseUrl.trim().toLowerCase() === entry.baseUrl.trim().toLowerCase() && p.apiKey.trim()) ??
+        settings.profiles.find((p) => p.id === entry.sourceProfileId && p.apiKey?.trim()) ??
+        settings.profiles.find((p) => norm(p.baseUrl) === norm(entry.baseUrl) && p.apiKey?.trim()) ??
+        settings.profiles.find(
+          (p) =>
+            p.baseUrl.toLowerCase().includes('nvidia.com') &&
+            entry.baseUrl.toLowerCase().includes('nvidia.com') &&
+            p.apiKey?.trim(),
+        ) ??
         settings.profiles[0];
       const created: ModelProfile = {
         ...source,
@@ -1405,6 +1413,10 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         baseUrl: entry.baseUrl,
         model: entry.id,
         capability: entry.role === 'vision' ? 'vision' : entry.role === 'image' ? 'image' : 'text',
+        extraBody:
+          entry.role === 'reasoning' && entry.baseUrl.toLowerCase().includes('nvidia.com')
+            ? source.extraBody
+            : undefined,
       };
       const saved = await window.anddy.settings.save({
         ...settings,
@@ -1416,6 +1428,26 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     },
     [checkProfileConnection, setActiveModelProfile, settings],
   );
+
+  const syncAllModelPools = useCallback(async () => {
+    try {
+      const res = await window.anddy.llm.syncAllModelPools();
+      const fresh = await window.anddy.settings.get();
+      setSettings(fresh);
+      return {
+        ok: res.ok,
+        count: res.entries?.length ?? fresh.modelPool?.length ?? 0,
+        syncedProviders: res.syncedProviders,
+        error: res.error,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        count: settings?.modelPool?.length ?? 0,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }, [settings?.modelPool?.length]);
 
   const recheckConnection = useCallback(async () => {
     if (!settings) return;
@@ -1720,6 +1752,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         saveSettings,
         setActiveModelProfile,
         usePoolModel,
+        syncAllModelPools,
         setActivePersona,
         toggleAlwaysOnTop,
         toggleAssistantTools,

@@ -58,7 +58,7 @@ import {
   syncRemoteSkillCatalog,
 } from './github/skillCatalog';
 import { listModels, testConnection } from './llm/client';
-import { countPoolByRole, probeModelPoolHealth, syncModelPoolFromProfile } from './llm/modelPool';
+import { countPoolByRole, probeModelPoolHealth, syncAllConfiguredModelPools, syncModelPoolFromProfile } from './llm/modelPool';
 import { discoverLocalModels } from './llm/localDiscovery';
 import { getOfflineWhisperStatus, installOfflineWhisper } from './llm/offlineWhisper';
 import { transcribeAudioWithApi, type VoiceLanguage } from './llm/speechToText';
@@ -931,11 +931,13 @@ function registerIpc() {
   ipcMain.handle('llm:testConnection', (_e, profile: ModelProfile) => testConnection(profile));
   ipcMain.handle('llm:listModels', (_e, profile: ModelProfile) => listModels(profile));
   ipcMain.handle('llm:syncModelPool', async (_e, profile: ModelProfile) => {
-    const res = await syncModelPoolFromProfile(profile);
-    if (!res.ok) return res;
     const s = await store.getSettings();
-    const sameBase = profile.baseUrl.trim().toLowerCase();
-    const others = (s.modelPool ?? []).filter((e) => e.baseUrl.trim().toLowerCase() !== sameBase);
+    const res = await syncModelPoolFromProfile(profile, s.modelPool ?? []);
+    if (!res.ok) return res;
+    const sameBase = profile.baseUrl.trim().toLowerCase().replace(/\/+$/, '');
+    const others = (s.modelPool ?? []).filter(
+      (e) => e.baseUrl.trim().toLowerCase().replace(/\/+$/, '') !== sameBase,
+    );
     const merged = [...others, ...res.entries];
     await store.saveSettings({
       ...s,
@@ -943,6 +945,32 @@ function registerIpc() {
       modelPoolSyncedAt: Date.now(),
     });
     return { ok: true, entries: merged, counts: countPoolByRole(merged) };
+  });
+  ipcMain.handle('llm:syncAllModelPools', async () => {
+    const s = await store.getSettings();
+    const res = await syncAllConfiguredModelPools(s.profiles, s.modelPool ?? []);
+    if (res.ok && res.entries.length > 0) {
+      await store.saveSettings({
+        ...s,
+        modelPool: res.entries,
+        modelPoolSyncedAt: Date.now(),
+      });
+      return {
+        ok: true,
+        entries: res.entries,
+        counts: res.counts,
+        syncedProviders: res.syncedProviders,
+        errors: res.errors,
+      };
+    }
+    return {
+      ok: false,
+      entries: s.modelPool ?? [],
+      counts: countPoolByRole(s.modelPool ?? []),
+      syncedProviders: 0,
+      error: res.errors.join('; ') || 'No configured API keys found.',
+      errors: res.errors,
+    };
   });
   ipcMain.handle('llm:testModelPool', async (_e, limit?: number) => {
     const s = await store.getSettings();
@@ -1565,21 +1593,27 @@ void app.whenReady().then(async () => {
       return undefined;
     })
     .catch(() => {});
-  // Background standby model-pool auto-sync (keeps single-key multi-model team connected & ready)
+  // Background standby model-pool auto-sync (keeps all configured API-key providers connected & ready)
   void store
     .getSettings()
     .then(async (s) => {
+      const norm = (u: string) => (u || '').trim().toLowerCase().replace(/\/+$/, '');
+      const poolBases = new Set((s.modelPool ?? []).map((e) => norm(e.baseUrl)));
+      const missingProvider = s.profiles.some(
+        (p) =>
+          Boolean(p.apiKey?.trim()) &&
+          p.capability !== 'image' &&
+          p.capability !== 'video' &&
+          !norm(p.baseUrl).includes('/v1/genai') &&
+          !poolBases.has(norm(p.baseUrl)),
+      );
       const poolStale =
         (s.modelPool?.length ?? 0) === 0 ||
         !s.modelPoolSyncedAt ||
-        Date.now() - s.modelPoolSyncedAt > 12 * 60 * 60 * 1000;
+        Date.now() - s.modelPoolSyncedAt > 12 * 60 * 60 * 1000 ||
+        missingProvider;
       if (!poolStale) return;
-      const seedProf =
-        s.profiles.find((p) => p.id === s.activeProfileId && p.apiKey?.trim()) ??
-        s.profiles.find((p) => p.baseUrl.toLowerCase().includes('nvidia.com') && p.apiKey?.trim()) ??
-        s.profiles.find((p) => Boolean(p.apiKey?.trim()));
-      if (!seedProf) return;
-      const synced = await syncModelPoolFromProfile(seedProf);
+      const synced = await syncAllConfiguredModelPools(s.profiles, s.modelPool ?? []);
       if (synced.ok && synced.entries.length > 0) {
         const latest = await store.getSettings();
         await store.saveSettings({

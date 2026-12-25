@@ -19,7 +19,7 @@ function ghHeaders(pat: string, accept = 'application/vnd.github+json'): Record<
   const headers: Record<string, string> = {
     Accept: accept,
     'Content-Type': 'application/json',
-    'User-Agent': 'Andy-Skills-Backup/1.6.0',
+    'User-Agent': 'Andy-Skills-Backup/1.6.1',
   };
   if (pat.trim()) {
     headers.Authorization = `Bearer ${pat.trim()}`;
