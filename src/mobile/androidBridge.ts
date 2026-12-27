@@ -840,6 +840,15 @@ export function initAndroidBridge() {
       readFileAttachment: async () => null,
       getPathForFile: () => '',
       pickFolder: async () => '/AndyWorkspace',
+      createSubfolder: async (parentDir: string, folderName: string) => {
+        const safe = (folderName ?? '')
+          .trim()
+          .replace(/[<>:"/\\|?*\x00-\x1f]/g, '-')
+          .replace(/^\.+|\.+$/g, '')
+          .slice(0, 64);
+        if (!safe) return { ok: false, error: 'Invalid subfolder name.' };
+        return { ok: true, path: `${parentDir.replace(/\/+$/, '')}/${safe}` };
+      },
       exportMarkdown: async (title, markdown) => {
         const blob = new Blob([markdown], { type: 'text/markdown' });
         const url = URL.createObjectURL(blob);
@@ -997,15 +1006,20 @@ export function initAndroidBridge() {
         return summaries.sort((a, b) => (a.pinned !== b.pinned ? (a.pinned ? -1 : 1) : b.updatedAt - a.updatedAt));
       },
       get: async (id) => getAllChats()[id] ?? null,
-      create: async (personaId, modelProfileId) => {
+      create: async (personaId, modelProfileId, title, projectFolder) => {
         const s = readJson<AnddySettings>('settings', DEFAULT_SETTINGS);
         const now = Date.now();
+        const cleanTitle = (title ?? '').trim().slice(0, 80);
+        const hasCustomTitle =
+          cleanTitle.length > 0 && cleanTitle.toLowerCase() !== 'new chat';
         const c: ChatSession = {
           id: uid('chat'),
-          title: 'New Chat',
+          title: hasCustomTitle ? cleanTitle : 'New Chat',
           pinned: false,
           personaId: personaId || s.activePersonaId,
           modelProfileId: modelProfileId || s.activeProfileId,
+          ...(projectFolder?.trim() ? { projectFolder: projectFolder.trim() } : {}),
+          ...(hasCustomTitle ? { setupCompleted: true } : {}),
           messages: [],
           createdAt: now,
           updatedAt: now,
@@ -1362,14 +1376,14 @@ export function initAndroidBridge() {
       },
     },
     app: {
-      getVersion: async () => '1.6.4',
+      getVersion: async () => '1.6.5',
       checkForUpdate: async () => ({
         hasUpdate: false,
-        currentVersion: '1.6.4',
-        latestVersion: '1.6.4',
+        currentVersion: '1.6.5',
+        latestVersion: '1.6.5',
         releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
       }),
-      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.6.4' }),
+      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.6.5' }),
       downloadAndInstallUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       installDownloadedUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       onUpdateProgress: () => () => {},

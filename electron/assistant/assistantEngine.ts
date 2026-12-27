@@ -1604,7 +1604,9 @@ export class AssistantEngine {
     chat.personaId = params.personaId;
     chat.modelProfileId = params.modelProfileId;
     if (params.mode) chat.mode = params.mode;
-    if (chat.messages.length === 0 && params.prompt.trim()) {
+    const hasCustomTitle =
+      Boolean(chat.title?.trim()) && chat.title.trim().toLowerCase() !== 'new chat';
+    if (chat.messages.length === 0 && params.prompt.trim() && !hasCustomTitle) {
       chat.title = params.prompt.trim().slice(0, 44);
     }
 

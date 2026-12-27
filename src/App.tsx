@@ -4,6 +4,7 @@ import { ChatSidebar } from './components/ChatSidebar';
 import { ChatView } from './components/ChatView';
 import { CommandPalette } from './components/CommandPalette';
 import { ImageAnnotatorModal } from './components/ImageAnnotatorModal';
+import { NewChatSetupModal } from './components/NewChatSetupModal';
 import { PreviewModals } from './components/PreviewModals';
 import { SettingsModal } from './components/SettingsModal';
 import { SpotlightHud } from './components/SpotlightHud';
@@ -137,7 +138,12 @@ const AppShell: React.FC = () => {
 
 export const App: React.FC = () => {
   const isHud = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('hud') === '1';
-  return <AnddyProvider>{isHud ? <SpotlightHud /> : <AppShell />}</AnddyProvider>;
+  return (
+    <AnddyProvider>
+      {isHud ? <SpotlightHud /> : <AppShell />}
+      <NewChatSetupModal />
+    </AnddyProvider>
+  );
 };
 
 export default App;

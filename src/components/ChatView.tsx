@@ -40,6 +40,7 @@ import {
 import { AgentMode, AgentStep, ChatMessage, getThinkingControlSupport, ThinkingEffort, ToolActivity, WorkspaceEntry } from '../../shared/types';
 import { useAnddyStore } from '../state/useAnddyStore';
 import { blobToWavBase64 } from '../utils/audioWav';
+import { needsConversationSetup } from '../utils/newChatValidation';
 import { extractEmbeddedBlocks, GenerativeWidgetCard } from './GenerativeWidgetCard';
 
 const SLASH_COMMANDS = [
@@ -679,6 +680,7 @@ export const ChatView: React.FC = () => {
     setShowSettings,
     pickWorkingDirectory,
     saveSettings,
+    openNewChatSetup,
   } = useAnddyStore();
 
   const [input, setInput] = useState('');
@@ -1107,6 +1109,20 @@ export const ChatView: React.FC = () => {
     !activeProfile.baseUrl.includes('localhost') &&
     !activeProfile.baseUrl.includes('127.0.0.1');
 
+  const setupRequired = needsConversationSetup({
+    activeChat,
+    workingDirectory: settings?.workingDirectory,
+  });
+  const prevSetupChatIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const prevId = prevSetupChatIdRef.current;
+    prevSetupChatIdRef.current = activeChat?.id ?? null;
+    if (prevId !== activeChat?.id && activeChat?.setupCompleted) {
+      setInput('');
+    }
+  }, [activeChat?.id, activeChat?.setupCompleted]);
+
   const applySlashCommand = async (cmd: string) => {
     setInput('');
     if (cmd === '/ask') await setAgentMode('ask');
@@ -1146,6 +1162,10 @@ export const ChatView: React.FC = () => {
       return;
     }
     const promptToSend = trimmed || 'Analyze the attached image(s) and summarize everything you see.';
+    if (setupRequired) {
+      openNewChatSetup({ prompt: promptToSend, attachments });
+      return;
+    }
     setInput('');
     if (isStreaming) {
       enqueueMessage(promptToSend);
@@ -1507,29 +1527,62 @@ export const ChatView: React.FC = () => {
               <strong>{activeProfile?.model || 'any API model'}</strong>.
             </p>
 
-            {settings && (
-              <div
-                style={{
-                  marginTop: 12,
-                  padding: '6px 12px',
-                  borderRadius: 9,
-                  background: 'var(--bg-elevated)',
-                  border: '1px solid var(--border-subtle)',
-                  fontSize: 12,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 8,
-                }}
-              >
-                <FolderOpen size={13} color="var(--teal)" />
-                <span style={{ color: 'var(--text-secondary)' }}>
-                  Project Folder:{' '}
-                  <strong style={{ color: 'var(--text-primary)' }}>{settings.workingDirectory}</strong>
-                </span>
-                <button className="btn btn-sm" style={{ padding: '2px 8px', fontSize: 11 }} onClick={() => void pickWorkingDirectory()}>
-                  Set Folder
+            {setupRequired ? (
+              <div className="setup-required-banner">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 3, textAlign: 'left', flex: 1 }}>
+                  <div style={{ fontWeight: 700, fontSize: 13, color: '#fcd34d' }}>
+                    নতুন কনভারসেশন শুরুর আগে ফোল্ডার ও চ্যাটের নাম সেট করুন
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    Set a dedicated Project Folder and Project/Chat Name before sending your first message.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  style={{ flexShrink: 0 }}
+                  onClick={() => openNewChatSetup()}
+                >
+                  <FolderOpen size={12} /> Set Folder & Name
                 </button>
               </div>
+            ) : (
+              settings && (
+                <div
+                  style={{
+                    marginTop: 12,
+                    padding: '6px 12px',
+                    borderRadius: 9,
+                    background: 'var(--bg-elevated)',
+                    border: '1px solid var(--border-subtle)',
+                    fontSize: 12,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <FolderOpen size={13} color="var(--teal)" />
+                  <span style={{ color: 'var(--text-secondary)' }}>
+                    Project:{' '}
+                    <strong style={{ color: 'var(--text-primary)' }}>
+                      {activeChat?.title || 'Ready'}
+                    </strong>{' '}
+                    · Folder:{' '}
+                    <strong style={{ color: 'var(--text-primary)' }}>
+                      {activeChat?.projectFolder || settings.workingDirectory}
+                    </strong>
+                  </span>
+                  <button
+                    className="btn btn-sm"
+                    style={{ padding: '2px 8px', fontSize: 11 }}
+                    onClick={() => void pickWorkingDirectory()}
+                  >
+                    Change
+                  </button>
+                </div>
+              )
             )}
 
             {missingKey && (
@@ -1561,6 +1614,10 @@ export const ChatView: React.FC = () => {
                   onClick={() => {
                     if (missingKey) {
                       setShowSettings(true);
+                      return;
+                    }
+                    if (setupRequired) {
+                      openNewChatSetup({ prompt: item.prompt, attachments });
                       return;
                     }
                     void sendMessage(item.prompt);
@@ -2323,8 +2380,13 @@ export const ChatView: React.FC = () => {
                 className="btn btn-primary btn-sm"
                 disabled={!input.trim() && attachments.length === 0}
                 onClick={() => void submit()}
+                title={
+                  setupRequired
+                    ? 'Set Project Folder & Chat Name to start conversation'
+                    : 'Send message (Enter)'
+                }
               >
-                <Send size={12} /> Send
+                <Send size={12} /> {setupRequired ? 'Setup & Send' : 'Send'}
               </button>
             )}
           </div>

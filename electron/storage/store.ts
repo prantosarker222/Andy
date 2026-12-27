@@ -305,6 +305,7 @@ const DEFAULT_SETTINGS: AnddySettings = {
   fontSizePx: 13.5,
   chatWallpaper: 'none',
   dailyBudgetUsd: 0,
+  recentWorkingDirectories: [],
 };
 
 export class AnddyStore {
@@ -683,6 +684,9 @@ export class AnddyStore {
           typeof parsed.dailyBudgetUsd === 'number' && parsed.dailyBudgetUsd >= 0
             ? parsed.dailyBudgetUsd
             : 0,
+        recentWorkingDirectories: Array.isArray(parsed.recentWorkingDirectories)
+          ? parsed.recentWorkingDirectories.map((d) => String(d ?? '').trim()).filter(Boolean).slice(0, 8)
+          : [],
         autoBackupSkillsToGitHub: Boolean(parsed.autoBackupSkillsToGitHub),
         skillsCatalogRepo:
           typeof parsed.skillsCatalogRepo === 'string' &&
@@ -773,6 +777,26 @@ export class AnddyStore {
         typeof settings.dailyBudgetUsd === 'number' && settings.dailyBudgetUsd >= 0
           ? settings.dailyBudgetUsd
           : 0,
+      recentWorkingDirectories: (() => {
+        const homeLow = path.resolve(os.homedir()).toLowerCase();
+        const raw = [
+          settings.workingDirectory,
+          ...(Array.isArray(settings.recentWorkingDirectories) ? settings.recentWorkingDirectories : []),
+        ];
+        const seen = new Set<string>();
+        const out: string[] = [];
+        for (const item of raw) {
+          const trimmed = String(item ?? '').trim();
+          if (!trimmed) continue;
+          const resolved = path.resolve(trimmed);
+          const low = resolved.toLowerCase();
+          if (low === homeLow || seen.has(low)) continue;
+          seen.add(low);
+          out.push(resolved);
+          if (out.length >= 8) break;
+        }
+        return out;
+      })(),
       autoBackupSkillsToGitHub: Boolean(settings.autoBackupSkillsToGitHub),
       skillsCatalogRepo:
         settings.skillsCatalogRepo?.trim() &&
@@ -812,16 +836,29 @@ export class AnddyStore {
     return path.join(this.chatsDir, `${id.replace(/[^a-zA-Z0-9_-]/g, '')}.json`);
   }
 
-  async createChat(personaId?: string, modelProfileId?: string): Promise<ChatSession> {
+  async createChat(
+    personaId?: string,
+    modelProfileId?: string,
+    title?: string,
+    projectFolder?: string,
+  ): Promise<ChatSession> {
     await this.ensureDirs();
     const settings = await this.getSettings();
     const now = Date.now();
+    const cleanTitle = (title ?? '').trim().slice(0, 80);
+    const hasCustomTitle =
+      cleanTitle.length > 0 && cleanTitle.toLowerCase() !== 'new chat';
+    const resolvedFolder = projectFolder?.trim()
+      ? path.resolve(projectFolder.trim())
+      : undefined;
     const chat: ChatSession = {
       id: `chat_${crypto.randomUUID().slice(0, 8)}`,
-      title: 'New Chat',
+      title: hasCustomTitle ? cleanTitle : 'New Chat',
       pinned: false,
       personaId: personaId || settings.activePersonaId,
       modelProfileId: modelProfileId || settings.activeProfileId,
+      ...(resolvedFolder ? { projectFolder: resolvedFolder } : {}),
+      ...(hasCustomTitle ? { setupCompleted: true } : {}),
       messages: [],
       createdAt: now,
       updatedAt: now,

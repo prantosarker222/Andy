@@ -32,6 +32,10 @@ import type {
   WorkflowTriggerKind,
 } from '../../shared/types';
 import { applyStreamEventToChat } from './chatStreamReducer';
+import {
+  needsConversationSetup,
+  validateNewConversationSetup,
+} from '../utils/newChatValidation';
 
 export type DrawerTab =
   | 'tasks'
@@ -122,6 +126,15 @@ interface AnddyContextValue {
   recheckConnection: () => Promise<void>;
 
   createChat: () => Promise<void>;
+  showNewChatModal: boolean;
+  pendingNewChatPrompt: { prompt: string; attachments: ChatAttachment[] } | null;
+  openNewChatSetup: (pending?: { prompt: string; attachments?: ChatAttachment[] }) => void;
+  closeNewChatSetup: () => void;
+  createConfiguredChat: (params: {
+    folder: string;
+    chatName: string;
+    createSubfolder?: boolean;
+  }) => Promise<{ ok: boolean; error?: string; chat?: ChatSession }>;
   selectChat: (id: string) => Promise<void>;
   renameChat: (id: string, title: string) => Promise<void>;
   togglePinChat: (id: string) => Promise<void>;
@@ -321,6 +334,11 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [browserUrl, setBrowserUrl] = useState('');
   const [showSettings, setShowSettings] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [showNewChatModal, setShowNewChatModal] = useState(false);
+  const [pendingNewChatPrompt, setPendingNewChatPrompt] = useState<{
+    prompt: string;
+    attachments: ChatAttachment[];
+  } | null>(null);
   const [viewingArtifact, setViewingArtifact] = useState<ArtifactItem | null>(null);
   const [viewingDiff, setViewingDiff] = useState<FileChangeRecord | null>(null);
   const [viewingFile, setViewingFile] = useState<{ filePath: string; content: string } | null>(null);
@@ -433,9 +451,7 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return;
         }
       }
-      const created = await window.anddy.chats.create(s.activePersonaId, s.activeProfileId);
-      setActiveChat(created);
-      setChats(await window.anddy.chats.list());
+      setActiveChat(null);
     })();
   }, []);
 
@@ -641,11 +657,29 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   }, [refreshChats]);
 
+  const openNewChatSetup = useCallback(
+    (pending?: { prompt: string; attachments?: ChatAttachment[] }) => {
+      if (pending) {
+        setPendingNewChatPrompt({
+          prompt: pending.prompt,
+          attachments: pending.attachments ?? [],
+        });
+      } else {
+        setPendingNewChatPrompt(null);
+      }
+      setShowNewChatModal(true);
+    },
+    [],
+  );
+
+  const closeNewChatSetup = useCallback(() => {
+    setShowNewChatModal(false);
+    setPendingNewChatPrompt(null);
+  }, []);
+
   const createChat = useCallback(async () => {
-    const created = await window.anddy.chats.create(settings?.activePersonaId, settings?.activeProfileId);
-    setActiveChat(created);
-    await refreshChats();
-  }, [refreshChats, settings?.activePersonaId, settings?.activeProfileId]);
+    openNewChatSetup();
+  }, [openNewChatSetup]);
 
   const selectChat = useCallback(async (id: string) => {
     setUnreadDoneChatIds((prev) => {
@@ -695,14 +729,14 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             const loaded = await window.anddy.chats.get(fallback.id);
             if (loaded) setActiveChat(loaded);
           } else {
-            await createChat();
+            setActiveChat(null);
           }
         } else {
           setActiveChat(updated);
         }
       }
     },
-    [activeChat?.id, createChat],
+    [activeChat?.id],
   );
 
   const restoreTrashItem = useCallback(
@@ -816,11 +850,11 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (nextActive) {
           setActiveChat(await window.anddy.chats.get(nextActive.id));
         } else {
-          await createChat();
+          setActiveChat(null);
         }
       }
     },
-    [activeChat?.id, createChat, refreshTrash, streamingChatIds],
+    [activeChat?.id, refreshTrash, streamingChatIds],
   );
 
   const exportActiveChat = useCallback(async () => {
@@ -931,9 +965,100 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [activeChat, settings],
   );
 
+  const createConfiguredChat = useCallback(
+    async (params: {
+      folder: string;
+      chatName: string;
+      createSubfolder?: boolean;
+    }): Promise<{ ok: boolean; error?: string; chat?: ChatSession }> => {
+      if (!settings) {
+        return { ok: false, error: 'Settings not loaded yet.' };
+      }
+      const check = validateNewConversationSetup({
+        folder: params.folder,
+        chatName: params.chatName,
+      });
+      if (!check.ok) {
+        return { ok: false, error: check.folderError || check.nameError || 'Invalid setup.' };
+      }
+
+      let targetFolder = params.folder.trim();
+      if (params.createSubfolder) {
+        const sub = await window.anddy.dialog.createSubfolder(targetFolder, params.chatName.trim());
+        if (!sub.ok || !sub.path) {
+          return { ok: false, error: sub.error || 'Could not create subfolder.' };
+        }
+        targetFolder = sub.path;
+      }
+
+      let activeSettings = settings;
+      const folderChanged =
+        targetFolder.replace(/[\\/]+$/, '').toLowerCase() !==
+        (settings.workingDirectory || '').trim().replace(/[\\/]+$/, '').toLowerCase();
+
+      if (folderChanged) {
+        activeSettings = await window.anddy.settings.save({
+          ...settings,
+          workingDirectory: targetFolder,
+          projectDisplayName: '',
+        });
+        setSettings(activeSettings);
+        const [t, n, sk, mem, mon, autoJobs, trg, wfs, trash] = await Promise.all([
+          window.anddy.tasks.list(),
+          window.anddy.notes.list(),
+          window.anddy.skills.list(),
+          window.anddy.brain.listMemories(),
+          window.anddy.monitors.list(),
+          window.anddy.automations.list(),
+          window.anddy.triggers.list(),
+          window.anddy.workflows.list().catch(() => []),
+          window.anddy.trash.list().catch(() => []),
+        ]);
+        setTasks(t);
+        setNotes(n);
+        setSkills(sk);
+        setMemories(mem);
+        setMonitors(mon);
+        setAutomations(autoJobs);
+        setTriggers(trg);
+        setWorkflows(wfs);
+        setTrashItems(trash);
+      }
+
+      const created = await window.anddy.chats.create(
+        activeSettings.activePersonaId,
+        activeSettings.activeProfileId,
+        params.chatName.trim(),
+        targetFolder,
+      );
+      setActiveChat(created);
+      setChats(await window.anddy.chats.list());
+      const pending = pendingNewChatPrompt;
+      setPendingNewChatPrompt(null);
+      setShowNewChatModal(false);
+
+      if (pending?.prompt) {
+        setAttachments([]);
+        void dispatchPrompt(pending.prompt, pending.attachments ?? [], created);
+      }
+      return { ok: true, chat: created };
+    },
+    [dispatchPrompt, pendingNewChatPrompt, settings],
+  );
+
   const sendMessage = useCallback(
     async (prompt: string) => {
       if (!settings || (activeChat && streamingChatIds[activeChat.id])) return;
+      if (
+        needsConversationSetup({
+          activeChat,
+          workingDirectory: settings.workingDirectory,
+        })
+      ) {
+        setPendingNewChatPrompt({ prompt, attachments });
+        setShowNewChatModal(true);
+        return;
+      }
       const atts = attachments;
       setAttachments([]);
       await dispatchPrompt(prompt, atts);
@@ -1593,7 +1718,11 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!settings) return;
     const folder = await window.anddy.dialog.pickFolder();
     if (!folder) return;
-    const saved = await window.anddy.settings.save({ ...settings, workingDirectory: folder });
+    const saved = await window.anddy.settings.save({
+      ...settings,
+      workingDirectory: folder,
+      projectDisplayName: '',
+    });
     setSettings(saved);
     const [chatList, t, n, sk, mem, mon, autoJobs, trash] = await Promise.all([
       window.anddy.chats.list(),
@@ -1621,9 +1750,8 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
     }
-    const created = await window.anddy.chats.create(saved.activePersonaId, saved.activeProfileId);
-    setActiveChat(created);
-    setChats(await window.anddy.chats.list());
+    setActiveChat(null);
+    setChats(chatList);
   }, [settings]);
 
   return (
@@ -1680,6 +1808,11 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         connectionStatus,
         recheckConnection,
         createChat,
+        showNewChatModal,
+        pendingNewChatPrompt,
+        openNewChatSetup,
+        closeNewChatSetup,
+        createConfiguredChat,
         selectChat,
         renameChat,
         togglePinChat,

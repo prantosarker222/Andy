@@ -738,12 +738,47 @@ function registerIpc() {
     const s = await store.getSettings();
     const label = s.assistantName?.trim() || 'Andy';
     const res = await dialog.showOpenDialog(mainWindow, {
-      properties: ['openDirectory'],
+      properties: ['openDirectory', 'createDirectory'],
       title: `Select Working Folder for ${label}`,
     });
     if (res.canceled || res.filePaths.length === 0) return null;
     return res.filePaths[0];
   });
+
+  ipcMain.handle(
+    'dialog:createSubfolder',
+    async (_e, parentDir: string, folderName: string) => {
+      try {
+        const parentTrim = (parentDir ?? '').trim();
+        if (!parentTrim) {
+          return { ok: false, error: 'Parent folder is required.' };
+        }
+        const resolvedParent = path.resolve(parentTrim);
+        const stat = await fs.stat(resolvedParent);
+        if (!stat.isDirectory()) {
+          return { ok: false, error: 'Selected parent path is not a folder.' };
+        }
+        const safeName = (folderName ?? '')
+          .trim()
+          .replace(/[<>:"/\\|?*\x00-\x1f]/g, '-')
+          .replace(/\s+/g, ' ')
+          .replace(/^\.+|\.+$/g, '')
+          .replace(/^[\s-]+|[\s-]+$/g, '')
+          .slice(0, 64);
+        if (!safeName) {
+          return { ok: false, error: 'Invalid subfolder name.' };
+        }
+        const target = path.join(resolvedParent, safeName);
+        await fs.mkdir(target, { recursive: true });
+        return { ok: true, path: target };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+  );
 
   ipcMain.handle('dialog:exportMarkdown', async (_e, title: string, markdown: string) => {
     if (!mainWindow) return false;
@@ -1016,8 +1051,10 @@ function registerIpc() {
 
   ipcMain.handle('chats:list', () => store.listChats());
   ipcMain.handle('chats:get', (_e, id: string) => store.getChat(id));
-  ipcMain.handle('chats:create', (_e, personaId?: string, modelProfileId?: string) =>
-    store.createChat(personaId, modelProfileId),
+  ipcMain.handle(
+    'chats:create',
+    (_e, personaId?: string, modelProfileId?: string, title?: string, projectFolder?: string) =>
+      store.createChat(personaId, modelProfileId, title, projectFolder),
   );
   ipcMain.handle('chats:save', (_e, chat: ChatSession) => store.saveChat(chat));
   ipcMain.handle('chats:rename', (_e, id: string, title: string) => store.renameChat(id, title));

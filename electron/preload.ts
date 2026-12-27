@@ -40,6 +40,8 @@ const api: AnddyApi = {
       }
     },
     pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
+    createSubfolder: (parentDir: string, folderName: string) =>
+      ipcRenderer.invoke('dialog:createSubfolder', parentDir, folderName),
     exportMarkdown: (title, markdown) => ipcRenderer.invoke('dialog:exportMarkdown', title, markdown),
     exportJson: (title, jsonText) => ipcRenderer.invoke('dialog:exportJson', title, jsonText),
     exportPdf: (title, htmlOrMarkdown) => ipcRenderer.invoke('dialog:exportPdf', title, htmlOrMarkdown),
@@ -89,8 +91,8 @@ const api: AnddyApi = {
   chats: {
     list: () => ipcRenderer.invoke('chats:list'),
     get: (id: string) => ipcRenderer.invoke('chats:get', id),
-    create: (personaId?: string, modelProfileId?: string) =>
-      ipcRenderer.invoke('chats:create', personaId, modelProfileId),
+    create: (personaId?: string, modelProfileId?: string, title?: string, projectFolder?: string) =>
+      ipcRenderer.invoke('chats:create', personaId, modelProfileId, title, projectFolder),
     save: (chat: ChatSession) => ipcRenderer.invoke('chats:save', chat),
     rename: (id: string, title: string) => ipcRenderer.invoke('chats:rename', id, title),
     togglePin: (id: string) => ipcRenderer.invoke('chats:togglePin', id),

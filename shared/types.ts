@@ -444,6 +444,8 @@ export interface ChatSession {
   modelProfileId: string;
   mode?: AgentMode;
   focusText?: string;
+  projectFolder?: string;
+  setupCompleted?: boolean;
   pinnedSkills?: PinnedSkillRef[];
   messages: ChatMessage[];
   archivedMessages?: ChatMessage[];
@@ -703,6 +705,7 @@ export interface AnddySettings {
   fontSizePx?: number;
   chatWallpaper?: string;
   dailyBudgetUsd?: number;
+  recentWorkingDirectories?: string[];
   autoBackupSkillsToGitHub?: boolean;
   skillsCatalogRepo?: string;
   autoInstallCatalogSkills?: boolean;
@@ -1018,6 +1021,10 @@ export interface AnddyApi {
     readFileAttachment: (filePath: string) => Promise<ChatAttachment | null>;
     getPathForFile: (file: File) => string;
     pickFolder: () => Promise<string | null>;
+    createSubfolder: (
+      parentDir: string,
+      folderName: string,
+    ) => Promise<{ ok: boolean; path?: string; error?: string }>;
     exportMarkdown: (title: string, markdown: string) => Promise<boolean>;
     exportJson: (title: string, jsonText: string) => Promise<boolean>;
     exportPdf: (title: string, htmlOrMarkdown: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
@@ -1098,7 +1105,12 @@ export interface AnddyApi {
   chats: {
     list: () => Promise<ChatSessionSummary[]>;
     get: (id: string) => Promise<ChatSession | null>;
-    create: (personaId?: string, modelProfileId?: string) => Promise<ChatSession>;
+    create: (
+      personaId?: string,
+      modelProfileId?: string,
+      title?: string,
+      projectFolder?: string,
+    ) => Promise<ChatSession>;
     save: (chat: ChatSession) => Promise<ChatSession>;
     rename: (id: string, title: string) => Promise<ChatSession | null>;
     togglePin: (id: string) => Promise<ChatSession | null>;
