@@ -1,7 +1,7 @@
 import type { AnddySettings, ModelHealthStatus, ModelPoolEntry, ModelProfile, ModelRole } from '../../shared/types';
 
 export const NON_CHAT_MODEL_RE =
-  /(whisper|tts|playai|audio|speech|transcrib|moderation|guard|shield|embed|rerank|bge-|e5-|flux|sdxl|stable-diffusion|imagen|dall-e|gpt-image|ideogram|recraft|video|svd|sora|veo|gliner|\bpii\b|detector|synthetic[-_]?video|classifier|page[-_]?elements|table[-_]?structure|graphic[-_]?elements|reward|retriever|nemotron[-_]?parse|docling)/i;
+  /(whisper|tts|playai|audio|speech|transcrib|moderation|guard|shield|embed|rerank|bge-|e5-|flux|sdxl|stable-diffusion|imagen|dall-e|gpt-image|ideogram|recraft|image[-_]?generation|flash[-_]?image|nano[-_]?banana|video|svd|sora|veo|gliner|\bpii\b|detector|synthetic[-_]?video|classifier|page[-_]?elements|table[-_]?structure|graphic[-_]?elements|reward|retriever|nemotron[-_]?parse|docling|\baqa\b)/i;
 
 const CHAT_ROLES = new Set<ModelRole>(['general', 'reasoning', 'coder', 'fast', 'vision']);
 

@@ -70,8 +70,8 @@ export function getThinkingControlSupport(profile?: ModelProfile): {
   const lowerUrl = profile.baseUrl.toLowerCase();
   const lowerModel = profile.model.toLowerCase();
 
-  if (profile.protocol === 'gemini' && /(2\.5|thinking|gemini-3)/i.test(lowerModel)) {
-    return { mode: 'levels', allowOff: !lowerModel.includes('2.5-pro') };
+  if (profile.protocol === 'gemini' && /(2\.5|thinking|gemini-[3-9])/i.test(lowerModel)) {
+    return { mode: 'levels', allowOff: !(lowerModel.includes('2.5-pro') || /gemini-[3-9]/i.test(lowerModel)) };
   }
   if (profile.protocol === 'anthropic' && /(claude-3-7|claude-sonnet-4|claude-opus-4|claude-4)/i.test(lowerModel)) {
     return { mode: 'levels', allowOff: true };
@@ -384,6 +384,7 @@ export interface ToolActivity {
   mediaKind?: 'image' | 'video';
   mediaPath?: string;
   mediaDataUrl?: string;
+  thoughtSignature?: string;
 }
 
 export interface AgentStep {

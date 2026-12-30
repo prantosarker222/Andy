@@ -1487,10 +1487,14 @@ function buildLlmMessages(
         images: images.length > 0 ? images : undefined,
       });
     } else {
-      const toolCalls = (m.toolActivities ?? []).map((t) => ({
+      const finishedTools = (m.toolActivities ?? []).filter(
+        (t) => t.status !== 'running' && t.status !== 'awaiting_approval',
+      );
+      const toolCalls = finishedTools.map((t) => ({
         id: t.id,
         name: t.name,
         arguments: t.args,
+        ...(t.thoughtSignature ? { thoughtSignature: t.thoughtSignature } : {}),
       }));
       out.push({
         role: 'assistant',
@@ -1498,18 +1502,16 @@ function buildLlmMessages(
         toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
       });
       const isRecentToolTurn = i >= keepFullToolFromIdx;
-      for (const t of m.toolActivities ?? []) {
-        if (t.status !== 'running' && t.status !== 'awaiting_approval') {
-          const content = isRecentToolTurn
-            ? compressToolOutputForLlm(t.name, t.result ?? '', t.status)
-            : pruneOldToolOutput(t.name, t.result ?? '', t.status);
-          out.push({
-            role: 'tool',
-            toolCallId: t.id,
-            toolName: t.name,
-            content,
-          });
-        }
+      for (const t of finishedTools) {
+        const content = isRecentToolTurn
+          ? compressToolOutputForLlm(t.name, t.result ?? '', t.status)
+          : pruneOldToolOutput(t.name, t.result ?? '', t.status);
+        out.push({
+          role: 'tool',
+          toolCallId: t.id,
+          toolName: t.name,
+          content,
+        });
       }
     }
   }
@@ -2790,6 +2792,7 @@ ${transcript}`;
             name: tc.name,
             args: tc.arguments,
             status: 'running',
+            ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
           };
           assistantMsg.toolActivities!.push(activity);
           this.deps.emit({ type: 'tool_start', chatId: chat.id, messageId: assistantMsg.id, tool: activity });

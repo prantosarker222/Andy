@@ -21,7 +21,7 @@ function cleanApiKey(raw: string): string {
 
 export function estimateModelContextWindow(modelId: string): number {
   const id = modelId.toLowerCase();
-  if (/(gemini-2\.5|gemini-2\.0|gemini-1\.5|gemini-3)/i.test(id)) return 1_000_000;
+  if (/gemini-(?:1\.5|2\.0|2\.5|[3-9])/i.test(id)) return 1_000_000;
   if (/(gpt-4\.1|gpt-5)/i.test(id)) return 1_000_000;
   if (/(claude|maverick|scout)/i.test(id)) return 200_000;
   if (/(nemotron-3|ultra|deepseek-r1|deepseek-v3|qwen2\.5|qwen3|llama-3\.1|llama-3\.3|gpt-4o|o1|o3|o4|mistral-large|codestral)/i.test(id)) {
@@ -38,17 +38,17 @@ export function classifyModelRole(modelId: string): ModelRole {
   if (/(moderation|llama[-_]?guard|shieldgemma|nemoguard|prompt[-_]?guard)/i.test(id)) return 'moderation';
   if (/(embed|rerank|bge-|e5-|nv-embed|text-embedding)/i.test(id)) return 'embed';
   if (
-    /(gliner|\bpii\b|detector|synthetic[-_]?video|classifier|page[-_]?elements|table[-_]?structure|graphic[-_]?elements|reward|retriever|nemotron[-_]?parse|docling)/i.test(
+    /(gliner|\bpii\b|detector|synthetic[-_]?video|classifier|page[-_]?elements|table[-_]?structure|graphic[-_]?elements|reward|retriever|nemotron[-_]?parse|docling|\baqa\b)/i.test(
       id,
     )
   ) {
     return 'extractor';
   }
-  if (/(flux|sdxl|stable-diffusion|imagen|dall-e|gpt-image|ideogram|recraft)/i.test(id)) return 'image';
+  if (/(flux|sdxl|stable-diffusion|imagen|dall-e|gpt-image|ideogram|recraft|image[-_]?generation|flash[-_]?image|nano[-_]?banana)/i.test(id)) return 'image';
   if (/(-vl|vision|pixtral|llava|neva|paligemma|internvl|qwen2.*vl|phi-.*vision|vlm)/i.test(id)) return 'vision';
   if (/(coder|codestral|starcoder|codegemma|codellama|devstral|deepseek-coder|codeqwen)/i.test(id)) return 'coder';
   if (
-    /(deepseek-r1|r1-|reasoner|thinking|qwq|o1\b|o3\b|o4\b|ultra|550b|405b|671b|253b|235b|nemotron-3|kimi[-_]?k[23]|moonshotai\/kimi)/i.test(
+    /(deepseek-r1|r1-|reasoner|thinking|qwq|o1\b|o3\b|o4\b|ultra|550b|405b|671b|253b|235b|nemotron-3|kimi[-_]?k[23]|moonshotai\/kimi|gemini-2\.5-pro|gemini-[3-9](?!.*(?:flash|lite|nano|image|tts)))/i.test(
       id,
     )
   ) {
@@ -202,6 +202,8 @@ const MODEL_CATALOG_RULES: Array<{ match: RegExp; meta: CatalogMetaMatch }> = [
   { match: /gemma-3-12b/i, meta: { bestFor: 'ব্যালেন্সড চ্যাট ও সারসংক্ষেপ', inputLimit: 128_000, outputLimit: 8_192 } },
   { match: /gemma-3-4b/i, meta: { bestFor: 'দ্রুত উত্তর ও হালকা কাজ', inputLimit: 128_000, outputLimit: 4_096 } },
   { match: /minimax.*m3.*flash|minimax-m2/i, meta: { bestFor: 'ফাস্ট চ্যাট ও টুল কলিং', inputLimit: 128_000, outputLimit: 8_192 } },
+  { match: /gemini-[3-9].*(?:flash|lite)/i, meta: { bestFor: 'দ্রুত মাল্টিমোডাল চ্যাট ও কোডিং', inputLimit: 1_000_000, outputLimit: 65_536, accessTier: 'free', freeLimitHint: 'Gemini free tier / RPM' } },
+  { match: /gemini-[3-9]/i, meta: { bestFor: 'গভীর রিজনিং, কোডিং ও এজেন্টিক কাজ', inputLimit: 1_000_000, outputLimit: 65_536, freeLimitHint: 'Gemini quota / RPM' } },
   { match: /gemini-2\.5-pro/i, meta: { bestFor: 'জটিল কোডিং ও দীর্ঘ কন্টেক্সট', inputLimit: 1_000_000, outputLimit: 65_536, freeLimitHint: 'Gemini free quota / RPM' } },
   { match: /gemini-2\.5-flash|gemini-2\.0-flash/i, meta: { bestFor: 'দ্রুত চ্যাট, ভিশন ও লং কন্টেক্সট', inputLimit: 1_000_000, outputLimit: 65_536, accessTier: 'free', freeLimitHint: 'Gemini free tier (~10-15 RPM)' } },
   { match: /whisper-large-v3-turbo/i, meta: { bestFor: 'দ্রুত বাংলা/ইংরেজি ভয়েস STT', accessTier: 'free', freeLimitHint: 'Groq free STT quota' } },
@@ -890,7 +892,43 @@ export async function probeModelPoolHealth(params: {
         let metadataSource = updated[idx].metadataSource;
 
         try {
-          if (e.role === 'embed' && prof.protocol === 'openai-compatible') {
+          if (e.role === 'embed' && prof.protocol === 'gemini') {
+            const baseUrl = prof.baseUrl.replace(/\/+$/, '');
+            const modelName = e.id.replace(/^models\//, '');
+            const apiKey = cleanApiKey(prof.apiKey);
+            const res = await fetch(
+              `${baseUrl}/models/${encodeURIComponent(modelName)}:embedContent?key=${encodeURIComponent(apiKey)}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...(prof.customHeaders ?? {}) },
+                body: JSON.stringify({ content: { parts: [{ text: 'dimension probe' }] } }),
+                signal: AbortSignal.timeout(9000),
+              },
+            );
+            const rl = parseRateLimitHeaders(res.headers);
+            if (rl.rpm) rateLimitRpm = rl.rpm;
+            if (rl.tpm) rateLimitTpm = rl.tpm;
+            if (!res.ok) {
+              const errText = await res.text().catch(() => res.statusText);
+              const msg = `HTTP ${res.status}: ${errText.slice(0, 120)}`;
+              healthError = msg;
+              if (/\b429\b|rate limit/i.test(msg)) status = 'rate_limited';
+              else if (/\b(401|403|404)\b|unauthorized|forbidden|not found|access/i.test(msg)) status = 'no_access';
+              else status = 'error';
+            } else {
+              const json = (await res.json()) as { embedding?: { values?: number[] } };
+              const vals = json.embedding?.values;
+              if (Array.isArray(vals) && vals.length > 0) {
+                vectorDimensions = vals.length;
+                metadataSource = 'probe';
+                status = 'live';
+                liveCount += 1;
+              } else {
+                healthError = 'No embedding vector returned.';
+                status = 'error';
+              }
+            }
+          } else if (e.role === 'embed' && prof.protocol === 'openai-compatible') {
             const emb = await probeEmbeddingDimension(prof, e.id);
             if (emb.rpm) rateLimitRpm = emb.rpm;
             if (emb.tpm) rateLimitTpm = emb.tpm;
@@ -944,9 +982,13 @@ export async function probeModelPoolHealth(params: {
             status = 'live';
             liveCount += 1;
           } else {
+            const isGemini = prof.protocol === 'gemini' || prof.baseUrl.toLowerCase().includes('generativelanguage.googleapis.com');
             await streamCompletion(
-              { ...prof, maxTokens: 8, temperature: 0 },
-              { messages: [{ role: 'user', content: 'hi' }], thinkingEffort: 'off' },
+              { ...prof, maxTokens: isGemini ? 64 : 8, temperature: 0 },
+              {
+                messages: [{ role: 'user', content: 'hi' }],
+                ...(isGemini ? {} : { thinkingEffort: 'off' }),
+              },
               {},
               AbortSignal.timeout(9000),
             );
