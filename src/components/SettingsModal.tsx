@@ -987,7 +987,7 @@ export const SettingsModal: React.FC = () => {
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.6.8'}</strong>
+                Installed Version: <strong>v{appVersion || '1.6.9'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -3171,10 +3171,10 @@ export const SettingsModal: React.FC = () => {
                     <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, marginTop: 4 }}>
                       <input
                         type="checkbox"
-                        checked={draft.autoRouteModels ?? true}
+                        checked={draft.autoRouteModels ?? false}
                         onChange={(e) => setDraft({ ...draft, autoRouteModels: e.target.checked })}
                       />
-                      Auto-route & failover across synced models inside the same chat ({draft.modelPool?.length ?? 0} in pool)
+                      Auto-route within this same API key/provider on coding/vision/planning prompts (off = always use your selected model; error/429 failover still works)
                     </label>
                     {fetchedModels.length > 0 && (
                       <select

@@ -282,7 +282,7 @@ const DEFAULT_SETTINGS: AnddySettings = {
   globalInstructions: '',
   checkpointLimit: 20,
   modelPool: [],
-  autoRouteModels: true,
+  autoRouteModels: false,
   multiModelChainEnabled: true,
   modelPriorityIds: [],
   secondOpinionEnabled: false,
@@ -633,7 +633,7 @@ export class AnddyStore {
             })
           : [],
         modelPoolSyncedAt: typeof parsed.modelPoolSyncedAt === 'number' ? parsed.modelPoolSyncedAt : undefined,
-        autoRouteModels: parsed.autoRouteModels ?? true,
+        autoRouteModels: parsed.autoRouteModels ?? false,
         multiModelChainEnabled: parsed.multiModelChainEnabled ?? true,
         modelPriorityIds: Array.isArray(parsed.modelPriorityIds) ? parsed.modelPriorityIds : [],
         poolRolePins:

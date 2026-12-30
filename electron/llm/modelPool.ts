@@ -1002,12 +1002,13 @@ export function pickRoutedProfile(params: {
   if (!desired) return { profile: params.activeProfile };
 
   const now = Date.now();
+  const activeOrigin = getPoolProviderOrigin(params.activeProfile.baseUrl);
   const isAvailable = (modelId: string) => {
     const cd = params.cooldownMap?.get(modelId.toLowerCase()) ?? 0;
     return cd <= now;
   };
 
-  // Prefer explicit pool model role pin when configured, available, and not cooling down
+  // Prefer explicit pool model role pin ONLY within the same provider origin (never silently hijack Gemini -> NVIDIA)
   const poolPinnedModelId =
     desired === 'coder'
       ? params.poolRolePins?.coder
@@ -1022,7 +1023,10 @@ export function pickRoutedProfile(params: {
     isAvailable(poolPinnedModelId)
   ) {
     const pinnedPoolEntry = params.pool.find(
-      (e) => e.id.toLowerCase() === poolPinnedModelId.toLowerCase() && e.healthStatus !== 'no_access',
+      (e) =>
+        e.id.toLowerCase() === poolPinnedModelId.toLowerCase() &&
+        e.healthStatus !== 'no_access' &&
+        getPoolProviderOrigin(e.baseUrl) === activeOrigin,
     );
     if (pinnedPoolEntry) {
       return {
@@ -1032,7 +1036,7 @@ export function pickRoutedProfile(params: {
     }
   }
 
-  // Prefer explicit user role pin if configured, has credentials, and not cooling down
+  // Prefer explicit user role pin ONLY within the same provider origin (never hijack user's chosen provider)
   const pinnedId =
     desired === 'coder'
       ? params.roleAssignments?.coder
@@ -1045,6 +1049,7 @@ export function pickRoutedProfile(params: {
     const pinned = params.allProfiles.find((p) => p.id === pinnedId);
     if (
       pinned &&
+      getPoolProviderOrigin(pinned.baseUrl) === activeOrigin &&
       isAvailable(pinned.model) &&
       (pinned.apiKey?.trim() || pinned.baseUrl.includes('localhost') || pinned.baseUrl.includes('127.0.0.1'))
     ) {

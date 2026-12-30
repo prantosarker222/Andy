@@ -2341,7 +2341,7 @@ ${transcript}`;
     const hasPinnedPhaseProfile = Boolean(plannerProfile || executorProfile);
     let activeCallProfileBase = profile;
     const poolEntries = settings.modelPool ?? [];
-    if (!hasPinnedPhaseProfile && settings.autoRouteModels !== false && poolEntries.length > 0 && lastUserMsg) {
+    if (!hasPinnedPhaseProfile && Boolean(settings.autoRouteModels) && poolEntries.length > 0 && lastUserMsg) {
       const hasImages = Boolean(lastUserMsg.attachments?.some((a) => a.kind === 'image'));
       const routed = pickRoutedProfile({
         prompt: lastUserMsg.content,

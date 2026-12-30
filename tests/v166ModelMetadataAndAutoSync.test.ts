@@ -557,4 +557,46 @@ describe('v1.6.6 model metadata engine, classifier, and auto-sync helpers', () =
     expect(res.entries[0].healthStatus).toBe('live');
     expect(res.entries[1].healthStatus).toBeUndefined();
   });
+
+  it('never hijacks a selected provider (e.g. Gemini) to another provider roleAssignment/poolRolePin', () => {
+    const gemini = makeProfile({
+      id: 'gemini-4',
+      name: 'Gemini 4 Helium',
+      protocol: 'gemini',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      model: 'gemini-4-helium',
+      apiKey: 'gm-key-123456',
+    });
+    const nvidiaCoder = makeProfile({
+      id: 'profile-nvidia-coder',
+      name: 'NVIDIA Fast Coder',
+      baseUrl: 'https://integrate.api.nvidia.com/v1',
+      model: 'qwen/qwen2.5-coder-32b-instruct',
+      apiKey: 'nv-key-123456',
+    });
+    const pool: ModelPoolEntry[] = [
+      {
+        id: 'qwen/qwen2.5-coder-32b-instruct',
+        role: 'coder',
+        baseUrl: 'https://integrate.api.nvidia.com/v1',
+        protocol: 'openai-compatible',
+        sourceProfileId: 'profile-nvidia-coder',
+        discoveredAt: Date.now(),
+        healthStatus: 'live',
+      },
+    ];
+    const routed = pickRoutedProfile({
+      prompt: 'Fix this TypeScript code bug and build it',
+      mode: 'agent',
+      hasImages: false,
+      activeProfile: gemini,
+      allProfiles: [gemini, nvidiaCoder],
+      pool,
+      roleAssignments: { coder: 'profile-nvidia-coder' },
+      poolRolePins: { coder: 'qwen/qwen2.5-coder-32b-instruct' },
+    });
+    expect(routed.profile.id).toBe('gemini-4');
+    expect(routed.profile.model).toBe('gemini-4-helium');
+    expect(routed.reason).toBeUndefined();
+  });
 });
