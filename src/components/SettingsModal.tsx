@@ -291,6 +291,7 @@ export const SettingsModal: React.FC = () => {
   const [poolTableSearch, setPoolTableSearch] = useState('');
   const [poolTableRole, setPoolTableRole] = useState<'all' | ModelRole>('all');
   const [hideNoAccess, setHideNoAccess] = useState(false);
+  const [showAllModelsPool, setShowAllModelsPool] = useState(false);
   const [cooldownNow, setCooldownNow] = useState(() => Date.now());
   const autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastAutoSyncKeyRef = useRef<Record<string, string>>({});
@@ -393,6 +394,10 @@ export const SettingsModal: React.FC = () => {
   };
 
   const selectProfile = (id: string) => {
+    setShowAllModelsPool(false);
+    setPoolTableRole('all');
+    setPoolTableSearch('');
+    setPoolMsg('');
     if (id === selectedProfileId) return;
     if (autoSyncTimerRef.current) {
       clearTimeout(autoSyncTimerRef.current);
@@ -556,10 +561,17 @@ export const SettingsModal: React.FC = () => {
               }
             : prev,
         );
-        const summary = Object.entries(res.counts)
+        const thisOrigin = providerOriginKey(prof.baseUrl);
+        const thisLabel = getProviderLabel(prof.baseUrl);
+        const thisEntries = res.entries.filter((e) => providerOriginKey(e.baseUrl) === thisOrigin);
+        const thisCounts = thisEntries.reduce<Record<string, number>>((acc, e) => {
+          acc[e.role] = (acc[e.role] ?? 0) + 1;
+          return acc;
+        }, {});
+        const summary = Object.entries(thisCounts)
           .map(([role, n]) => `${role}: ${n}`)
           .join(' · ');
-        setPoolMsg(`${isAuto ? 'Auto-synced' : 'Connected'} ${res.entries.length} models (${summary})`);
+        setPoolMsg(`${isAuto ? 'Auto-synced' : 'Connected'} ${thisEntries.length} ${thisLabel} models (${summary})`);
         if (prof.apiKey.trim()) {
           void window.anddy.llm.testConnection(prof).then((tRes) => {
             setStatus({ ok: tRes.ok, text: tRes.message });
@@ -975,7 +987,7 @@ export const SettingsModal: React.FC = () => {
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.6.7'}</strong>
+                Installed Version: <strong>v{appVersion || '1.6.8'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -2632,6 +2644,25 @@ export const SettingsModal: React.FC = () => {
                 <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 6, textTransform: 'uppercase' }}>
                   Profiles
                 </div>
+                {(draft.modelPool?.length ?? 0) > 0 && (
+                  <div
+                    className={`chat-row ${showAllModelsPool ? 'selected' : ''}`}
+                    style={{ marginBottom: 6 }}
+                    onClick={() => {
+                      setShowAllModelsPool(true);
+                      setPoolTableRole('all');
+                      setPoolTableSearch('');
+                      setPoolMsg('');
+                    }}
+                  >
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontWeight: 600 }}>All Connected Models</div>
+                      <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                        {draft.modelPool?.length ?? 0} models across all API keys
+                      </div>
+                    </div>
+                  </div>
+                )}
                 {draft.profiles.map((p) => {
                   const poolStat = formatProfilePoolSummary(p, draft.modelPool ?? []);
                   const keySig = p.apiKey.trim();
@@ -2648,7 +2679,7 @@ export const SettingsModal: React.FC = () => {
                   return (
                     <div
                       key={p.id}
-                      className={`chat-row ${currentProfile?.id === p.id ? 'selected' : ''}`}
+                      className={`chat-row ${!showAllModelsPool && currentProfile?.id === p.id ? 'selected' : ''}`}
                       onClick={() => selectProfile(p.id)}
                     >
                       <div style={{ flex: 1, minWidth: 0 }}>
@@ -2774,7 +2805,179 @@ export const SettingsModal: React.FC = () => {
             </div>
 
             <div style={{ flex: 1, padding: 18, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {currentProfile && (
+              {showAllModelsPool ? (() => {
+                const allPool = draft.modelPool ?? [];
+                const roleCounts = allPool.reduce<Record<string, number>>((acc, e) => {
+                  acc[e.role] = (acc[e.role] ?? 0) + 1;
+                  return acc;
+                }, {});
+                const roleOrder: Array<'all' | ModelRole> = [
+                  'all', 'reasoning', 'coder', 'vision', 'fast', 'general', 'embed', 'extractor', 'audio', 'moderation', 'image',
+                ];
+                const q = poolTableSearch.trim().toLowerCase();
+                const lastCheckedMax = allPool.reduce((mx, e) => Math.max(mx, e.lastCheckedAt ?? 0), 0);
+                const unknownCount = allPool.filter(
+                  (e) => !['image', 'audio', 'moderation', 'extractor'].includes(e.role) && (!e.healthStatus || e.healthStatus === 'unknown'),
+                ).length;
+                const filteredRows = allPool.filter((m) => {
+                  if (poolTableRole !== 'all' && m.role !== poolTableRole) return false;
+                  if (hideNoAccess && (m.healthStatus === 'no_access' || ['moderation', 'extractor', 'audio', 'image'].includes(m.role))) return false;
+                  if (!q) return true;
+                  return (
+                    m.id.toLowerCase().includes(q) ||
+                    m.role.toLowerCase().includes(q) ||
+                    getProviderLabel(m.baseUrl).toLowerCase().includes(q) ||
+                    (m.bestFor ?? '').toLowerCase().includes(q) ||
+                    (m.freeLimitHint ?? '').toLowerCase().includes(q)
+                  );
+                });
+                const priorityIds = draft.modelPriorityIds ?? [];
+                const rolePins = draft.poolRolePins ?? {};
+                const activeProf = draft.profiles.find((p) => p.id === draft.activeProfileId) ?? currentProfile;
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <div>
+                        <div style={{ fontWeight: 600, fontSize: 14 }}>All Connected Models ({allPool.length})</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                          Combined view across all configured API keys. Select a profile on the left to view only that provider.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={probingPool || unknownCount === 0}
+                        onClick={async () => {
+                          setProbingPool(true);
+                          setPoolMsg('Probing untested models across all providers...');
+                          try {
+                            const res = await window.anddy.llm.testModelPool(40, true);
+                            if (res.ok) {
+                              setDraft((prev) => (prev ? { ...prev, modelPool: res.entries } : prev));
+                              setPoolMsg(`Probed ${res.checkedCount} models · ${res.liveCount} live`);
+                            }
+                          } finally {
+                            setProbingPool(false);
+                          }
+                        }}
+                      >
+                        {probingPool ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />} Probe Unknown ({unknownCount})
+                      </button>
+                    </div>
+                    {poolMsg && <div style={{ fontSize: 11.5, color: 'var(--teal)' }}>{poolMsg}</div>}
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <input
+                        className="input"
+                        style={{ flex: '1 1 200px', height: 28, fontSize: 11.5 }}
+                        placeholder="Search provider, model ID, best use, role..."
+                        value={poolTableSearch}
+                        onChange={(e) => setPoolTableSearch(e.target.value)}
+                      />
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                        <input type="checkbox" checked={hideNoAccess} onChange={(e) => setHideNoAccess(e.target.checked)} />
+                        Hide no-access/utility
+                      </label>
+                      {lastCheckedMax > 0 && (
+                        <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                          Last probed {formatLastCheckedAgo(lastCheckedMax, cooldownNow)}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                      {roleOrder.map((r) => {
+                        const count = r === 'all' ? allPool.length : roleCounts[r] ?? 0;
+                        if (r !== 'all' && count === 0) return null;
+                        return (
+                          <button
+                            key={r}
+                            type="button"
+                            className={`pill-btn ${poolTableRole === r ? 'active' : ''}`}
+                            style={{ height: 21, fontSize: 10.5, textTransform: 'capitalize' }}
+                            onClick={() => setPoolTableRole(r)}
+                          >
+                            {r}: {count}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="model-pool-table-wrap" style={{ maxHeight: 420 }}>
+                      <table className="model-pool-table">
+                        <thead>
+                          <tr>
+                            <th>মডেল আইডি</th>
+                            <th>মূল ব্যবহার / বৈশিষ্ট্য</th>
+                            <th>ইনপুট ও ভেক্টর সাইজ</th>
+                            <th>সম্ভাব্য ফ্রি লিমিট</th>
+                            <th>স্ট্যাটাস / অ্যাকশন</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredRows.slice(0, 160).map((m) => {
+                            const isActive = Boolean(
+                              activeProf &&
+                                activeProf.model.toLowerCase() === m.id.toLowerCase() &&
+                                providerOriginKey(activeProf.baseUrl) === providerOriginKey(m.baseUrl),
+                            );
+                            const isChat = !['embed', 'image', 'audio', 'moderation', 'extractor'].includes(m.role);
+                            const cooldownSec = getRemainingCooldownSec(m, cooldownNow);
+                            const pIdx = priorityIds.indexOf(m.id);
+                            const currentRolePin =
+                              rolePins.reasoning === m.id ? 'reasoning' : rolePins.coder === m.id ? 'coder' : rolePins.vision === m.id ? 'vision' : '';
+                            const dotClass =
+                              cooldownSec > 0 ? 'rate_limited' : m.healthStatus === 'live' ? 'live' : m.healthStatus === 'rate_limited' ? 'rate_limited' : m.healthStatus === 'error' || m.healthStatus === 'no_access' ? m.healthStatus : 'unknown';
+                            return (
+                              <tr
+                                key={`${m.baseUrl}|${m.id}`}
+                                className={`${isActive ? 'is-active' : ''} ${isChat ? 'is-selectable' : ''}`.trim() || undefined}
+                                onClick={() => {
+                                  if (isChat) void selectPoolModelInSettings(m);
+                                }}
+                              >
+                                <td style={{ maxWidth: 220 }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                    <span className={`model-health-dot ${dotClass}`} title={m.healthStatus || 'unknown'} />
+                                    <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={m.id}>
+                                      {m.id}
+                                    </span>
+                                  </div>
+                                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 3, paddingLeft: 12 }}>
+                                    <span className="model-provider-tag">{getProviderLabel(m.baseUrl)}</span>
+                                    <span className="model-role-tag" style={{ textTransform: 'capitalize' }}>{m.role}</span>
+                                  </div>
+                                </td>
+                                <td style={{ maxWidth: 200 }}>{m.bestFor || m.description || '—'}</td>
+                                <td style={{ whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>{formatModelSizeSummary(m)}</td>
+                                <td style={{ maxWidth: 165 }}>{formatFreeLimitSummary(m)}</td>
+                                <td style={{ whiteSpace: 'nowrap' }}>
+                                  {isChat ? (
+                                    <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                                      <button
+                                        type="button"
+                                        className={`btn btn-sm ${isActive ? 'btn-primary' : ''}`}
+                                        style={{ height: 21, fontSize: 10, padding: '0 6px' }}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void selectPoolModelInSettings(m);
+                                        }}
+                                      >
+                                        {isActive ? 'Active' : 'Use'}
+                                      </button>
+                                      {pIdx !== -1 && <span className="badge" style={{ color: 'var(--teal)' }}>#{pIdx + 1}</span>}
+                                      {currentRolePin && <span className="model-ctx-tag">{currentRolePin}</span>}
+                                    </div>
+                                  ) : (
+                                    <span className="badge">{m.role}</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })() : currentProfile && (
                 <>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span style={{ fontWeight: 600, fontSize: 14 }}>{currentProfile.name}</span>
@@ -2994,8 +3197,28 @@ export const SettingsModal: React.FC = () => {
                       </select>
                     )}
                     {poolMsg && <div style={{ fontSize: 11.5, color: 'var(--teal)' }}>{poolMsg}</div>}
-                    {(draft.modelPool?.length ?? 0) > 0 && (() => {
-                      const allPool = draft.modelPool ?? [];
+                    {(() => {
+                      const currentOrigin = providerOriginKey(currentProfile.baseUrl);
+                      const providerLabel = getProviderLabel(currentProfile.baseUrl);
+                      const allPool = (draft.modelPool ?? []).filter(
+                        (e) => providerOriginKey(e.baseUrl) === currentOrigin,
+                      );
+                      if (allPool.length === 0) {
+                        return (
+                          <div
+                            style={{
+                              marginTop: 6,
+                              padding: '10px 12px',
+                              borderRadius: 8,
+                              border: '1px dashed var(--border-subtle)',
+                              fontSize: 11.5,
+                              color: 'var(--text-muted)',
+                            }}
+                          >
+                            No models synced for <strong>{providerLabel}</strong> yet. Paste your {providerLabel} API key or click <strong>Sync Pool</strong> to load only {providerLabel} models here.
+                          </div>
+                        );
+                      }
                       const roleCounts = allPool.reduce<Record<string, number>>((acc, e) => {
                         acc[e.role] = (acc[e.role] ?? 0) + 1;
                         return acc;
@@ -3052,14 +3275,14 @@ export const SettingsModal: React.FC = () => {
                         setProbingPool(true);
                         setPoolMsg(
                           onlyUnknown
-                            ? 'Probing only untested models...'
-                            : 'Probing live limits & embedding dimensions...',
+                            ? `Probing untested ${providerLabel} models...`
+                            : `Probing live ${providerLabel} limits & embedding dimensions...`,
                         );
                         try {
-                          const res = await window.anddy.llm.testModelPool(40, onlyUnknown);
+                          const res = await window.anddy.llm.testModelPool(40, onlyUnknown, currentOrigin);
                           if (res.ok) {
                             setDraft((prev) => (prev ? { ...prev, modelPool: res.entries } : prev));
-                            setPoolMsg(`Probed ${res.checkedCount} models · ${res.liveCount} live`);
+                            setPoolMsg(`Probed ${res.checkedCount} ${providerLabel} models · ${res.liveCount} live`);
                           } else {
                             setPoolMsg(res.error || 'Live probe failed.');
                           }

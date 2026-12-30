@@ -84,7 +84,8 @@ const api: AnddyApi = {
     listModels: (profile: ModelProfile) => ipcRenderer.invoke('llm:listModels', profile),
     syncModelPool: (profile: ModelProfile) => ipcRenderer.invoke('llm:syncModelPool', profile),
     syncAllModelPools: () => ipcRenderer.invoke('llm:syncAllModelPools'),
-    testModelPool: (limit?: number, onlyUnknown?: boolean) => ipcRenderer.invoke('llm:testModelPool', limit, onlyUnknown),
+    testModelPool: (limit?: number, onlyUnknown?: boolean, providerOrigin?: string) =>
+      ipcRenderer.invoke('llm:testModelPool', limit, onlyUnknown, providerOrigin),
     discoverLocal: () => ipcRenderer.invoke('llm:discoverLocal'),
     transcribeAudio: (params) => ipcRenderer.invoke('llm:transcribeAudio', params),
   },

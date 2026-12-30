@@ -834,17 +834,33 @@ export async function probeEmbeddingDimension(
   }
 }
 
+function getPoolProviderOrigin(baseUrl: string): string {
+  const norm = (baseUrl || '').trim().toLowerCase().replace(/\/+$/, '');
+  if (!norm) return '';
+  if (norm.includes('nvidia.com')) return 'nvidia.com';
+  if (norm.includes('groq.com')) return 'groq.com';
+  if (norm.includes('generativelanguage.googleapis.com')) return 'generativelanguage.googleapis.com';
+  if (norm.includes('openai.com')) return 'openai.com';
+  if (norm.includes('anthropic.com')) return 'anthropic.com';
+  if (norm.includes('openrouter.ai')) return 'openrouter.ai';
+  if (norm.includes('deepseek.com')) return 'deepseek.com';
+  return norm.split('/v1')[0];
+}
+
 export async function probeModelPoolHealth(params: {
   entries: ModelPoolEntry[];
   allProfiles: ModelProfile[];
   limit?: number;
   onlyUnknown?: boolean;
+  providerOrigin?: string;
 }): Promise<{ entries: ModelPoolEntry[]; liveCount: number; checkedCount: number }> {
   const maxProbe = Math.max(1, Math.min(200, params.limit ?? 40));
+  const targetOrigin = (params.providerOrigin || '').trim().toLowerCase();
   const updated = params.entries.map((e) => ({ ...e }));
   const targets = updated
     .map((e, idx) => ({ e, idx }))
     .filter(({ e }) => {
+      if (targetOrigin && getPoolProviderOrigin(e.baseUrl) !== targetOrigin) return false;
       if (!(isChatCompatibleRole(e.role) || e.role === 'embed')) return false;
       if (params.onlyUnknown && e.healthStatus && e.healthStatus !== 'unknown') return false;
       return true;

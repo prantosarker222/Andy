@@ -1135,7 +1135,7 @@ export interface AnddyApi {
       error?: string;
       errors?: string[];
     }>;
-    testModelPool: (limit?: number, onlyUnknown?: boolean) => Promise<{
+    testModelPool: (limit?: number, onlyUnknown?: boolean, providerOrigin?: string) => Promise<{
       ok: boolean;
       entries: ModelPoolEntry[];
       liveCount: number;

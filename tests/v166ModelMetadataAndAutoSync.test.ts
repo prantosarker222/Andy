@@ -516,4 +516,45 @@ describe('v1.6.6 model metadata engine, classifier, and auto-sync helpers', () =
     expect(seenBodies[0].chat_template_kwargs).toBeUndefined();
     expect(seenBodies[0].max_tokens).toBe(16);
   });
+
+  it('scopes probeModelPoolHealth strictly to providerOrigin when specified', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+
+    const nvProf = makeProfile({ id: 'nv', baseUrl: 'https://integrate.api.nvidia.com/v1' });
+    const groqProf = makeProfile({ id: 'gq', baseUrl: 'https://api.groq.com/openai/v1' });
+    const entries: ModelPoolEntry[] = [
+      {
+        id: 'nvidia/nemotron-3-ultra-550b-a55b',
+        role: 'reasoning',
+        baseUrl: 'https://integrate.api.nvidia.com/v1',
+        protocol: 'openai-compatible',
+        sourceProfileId: 'nv',
+        discoveredAt: Date.now(),
+      },
+      {
+        id: 'llama-3.3-70b-versatile',
+        role: 'general',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        protocol: 'openai-compatible',
+        sourceProfileId: 'gq',
+        discoveredAt: Date.now(),
+      },
+    ];
+
+    const res = await probeModelPoolHealth({
+      entries,
+      allProfiles: [nvProf, groqProf],
+      limit: 10,
+      providerOrigin: 'nvidia.com',
+    });
+    expect(res.checkedCount).toBe(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(res.entries[0].healthStatus).toBe('live');
+    expect(res.entries[1].healthStatus).toBeUndefined();
+  });
 });

@@ -1023,7 +1023,7 @@ function registerIpc() {
       errors: res.errors,
     };
   });
-  ipcMain.handle('llm:testModelPool', async (_e, limit?: number, onlyUnknown?: boolean) => {
+  ipcMain.handle('llm:testModelPool', async (_e, limit?: number, onlyUnknown?: boolean, providerOrigin?: string) => {
     const s = await store.getSettings();
     const entries = s.modelPool ?? [];
     if (entries.length === 0) {
@@ -1034,6 +1034,7 @@ function registerIpc() {
       allProfiles: s.profiles,
       limit,
       onlyUnknown,
+      providerOrigin,
     });
     await store.saveSettings({ ...s, modelPool: res.entries });
     return { ok: true, ...res };

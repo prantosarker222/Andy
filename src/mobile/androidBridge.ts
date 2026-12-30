@@ -985,7 +985,7 @@ export function initAndroidBridge() {
       discoverLocal: async () => [],
       syncModelPool: async () => ({ ok: false, entries: [], counts: {}, error: 'Desktop only.' }),
       syncAllModelPools: async () => ({ ok: false, entries: [], counts: {}, error: 'Desktop only.' }),
-      testModelPool: async (_limit?: number, _onlyUnknown?: boolean) => ({ ok: false, entries: [], liveCount: 0, checkedCount: 0, error: 'Desktop only.' }),
+      testModelPool: async (_limit?: number, _onlyUnknown?: boolean, _providerOrigin?: string) => ({ ok: false, entries: [], liveCount: 0, checkedCount: 0, error: 'Desktop only.' }),
       transcribeAudio: async () => ({
         ok: false,
         text: '',
@@ -1376,14 +1376,14 @@ export function initAndroidBridge() {
       },
     },
     app: {
-      getVersion: async () => '1.6.7',
+      getVersion: async () => '1.6.8',
       checkForUpdate: async () => ({
         hasUpdate: false,
-        currentVersion: '1.6.7',
-        latestVersion: '1.6.7',
+        currentVersion: '1.6.8',
+        latestVersion: '1.6.8',
         releaseUrl: 'https://github.com/prantosarker222/Andy/releases',
       }),
-      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.6.7' }),
+      getUpdateStatus: async () => ({ phase: 'idle', currentVersion: '1.6.8' }),
       downloadAndInstallUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       installDownloadedUpdate: async () => ({ ok: false, error: 'Use GitHub release APK on Android.' }),
       onUpdateProgress: () => () => {},
