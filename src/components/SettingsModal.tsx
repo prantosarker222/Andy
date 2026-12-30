@@ -475,6 +475,59 @@ export const SettingsModal: React.FC = () => {
     }
   };
 
+  const selectPoolModelInSettings = async (m: {
+    id: string;
+    baseUrl: string;
+    protocol: ApiProtocol;
+    role: ModelRole;
+    sourceProfileId: string;
+  }) => {
+    if (!currentProfile) return;
+    const mOrigin = providerOriginKey(m.baseUrl);
+    const sourceProf =
+      draft.profiles.find((p) => p.id === m.sourceProfileId && p.apiKey?.trim()) ??
+      draft.profiles.find((p) => providerOriginKey(p.baseUrl) === mOrigin && p.apiKey?.trim()) ??
+      (providerOriginKey(currentProfile.baseUrl) === mOrigin ? currentProfile : undefined);
+    const nextBaseUrl = m.baseUrl || currentProfile.baseUrl;
+    const nextProtocol = m.protocol || currentProfile.protocol;
+    const nextApiKey =
+      providerOriginKey(currentProfile.baseUrl) === mOrigin && currentProfile.apiKey?.trim()
+        ? currentProfile.apiKey
+        : sourceProf?.apiKey ?? currentProfile.apiKey;
+    const isNvidia = nextBaseUrl.toLowerCase().includes('nvidia.com');
+    const nextExtraBody =
+      isNvidia && m.role === 'reasoning' ? currentProfile.extraBody : undefined;
+    const nextCapability: ModelCapability =
+      m.role === 'vision' ? 'vision' : m.role === 'image' ? 'image' : m.role === 'audio' ? 'audio' : 'text';
+    const updatedProf: ModelProfile = {
+      ...currentProfile,
+      model: m.id,
+      baseUrl: nextBaseUrl,
+      protocol: nextProtocol,
+      apiKey: nextApiKey,
+      capability: nextCapability,
+      extraBody: nextExtraBody,
+    };
+    const nextDraft: AnddySettings = {
+      ...draft,
+      profiles: draft.profiles.map((p) => (p.id === currentProfile.id ? updatedProf : p)),
+      activeProfileId: currentProfile.id,
+    };
+    setDraft(nextDraft);
+    setExtraBodyJson(JSON.stringify(nextExtraBody ?? {}, null, 2));
+    setPoolMsg(`Selected ${m.id} — connecting...`);
+    try {
+      await saveSettings(nextDraft);
+      const res = await window.anddy.llm.testConnection(updatedProf);
+      setStatus({ ok: res.ok, text: res.message });
+      setPoolMsg(res.ok ? `Connected to ${m.id} (${res.latencyMs} ms)` : `Selected ${m.id} (not ready: ${res.message.slice(0, 90)})`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setStatus({ ok: false, text: msg });
+      setPoolMsg(`Selected ${m.id} — ${msg.slice(0, 90)}`);
+    }
+  };
+
   const triggerPoolSync = async (prof: ModelProfile, isAuto = false) => {
     if (autoSyncInFlightRef.current && isAuto) return;
     if (!prof.baseUrl?.trim() || prof.capability === 'image' || prof.capability === 'video') return;
@@ -487,11 +540,31 @@ export const SettingsModal: React.FC = () => {
       if (res.ok) {
         const syncedAt = Date.now();
         lastAutoSyncKeyRef.current[prof.id] = `${normalizeEndpointKey(prof.baseUrl)}::${prof.apiKey.trim()}`;
-        setDraft((prev) => (prev ? { ...prev, modelPool: res.entries, modelPoolSyncedAt: syncedAt } : prev));
+        setDraft((prev) =>
+          prev
+            ? {
+                ...prev,
+                profiles: prof.apiKey.trim()
+                  ? prev.profiles.map((p) =>
+                      p.id === prof.id
+                        ? { ...p, apiKey: prof.apiKey.trim(), baseUrl: prof.baseUrl, protocol: prof.protocol }
+                        : p,
+                    )
+                  : prev.profiles,
+                modelPool: res.entries,
+                modelPoolSyncedAt: syncedAt,
+              }
+            : prev,
+        );
         const summary = Object.entries(res.counts)
           .map(([role, n]) => `${role}: ${n}`)
           .join(' · ');
         setPoolMsg(`${isAuto ? 'Auto-synced' : 'Connected'} ${res.entries.length} models (${summary})`);
+        if (prof.apiKey.trim()) {
+          void window.anddy.llm.testConnection(prof).then((tRes) => {
+            setStatus({ ok: tRes.ok, text: tRes.message });
+          }).catch(() => {});
+        }
       } else {
         setPoolMsg(res.error || 'Model pool sync failed.');
       }
@@ -902,7 +975,7 @@ export const SettingsModal: React.FC = () => {
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.6.6'}</strong>
+                Installed Version: <strong>v{appVersion || '1.6.7'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -2900,6 +2973,26 @@ export const SettingsModal: React.FC = () => {
                       />
                       Auto-route & failover across synced models inside the same chat ({draft.modelPool?.length ?? 0} in pool)
                     </label>
+                    {fetchedModels.length > 0 && (
+                      <select
+                        className="select"
+                        style={{ marginTop: 2 }}
+                        value={currentProfile.model}
+                        onChange={(e) => {
+                          const nextModel = e.target.value;
+                          updateProfile({ model: nextModel });
+                          void window.anddy.llm.testConnection({ ...currentProfile, model: nextModel }).then((res) => {
+                            setStatus({ ok: res.ok, text: res.message });
+                          }).catch(() => {});
+                        }}
+                      >
+                        {fetchedModels.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                     {poolMsg && <div style={{ fontSize: 11.5, color: 'var(--teal)' }}>{poolMsg}</div>}
                     {(draft.modelPool?.length ?? 0) > 0 && (() => {
                       const allPool = draft.modelPool ?? [];
@@ -3076,7 +3169,13 @@ export const SettingsModal: React.FC = () => {
                                             ? m.healthStatus
                                             : 'unknown';
                                   return (
-                                    <tr key={`${m.baseUrl}|${m.id}`} className={isActive ? 'is-active' : undefined}>
+                                    <tr
+                                      key={`${m.baseUrl}|${m.id}`}
+                                      className={`${isActive ? 'is-active' : ''} ${isChat ? 'is-selectable' : ''}`.trim() || undefined}
+                                      onClick={() => {
+                                        if (isChat) void selectPoolModelInSettings(m);
+                                      }}
+                                    >
                                       <td style={{ maxWidth: 220 }}>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                                           <span className={`model-health-dot ${dotClass}`} title={m.healthStatus || 'unknown'} />
@@ -3147,7 +3246,10 @@ export const SettingsModal: React.FC = () => {
                                                 type="button"
                                                 className={`btn btn-sm ${isActive ? 'btn-primary' : ''}`}
                                                 style={{ height: 21, fontSize: 10, padding: '0 6px' }}
-                                                onClick={() => updateProfile({ model: m.id })}
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  void selectPoolModelInSettings(m);
+                                                }}
                                               >
                                                 {isActive ? 'Active' : 'Use'}
                                               </button>
@@ -3156,7 +3258,8 @@ export const SettingsModal: React.FC = () => {
                                                 className="btn btn-sm"
                                                 style={{ height: 21, fontSize: 10, padding: '0 5px', color: pIdx !== -1 ? 'var(--teal)' : undefined }}
                                                 title={pIdx !== -1 ? 'Remove from priority failover chain' : 'Pin to priority failover chain'}
-                                                onClick={() => {
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
                                                   const next =
                                                     pIdx !== -1
                                                       ? priorityIds.filter((id) => id !== m.id)
@@ -3174,7 +3277,10 @@ export const SettingsModal: React.FC = () => {
                                                     style={{ height: 21, fontSize: 10, padding: '0 4px' }}
                                                     disabled={pIdx === 0}
                                                     title="Move priority up"
-                                                    onClick={() => movePriority(m.id, -1)}
+                                                    onClick={(e) => {
+                                                      e.stopPropagation();
+                                                      movePriority(m.id, -1);
+                                                    }}
                                                   >
                                                     ↑
                                                   </button>
@@ -3184,7 +3290,10 @@ export const SettingsModal: React.FC = () => {
                                                     style={{ height: 21, fontSize: 10, padding: '0 4px' }}
                                                     disabled={pIdx === priorityIds.length - 1}
                                                     title="Move priority down"
-                                                    onClick={() => movePriority(m.id, 1)}
+                                                    onClick={(e) => {
+                                                      e.stopPropagation();
+                                                      movePriority(m.id, 1);
+                                                    }}
                                                   >
                                                     ↓
                                                   </button>
@@ -3195,6 +3304,7 @@ export const SettingsModal: React.FC = () => {
                                                 style={{ height: 21, fontSize: 9.5, padding: '0 4px', width: 'auto' }}
                                                 title="Assign this pool model directly to an auto-routing role"
                                                 value={currentRolePin}
+                                                onClick={(e) => e.stopPropagation()}
                                                 onChange={(e) => {
                                                   const chosen = e.target.value as '' | 'reasoning' | 'coder' | 'vision';
                                                   setDraft((prev) => {
@@ -3248,19 +3358,6 @@ export const SettingsModal: React.FC = () => {
                         </div>
                       );
                     })()}
-                    {fetchedModels.length > 0 && (
-                      <select
-                        className="select"
-                        value={currentProfile.model}
-                        onChange={(e) => updateProfile({ model: e.target.value })}
-                      >
-                        {fetchedModels.map((m) => (
-                          <option key={m} value={m}>
-                            {m}
-                          </option>
-                        ))}
-                      </select>
-                    )}
                   </div>
 
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>

@@ -371,9 +371,13 @@
 
 .model-pool-table {
   width: 100%;
-  min-width: 640px;
+  min-width: 0;
   border-collapse: collapse;
   font-size: 11px;
+}
+
+.model-pool-table tbody tr.is-selectable {
+  cursor: pointer;
 }
 
 .model-pool-table thead th {
@@ -1487,8 +1491,8 @@ textarea {
 }
 
 .modal-card {
-  width: min(880px, 92vw);
-  max-height: 86vh;
+  width: min(1060px, 95vw);
+  max-height: 88vh;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: 14px;

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { testConnection } from '../electron/llm/client';
 import { listGeminiModels } from '../electron/llm/geminiAdapter';
 import {
   classifyModelRole,
@@ -491,5 +492,28 @@ describe('v1.6.6 model metadata engine, classifier, and auto-sync helpers', () =
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('testConnection avoids forced chat_template_kwargs and retries cleanly on HTTP 400', async () => {
+    const seenBodies: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      seenBodies.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
+      if (seenBodies.length === 1) {
+        return new Response('temperature 0 not supported', { status: 400 });
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'OK' } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+
+    const prof = makeProfile({
+      extraBody: { chat_template_kwargs: { enable_thinking: true } },
+    });
+    const res = await testConnection(prof);
+    expect(res.ok).toBe(true);
+    expect(seenBodies.length).toBe(2);
+    expect(seenBodies[0].chat_template_kwargs).toBeUndefined();
+    expect(seenBodies[0].max_tokens).toBe(16);
   });
 });

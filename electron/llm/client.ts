@@ -44,21 +44,47 @@ export async function testConnection(
   profile: ModelProfile,
 ): Promise<{ ok: boolean; latencyMs: number; message: string }> {
   const started = Date.now();
+  const cleanProbeProfile: ModelProfile = {
+    ...profile,
+    maxTokens: 16,
+    temperature: 0,
+    extraBody: undefined,
+  };
   try {
     const res = await streamCompletion(
-      profile,
-      { messages: [{ role: 'user', content: 'Reply with OK.' }], thinkingEffort: 'off' },
+      cleanProbeProfile,
+      { messages: [{ role: 'user', content: 'Reply with OK.' }] },
       {},
-      AbortSignal.timeout(20000),
+      AbortSignal.timeout(25000),
     );
     const latencyMs = Date.now() - started;
     const preview = res.text.trim().slice(0, 60) || '(connected)';
     return { ok: true, latencyMs, message: `Connected to ${profile.model} (${latencyMs} ms): ${preview}` };
-  } catch (err) {
+  } catch (firstErr) {
+    const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+    if (/\b(400|422)\b|temperature|max_tokens|unsupported/i.test(firstMsg)) {
+      try {
+        const res = await streamCompletion(
+          { ...profile, maxTokens: Math.max(64, Math.min(profile.maxTokens ?? 128, 256)) },
+          { messages: [{ role: 'user', content: 'Reply with OK.' }] },
+          {},
+          AbortSignal.timeout(25000),
+        );
+        const latencyMs = Date.now() - started;
+        const preview = res.text.trim().slice(0, 60) || '(connected)';
+        return { ok: true, latencyMs, message: `Connected to ${profile.model} (${latencyMs} ms): ${preview}` };
+      } catch (retryErr) {
+        return {
+          ok: false,
+          latencyMs: Date.now() - started,
+          message: retryErr instanceof Error ? retryErr.message : String(retryErr),
+        };
+      }
+    }
     return {
       ok: false,
       latencyMs: Date.now() - started,
-      message: err instanceof Error ? err.message : String(err),
+      message: firstMsg,
     };
   }
 }

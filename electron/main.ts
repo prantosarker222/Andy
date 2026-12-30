@@ -976,8 +976,22 @@ function registerIpc() {
       (e) => e.baseUrl.trim().toLowerCase().replace(/\/+$/, '') !== sameBase,
     );
     const merged = [...others, ...res.entries];
+    const cleanKey = (profile.apiKey || '').trim();
+    const updatedProfiles = cleanKey
+      ? s.profiles.map((p) =>
+          p.id === profile.id
+            ? {
+                ...p,
+                apiKey: cleanKey,
+                baseUrl: profile.baseUrl,
+                protocol: profile.protocol,
+              }
+            : p,
+        )
+      : s.profiles;
     await store.saveSettings({
       ...s,
+      profiles: updatedProfiles,
       modelPool: merged,
       modelPoolSyncedAt: Date.now(),
     });
