@@ -2630,7 +2630,7 @@ export const AssistantDrawer: React.FC<{ width?: number; isOverlay?: boolean }> 
               onChange={(e) => setPoolSearch(e.target.value)}
             />
             <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-              {(['all', 'reasoning', 'coder', 'vision', 'fast', 'general', 'audio', 'moderation', 'image', 'embed'] as const).map((r) => {
+              {(['all', 'reasoning', 'coder', 'vision', 'fast', 'general', 'audio', 'moderation', 'extractor', 'image', 'embed'] as const).map((r) => {
                 const count =
                   r === 'all'
                     ? (settings?.modelPool?.length ?? 0)
@@ -2676,8 +2676,8 @@ export const AssistantDrawer: React.FC<{ width?: number; isOverlay?: boolean }> 
                     activeProf?.model.toLowerCase() === m.id.toLowerCase() &&
                     activeProf?.baseUrl.trim().toLowerCase() === m.baseUrl.trim().toLowerCase();
                   const isChat =
-                    !['embed', 'image', 'audio', 'moderation'].includes(m.role) &&
-                    !/(whisper|tts|playai|llama[-_]?guard|shieldgemma|moderation)/i.test(m.id);
+                    !['embed', 'image', 'audio', 'moderation', 'extractor'].includes(m.role) &&
+                    !/(whisper|tts|playai|llama[-_]?guard|shieldgemma|moderation|gliner|\bpii\b|detector|synthetic[-_]?video)/i.test(m.id);
                   const priorityIds = settings?.modelPriorityIds ?? [];
                   const priorityIdx = priorityIds.indexOf(m.id);
                   const isRagSelected = settings?.ragEmbeddingModel === m.id;

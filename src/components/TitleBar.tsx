@@ -27,8 +27,10 @@ import {
   formatContextBadge,
   formatModelShortName,
   getProviderLabel,
+  getRemainingCooldownSec,
   isChatUsableProfile,
   normalizeEndpointKey,
+  resolveProfileHealthState,
 } from '../utils/modelSelector';
 
 const ROLE_FILTERS: Array<{ id: 'all' | ModelRole; label: string }> = [
@@ -82,6 +84,18 @@ export const TitleBar: React.FC = () => {
   const [showUnconfigured, setShowUnconfigured] = useState(false);
   const [syncingModels, setSyncingModels] = useState(false);
   const [syncMsg, setSyncMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [cooldownNow, setCooldownNow] = useState(() => Date.now());
+
+  const hasActiveCooldown = useMemo(
+    () => (settings?.modelPool ?? []).some((e) => (e.cooldownUntil ?? 0) > cooldownNow),
+    [settings?.modelPool, cooldownNow],
+  );
+
+  useEffect(() => {
+    if (!modelMenuOpen || !hasActiveCooldown) return;
+    const timer = setInterval(() => setCooldownNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [modelMenuOpen, hasActiveCooldown]);
 
   const modelBtnRef = useRef<HTMLButtonElement | null>(null);
   const modelPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -410,24 +424,57 @@ export const TitleBar: React.FC = () => {
                       </div>
                       {filteredReadyProfiles.map((p) => {
                         const isActive = p.id === settings.activeProfileId;
+                        const health = resolveProfileHealthState(
+                          p,
+                          settings.modelPool ?? [],
+                          settings.activeProfileId,
+                          connectionStatus.state,
+                        );
+                        const healthTitle =
+                          health === 'live'
+                            ? 'Live / Connected'
+                            : health === 'rate_limited'
+                              ? 'Rate Limited (429)'
+                              : health === 'no_access'
+                                ? 'No Access'
+                                : health === 'error'
+                                  ? 'Offline / Error'
+                                  : 'Untested — click Sync or Test';
+                        const matchingEntry = (settings.modelPool ?? []).find((e) => {
+                          const eEp = normalizeEndpointKey(e.baseUrl);
+                          const pEp = normalizeEndpointKey(p.baseUrl);
+                          const sameEp = eEp === pEp || (eEp.includes('nvidia.com') && pEp.includes('nvidia.com'));
+                          return sameEp && e.id.toLowerCase() === (p.model || '').toLowerCase();
+                        });
+                        const ctxBadge = matchingEntry
+                          ? formatContextBadge(matchingEntry.inputLimit ?? matchingEntry.contextWindow)
+                          : '';
                         return (
                           <button
                             key={p.id}
                             type="button"
                             className={`model-switcher-item ${isActive ? 'active' : ''}`}
+                            title={`${p.name}\n${p.model}\nStatus: ${healthTitle}${matchingEntry?.freeLimitHint ? `\nLimit: ${matchingEntry.freeLimitHint}` : ''}`}
                             onClick={() => {
                               void setActiveModelProfile(p.id);
                               setModelMenuOpen(false);
                             }}
                           >
                             <div className="model-item-main">
-                              <span className="model-health-dot live" />
+                              <span className={`model-health-dot ${health}`} title={healthTitle} />
                               <span className="model-item-title">{p.name}</span>
                               {isActive && <Check size={13} className="model-item-check" />}
                             </div>
+                            {matchingEntry?.bestFor && (
+                              <div className="model-item-bestfor">{matchingEntry.bestFor}</div>
+                            )}
                             <div className="model-item-meta">
                               <span className="model-item-id">{p.model}</span>
                               <span className="model-provider-tag">{getProviderLabel(p.baseUrl)}</span>
+                              {ctxBadge && <span className="model-ctx-tag">{ctxBadge}</span>}
+                              {matchingEntry?.rateLimitRpm && (
+                                <span className="model-ctx-tag">{matchingEntry.rateLimitRpm} RPM</span>
+                              )}
                             </div>
                           </button>
                         );
@@ -446,13 +493,30 @@ export const TitleBar: React.FC = () => {
                             activeProfile.model.toLowerCase() === entry.id.toLowerCase() &&
                             normalizeEndpointKey(activeProfile.baseUrl) === normalizeEndpointKey(entry.baseUrl),
                         );
-                        const ctxBadge = formatContextBadge(entry.contextWindow);
+                        const ctxBadge = formatContextBadge(entry.inputLimit ?? entry.contextWindow);
+                        const cooldownSec = getRemainingCooldownSec(entry, cooldownNow);
                         const dotClass =
-                          entry.healthStatus === 'live'
-                            ? 'live'
-                            : entry.healthStatus === 'rate_limited'
-                              ? 'rate_limited'
-                              : 'unknown';
+                          cooldownSec > 0
+                            ? 'rate_limited'
+                            : entry.healthStatus === 'live'
+                              ? 'live'
+                              : entry.healthStatus === 'rate_limited'
+                                ? 'rate_limited'
+                                : entry.healthStatus === 'error' || entry.healthStatus === 'no_access'
+                                  ? entry.healthStatus
+                                  : 'unknown';
+                        const healthTitle =
+                          cooldownSec > 0
+                            ? `Cooling down (${cooldownSec}s)`
+                            : dotClass === 'live'
+                              ? `Live${entry.latencyMs ? ` (${entry.latencyMs}ms)` : ''}`
+                              : dotClass === 'rate_limited'
+                                ? 'Rate Limited (429)'
+                                : dotClass === 'no_access'
+                                  ? 'No Access'
+                                  : dotClass === 'error'
+                                    ? 'Error'
+                                    : 'Untested';
                         return (
                           <button
                             key={`${entry.baseUrl}::${entry.id}`}
@@ -462,18 +526,29 @@ export const TitleBar: React.FC = () => {
                               void usePoolModel(entry);
                               setModelMenuOpen(false);
                             }}
-                            title={entry.description || entry.id}
+                            title={`${entry.id}\nStatus: ${healthTitle}${entry.bestFor ? `\nBest for: ${entry.bestFor}` : ''}${entry.freeLimitHint ? `\nLimit: ${entry.freeLimitHint}` : ''}`}
                           >
                             <div className="model-item-main">
-                              <span className={`model-health-dot ${dotClass}`} />
+                              <span className={`model-health-dot ${dotClass}`} title={healthTitle} />
                               <span className="model-item-title">{formatModelShortName(entry.id)}</span>
                               {isActive && <Check size={13} className="model-item-check" />}
                             </div>
+                            {entry.bestFor && (
+                              <div className="model-item-bestfor">{entry.bestFor}</div>
+                            )}
                             <div className="model-item-meta">
                               <span className="model-item-id">{entry.id}</span>
                               <span className="model-provider-tag">{getProviderLabel(entry.baseUrl)}</span>
                               <span className="model-role-tag">{entry.role}</span>
                               {ctxBadge && <span className="model-ctx-tag">{ctxBadge}</span>}
+                              {entry.rateLimitRpm && (
+                                <span className="model-ctx-tag">{entry.rateLimitRpm} RPM</span>
+                              )}
+                              {cooldownSec > 0 && (
+                                <span className="model-ctx-tag" style={{ color: '#fcd34d', borderColor: 'rgba(245,158,11,0.4)' }}>
+                                  429 · {cooldownSec}s
+                                </span>
+                              )}
                             </div>
                           </button>
                         );

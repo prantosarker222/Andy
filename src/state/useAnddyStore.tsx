@@ -582,6 +582,10 @@ export const AnddyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setModelChainsByChat((prev) => ({ ...prev, [event.chatId]: event.steps }));
         return;
       }
+      if (event.type === 'model_pool_updated') {
+        setSettings((prev) => (prev ? { ...prev, modelPool: event.modelPool } : prev));
+        return;
+      }
       if (event.type === 'subagent_update') {
         setSubagents((prev) => {
           const idx = prev.findIndex((s) => s.id === event.subagent.id);

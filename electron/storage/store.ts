@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { estimateCallCostUsd } from '../llm/costEstimator';
-import { classifyModelRole } from '../llm/modelPool';
+import { classifyModelRole, enrichModelPoolEntry } from '../llm/modelPool';
 import type {
   AnddySettings,
   ChatSession,
@@ -620,21 +620,39 @@ export class AnddyStore {
         modelPool: Array.isArray(parsed.modelPool)
           ? parsed.modelPool.map((entry) => {
               const detected = classifyModelRole(entry.id || '');
-              if (
+              const normalized =
                 detected === 'audio' ||
                 detected === 'moderation' ||
+                detected === 'extractor' ||
                 detected === 'image' ||
-                detected === 'embed'
-              ) {
-                return { ...entry, role: detected };
-              }
-              return entry;
+                detected === 'embed' ||
+                detected === 'reasoning'
+                  ? { ...entry, role: detected }
+                  : entry;
+              return enrichModelPoolEntry(normalized);
             })
           : [],
         modelPoolSyncedAt: typeof parsed.modelPoolSyncedAt === 'number' ? parsed.modelPoolSyncedAt : undefined,
         autoRouteModels: parsed.autoRouteModels ?? true,
         multiModelChainEnabled: parsed.multiModelChainEnabled ?? true,
         modelPriorityIds: Array.isArray(parsed.modelPriorityIds) ? parsed.modelPriorityIds : [],
+        poolRolePins:
+          parsed.poolRolePins && typeof parsed.poolRolePins === 'object'
+            ? {
+                reasoning:
+                  typeof parsed.poolRolePins.reasoning === 'string' && parsed.poolRolePins.reasoning.trim()
+                    ? parsed.poolRolePins.reasoning.trim()
+                    : undefined,
+                coder:
+                  typeof parsed.poolRolePins.coder === 'string' && parsed.poolRolePins.coder.trim()
+                    ? parsed.poolRolePins.coder.trim()
+                    : undefined,
+                vision:
+                  typeof parsed.poolRolePins.vision === 'string' && parsed.poolRolePins.vision.trim()
+                    ? parsed.poolRolePins.vision.trim()
+                    : undefined,
+              }
+            : undefined,
         secondOpinionEnabled: Boolean(parsed.secondOpinionEnabled),
         ragEmbeddingModel: typeof parsed.ragEmbeddingModel === 'string' ? parsed.ragEmbeddingModel.trim() : '',
         gitSandboxEnabled: Boolean(parsed.gitSandboxEnabled),

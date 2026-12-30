@@ -1,4 +1,4 @@
-import type { ModelProfile } from '../../shared/types';
+import type { ModelDiscoveredMeta, ModelProfile } from '../../shared/types';
 import { listAnthropicModels, streamAnthropicCompletion } from './anthropicAdapter';
 import { listGeminiModels, streamGeminiCompletion } from './geminiAdapter';
 import { listOpenAiModels, streamOpenAiCompletion } from './openaiAdapter';
@@ -23,7 +23,12 @@ export async function streamCompletion(
 
 export async function listModels(
   profile: ModelProfile,
-): Promise<{ ok: boolean; models: string[]; error?: string }> {
+): Promise<{
+  ok: boolean;
+  models: string[];
+  metadata?: Record<string, ModelDiscoveredMeta>;
+  error?: string;
+}> {
   switch (profile.protocol) {
     case 'gemini':
       return listGeminiModels(profile);

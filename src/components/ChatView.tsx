@@ -41,6 +41,12 @@ import { AgentMode, AgentStep, ChatMessage, getThinkingControlSupport, ThinkingE
 import { useAnddyStore } from '../state/useAnddyStore';
 import { blobToWavBase64 } from '../utils/audioWav';
 import { needsConversationSetup } from '../utils/newChatValidation';
+import {
+  findLargerContextAlternative,
+  formatContextBadge,
+  formatModelShortName,
+  normalizeEndpointKey,
+} from '../utils/modelSelector';
 import { extractEmbeddedBlocks, GenerativeWidgetCard } from './GenerativeWidgetCard';
 
 const SLASH_COMMANDS = [
@@ -681,9 +687,11 @@ export const ChatView: React.FC = () => {
     pickWorkingDirectory,
     saveSettings,
     openNewChatSetup,
+    usePoolModel,
   } = useAnddyStore();
 
   const [input, setInput] = useState('');
+  const [ctxHandoffDismissedFor, setCtxHandoffDismissedFor] = useState<string>('');
   const [todaySpendUsd, setTodaySpendUsd] = useState(0);
   const [budgetBannerDismissed, setBudgetBannerDismissed] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -1696,6 +1704,67 @@ export const ChatView: React.FC = () => {
       )}
 
       <div className="composer-dock" style={{ position: 'relative' }}>
+        {(() => {
+          if (!settings || !activeChat || activeChat.messages.length === 0) return null;
+          const activeProf = settings.profiles.find((p) => p.id === settings.activeProfileId) ?? settings.profiles[0];
+          if (!activeProf) return null;
+          const activeEntry = (settings.modelPool ?? []).find((e) => {
+            const sameEp =
+              normalizeEndpointKey(e.baseUrl) === normalizeEndpointKey(activeProf.baseUrl) ||
+              (e.baseUrl.toLowerCase().includes('nvidia.com') && activeProf.baseUrl.toLowerCase().includes('nvidia.com'));
+            return sameEp && e.id.toLowerCase() === (activeProf.model || '').toLowerCase();
+          });
+          const curLimit = activeEntry?.inputLimit ?? activeEntry?.contextWindow ?? 128_000;
+          const estChars = activeChat.messages.reduce(
+            (sum, m) => sum + (m.content?.length || 0) + (m.thinking?.length || 0),
+            0,
+          );
+          const estTokens = Math.round(estChars / 3.8);
+          const pct = Math.round((estTokens / Math.max(1, curLimit)) * 100);
+          if (pct < 82) return null;
+          const alt = findLargerContextAlternative(settings, curLimit, activeProf.model);
+          const dismissKey = `${activeChat.id}:${activeProf.model}`;
+          if (!alt || ctxHandoffDismissedFor === dismissKey) return null;
+          const altLimit = alt.inputLimit ?? alt.contextWindow ?? 0;
+          return (
+            <div
+              style={{
+                marginBottom: 8,
+                padding: '7px 10px',
+                borderRadius: 9,
+                border: '1px solid rgba(245, 158, 11, 0.35)',
+                background: 'rgba(245, 158, 11, 0.1)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                fontSize: 11.5,
+              }}
+            >
+              <span style={{ color: '#fcd34d' }}>
+                Context ~<strong>{Math.min(pct, 99)}%</strong> full ({formatContextBadge(estTokens) || estTokens} / {formatContextBadge(curLimit)}) — switch to larger context inside this same chat?
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  style={{ height: 22, fontSize: 10.5 }}
+                  onClick={() => void usePoolModel(alt)}
+                >
+                  Switch to {formatModelShortName(alt.id)} ({formatContextBadge(altLimit)})
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="Dismiss"
+                  onClick={() => setCtxHandoffDismissedFor(dismissKey)}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            </div>
+          );
+        })()}
         {activeQueue.length > 0 && (
           <div
             style={{

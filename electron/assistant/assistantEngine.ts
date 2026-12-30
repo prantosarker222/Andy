@@ -1535,6 +1535,47 @@ export class AssistantEngine {
   private pendingApprovals = new Map<string, PendingApproval>();
   private sessionAutoApprove = new Set<string>();
   private modelCooldowns = new Map<string, number>();
+
+  private updatePoolRuntimeMeta(
+    profile: ModelProfile,
+    patch: {
+      rpm?: number;
+      tpm?: number;
+      remainingRequests?: number;
+      remainingTokens?: number;
+      cooldownUntil?: number;
+      healthStatus?: 'live' | 'rate_limited';
+    },
+  ): void {
+    const modelKey = (profile.model || '').trim().toLowerCase();
+    const baseKey = (profile.baseUrl || '').trim().toLowerCase().replace(/\/+$/, '');
+    if (!modelKey) return;
+    void this.deps.store
+      .getSettings()
+      .then((s) => {
+        const pool = s.modelPool ?? [];
+        if (pool.length === 0) return;
+        let changed = false;
+        const nextPool = pool.map((e) => {
+          const eBase = (e.baseUrl || '').trim().toLowerCase().replace(/\/+$/, '');
+          if (e.id.toLowerCase() !== modelKey || eBase !== baseKey) return e;
+          changed = true;
+          return {
+            ...e,
+            ...(patch.rpm !== undefined ? { rateLimitRpm: patch.rpm, metadataSource: 'probe' as const } : {}),
+            ...(patch.tpm !== undefined ? { rateLimitTpm: patch.tpm, metadataSource: 'probe' as const } : {}),
+            ...(patch.remainingRequests !== undefined ? { rateLimitRemainingReq: patch.remainingRequests } : {}),
+            ...(patch.remainingTokens !== undefined ? { rateLimitRemainingTok: patch.remainingTokens } : {}),
+            ...(patch.cooldownUntil !== undefined ? { cooldownUntil: patch.cooldownUntil } : {}),
+            ...(patch.healthStatus ? { healthStatus: patch.healthStatus, lastCheckedAt: Date.now() } : {}),
+          };
+        });
+        if (!changed) return;
+        this.deps.emit({ type: 'model_pool_updated', modelPool: nextPool });
+        void this.deps.store.saveSettings({ ...s, modelPool: nextPool }).catch(() => {});
+      })
+      .catch(() => {});
+  }
   private schedulerService?: AutomationSchedulerService;
   private mcpManager: McpManager;
   private ragKb: RagKnowledgeBase;
@@ -2312,6 +2353,7 @@ ${transcript}`;
         priorityIds: settings.modelPriorityIds,
         cooldownMap: this.modelCooldowns,
         roleAssignments: settings.roleAssignments,
+        poolRolePins: settings.poolRolePins,
       });
       if (routed.reason && routed.profile.model !== profile.model) {
         activeCallProfileBase = routed.profile;
@@ -2443,6 +2485,15 @@ ${transcript}`;
                     assistantMsg.thinking = (assistantMsg.thinking || '') + delta;
                     this.deps.emit({ type: 'thinking_delta', chatId: chat.id, messageId: assistantMsg.id, delta });
                   },
+                  onRateLimit: (rl) => {
+                    this.updatePoolRuntimeMeta(activeCallProfile, {
+                      rpm: rl.rpm,
+                      tpm: rl.tpm,
+                      remainingRequests: rl.remainingRequests,
+                      remainingTokens: rl.remainingTokens,
+                      cooldownUntil: rl.retryAfterSec ? Date.now() + rl.retryAfterSec * 1000 : undefined,
+                    });
+                  },
                 },
                 controller.signal,
               );
@@ -2507,7 +2558,9 @@ ${transcript}`;
           }
           const primaryMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
           if (/\b429\b|rate limit/i.test(primaryMsg)) {
-            this.modelCooldowns.set(activeCallProfile.model.toLowerCase(), Date.now() + 60_000);
+            const until = Date.now() + 60_000;
+            this.modelCooldowns.set(activeCallProfile.model.toLowerCase(), until);
+            this.updatePoolRuntimeMeta(activeCallProfile, { cooldownUntil: until, healthStatus: 'rate_limited' });
           }
           const isContextOverflow =
             /(context length|maximum context|too many tokens|token limit|prompt is too long|exceeds the maximum|context_length_exceeded)/i.test(
@@ -2541,6 +2594,15 @@ ${transcript}`;
                   onThinkingDelta: (delta) => {
                     assistantMsg.thinking = (assistantMsg.thinking || '') + delta;
                     this.deps.emit({ type: 'thinking_delta', chatId: chat.id, messageId: assistantMsg.id, delta });
+                  },
+                  onRateLimit: (rl) => {
+                    this.updatePoolRuntimeMeta(activeCallProfile, {
+                      rpm: rl.rpm,
+                      tpm: rl.tpm,
+                      remainingRequests: rl.remainingRequests,
+                      remainingTokens: rl.remainingTokens,
+                      cooldownUntil: rl.retryAfterSec ? Date.now() + rl.retryAfterSec * 1000 : undefined,
+                    });
                   },
                 },
                 controller.signal,
@@ -2639,6 +2701,15 @@ ${transcript}`;
                   onThinkingDelta: (delta) => {
                     assistantMsg.thinking = (assistantMsg.thinking || '') + delta;
                     this.deps.emit({ type: 'thinking_delta', chatId: chat.id, messageId: assistantMsg.id, delta });
+                  },
+                  onRateLimit: (rl) => {
+                    this.updatePoolRuntimeMeta(backup, {
+                      rpm: rl.rpm,
+                      tpm: rl.tpm,
+                      remainingRequests: rl.remainingRequests,
+                      remainingTokens: rl.remainingTokens,
+                      cooldownUntil: rl.retryAfterSec ? Date.now() + rl.retryAfterSec * 1000 : undefined,
+                    });
                   },
                 },
                 controller.signal,
@@ -4234,7 +4305,12 @@ ${transcript}`;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           if (!/\b(429|500|502|503|504|timeout|rate limit)\b/i.test(msg)) throw err;
-          this.modelCooldowns.set(usedProf.model.toLowerCase(), Date.now() + 60_000);
+          const until = Date.now() + 60_000;
+          this.modelCooldowns.set(usedProf.model.toLowerCase(), until);
+          this.updatePoolRuntimeMeta(usedProf, {
+            cooldownUntil: until,
+            ...(/\b429\b|rate limit/i.test(msg) ? { healthStatus: 'rate_limited' as const } : {}),
+          });
           const backup = resolveModelProfileByHint({
             preferredRole: usedProf.capability === 'vision' ? 'vision' : 'general',
             allProfiles: latestSettings.profiles,
@@ -4354,7 +4430,12 @@ ${transcript}`;
               } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
                 if (!/\b(429|500|502|503|504|timeout|rate limit)\b/i.test(msg)) throw err;
-                this.modelCooldowns.set(targetProf.model.toLowerCase(), Date.now() + 60_000);
+                const until = Date.now() + 60_000;
+                this.modelCooldowns.set(targetProf.model.toLowerCase(), until);
+                this.updatePoolRuntimeMeta(targetProf, {
+                  cooldownUntil: until,
+                  ...(/\b429\b|rate limit/i.test(msg) ? { healthStatus: 'rate_limited' as const } : {}),
+                });
                 const backup = resolveModelProfileByHint({
                   hint: entry.hint,
                   allProfiles: latestSettings.profiles,
@@ -4479,7 +4560,12 @@ ${transcript}`;
             } catch (err) {
               const msg = err instanceof Error ? err.message : String(err);
               if (!/\b(429|500|502|503|504|timeout|rate limit)\b/i.test(msg)) throw err;
-              this.modelCooldowns.set(usedProf.model.toLowerCase(), Date.now() + 60_000);
+              const until = Date.now() + 60_000;
+              this.modelCooldowns.set(usedProf.model.toLowerCase(), until);
+              this.updatePoolRuntimeMeta(usedProf, {
+                cooldownUntil: until,
+                ...(/\b429\b|rate limit/i.test(msg) ? { healthStatus: 'rate_limited' as const } : {}),
+              });
               const backup = resolveModelProfileByHint({
                 preferredRole: spec.role,
                 allProfiles: latestSettings.profiles,

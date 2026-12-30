@@ -2,9 +2,35 @@ export type ApiProtocol = 'openai-compatible' | 'gemini' | 'anthropic';
 
 export type ModelCapability = 'text' | 'image' | 'video' | 'vision' | 'audio';
 
-export type ModelRole = 'general' | 'reasoning' | 'coder' | 'vision' | 'fast' | 'image' | 'embed' | 'audio' | 'moderation';
+export type ModelRole =
+  | 'general'
+  | 'reasoning'
+  | 'coder'
+  | 'vision'
+  | 'fast'
+  | 'image'
+  | 'embed'
+  | 'audio'
+  | 'moderation'
+  | 'extractor';
 
 export type ModelHealthStatus = 'unknown' | 'live' | 'rate_limited' | 'no_access' | 'error';
+
+export type ModelAccessTier = 'free' | 'trial' | 'paid' | 'local' | 'unknown';
+
+export type ModelMetadataSource = 'api' | 'catalog' | 'probe' | 'estimated';
+
+export interface ModelDiscoveredMeta {
+  displayName?: string;
+  description?: string;
+  inputLimit?: number;
+  outputLimit?: number;
+  contextWindow?: number;
+  vectorDimensions?: number;
+  accessTier?: ModelAccessTier;
+  freeLimitHint?: string;
+  metadataSource?: ModelMetadataSource;
+}
 
 export interface ModelPoolEntry {
   id: string;
@@ -15,7 +41,19 @@ export interface ModelPoolEntry {
   discoveredAt: number;
   capabilities?: string[];
   description?: string;
+  bestFor?: string;
   contextWindow?: number;
+  inputLimit?: number;
+  outputLimit?: number;
+  vectorDimensions?: number;
+  freeLimitHint?: string;
+  rateLimitRpm?: number;
+  rateLimitTpm?: number;
+  rateLimitRemainingReq?: number;
+  rateLimitRemainingTok?: number;
+  cooldownUntil?: number;
+  accessTier?: ModelAccessTier;
+  metadataSource?: ModelMetadataSource;
   healthStatus?: ModelHealthStatus;
   latencyMs?: number;
   lastCheckedAt?: number;
@@ -683,6 +721,11 @@ export interface AnddySettings {
   autoRouteModels?: boolean;
   multiModelChainEnabled?: boolean;
   modelPriorityIds?: string[];
+  poolRolePins?: {
+    reasoning?: string;
+    coder?: string;
+    vision?: string;
+  };
   secondOpinionEnabled?: boolean;
   ragEmbeddingModel?: string;
   gitSandboxEnabled?: boolean;
@@ -883,6 +926,10 @@ export type ChatStreamEvent =
       type: 'model_chain_update';
       chatId: string;
       steps: ModelChainStepStatus[];
+    }
+  | {
+      type: 'model_pool_updated';
+      modelPool: ModelPoolEntry[];
     }
   | {
       type: 'artifact_created';
@@ -1088,7 +1135,7 @@ export interface AnddyApi {
       error?: string;
       errors?: string[];
     }>;
-    testModelPool: (limit?: number) => Promise<{
+    testModelPool: (limit?: number, onlyUnknown?: boolean) => Promise<{
       ok: boolean;
       entries: ModelPoolEntry[];
       liveCount: number;

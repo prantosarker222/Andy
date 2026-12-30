@@ -345,6 +345,68 @@
   opacity: 1;
 }
 
+.model-health-dot.error,
+.model-health-dot.no_access {
+  background: #ef4444;
+  opacity: 1;
+}
+
+.model-item-bestfor {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  padding-left: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-pool-table-wrap {
+  margin-top: 6px;
+  max-height: 280px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.model-pool-table {
+  width: 100%;
+  min-width: 640px;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.model-pool-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-weight: 600;
+  text-align: left;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.model-pool-table tbody td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: top;
+}
+
+.model-pool-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.model-pool-table tbody tr:hover {
+  background: var(--bg-hover);
+}
+
+.model-pool-table tbody tr.is-active {
+  background: var(--teal-soft);
+}
+
 .model-provider-tag,
 .model-role-tag,
 .model-ctx-tag {

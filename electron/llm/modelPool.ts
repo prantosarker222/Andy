@@ -1,5 +1,23 @@
-import type { AgentMode, ModelHealthStatus, ModelPoolEntry, ModelProfile, ModelRole } from '../../shared/types';
+import type {
+  AgentMode,
+  ModelAccessTier,
+  ModelDiscoveredMeta,
+  ModelHealthStatus,
+  ModelMetadataSource,
+  ModelPoolEntry,
+  ModelProfile,
+  ModelRole,
+} from '../../shared/types';
 import { listModels, streamCompletion } from './client';
+
+function cleanApiKey(raw: string): string {
+  if (!raw) return '';
+  let key = raw.replace(/[\r\n]+/g, '').trim();
+  if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
+    key = key.slice(1, -1).trim();
+  }
+  return key.replace(/^bearer\s+/i, '').trim();
+}
 
 export function estimateModelContextWindow(modelId: string): number {
   const id = modelId.toLowerCase();
@@ -19,10 +37,21 @@ export function classifyModelRole(modelId: string): ModelRole {
   if (/(whisper|tts|playai|speech|transcrib|parakeet|canary[-_]?1b|cosyvoice|kokoro)/i.test(id)) return 'audio';
   if (/(moderation|llama[-_]?guard|shieldgemma|nemoguard|prompt[-_]?guard)/i.test(id)) return 'moderation';
   if (/(embed|rerank|bge-|e5-|nv-embed|text-embedding)/i.test(id)) return 'embed';
+  if (
+    /(gliner|\bpii\b|detector|synthetic[-_]?video|classifier|page[-_]?elements|table[-_]?structure|graphic[-_]?elements|reward|retriever|nemotron[-_]?parse|docling)/i.test(
+      id,
+    )
+  ) {
+    return 'extractor';
+  }
   if (/(flux|sdxl|stable-diffusion|imagen|dall-e|gpt-image|ideogram|recraft)/i.test(id)) return 'image';
   if (/(-vl|vision|pixtral|llava|neva|paligemma|internvl|qwen2.*vl|phi-.*vision|vlm)/i.test(id)) return 'vision';
   if (/(coder|codestral|starcoder|codegemma|codellama|devstral|deepseek-coder|codeqwen)/i.test(id)) return 'coder';
-  if (/(deepseek-r1|r1-|reasoner|thinking|qwq|o1\b|o3\b|o4\b|ultra|550b|405b|671b|253b|235b|nemotron-3)/i.test(id)) {
+  if (
+    /(deepseek-r1|r1-|reasoner|thinking|qwq|o1\b|o3\b|o4\b|ultra|550b|405b|671b|253b|235b|nemotron-3|kimi[-_]?k[23]|moonshotai\/kimi)/i.test(
+      id,
+    )
+  ) {
     return 'reasoning';
   }
   if (/(mini|flash|nano|haiku|instant|turbo|\b1b\b|\b3b\b|\b4b\b|\b7b\b|\b8b\b|\b9b\b)/i.test(id)) return 'fast';
@@ -43,6 +72,13 @@ export function describeModelCapabilities(
   if (role === 'moderation') {
     caps.push('Safety Guard');
     return { capabilities: caps, description: 'Content moderation & safety classifier model.' };
+  }
+  if (role === 'extractor') {
+    caps.push('Extraction / Detection', 'Non-Chat Utility');
+    return {
+      capabilities: caps,
+      description: 'Entity/PII extraction, synthetic media detection, or document layout classifier.',
+    };
   }
   if (role === 'embed') {
     caps.push('Embeddings', 'RAG Search');
@@ -82,6 +118,7 @@ export function describeModelCapabilities(
     embed: 'Semantic vector search & document retrieval.',
     audio: 'Audio transcription or speech synthesis utility model.',
     moderation: 'Content moderation & safety classifier model.',
+    extractor: 'Entity/PII extraction, synthetic media detection, or document layout classifier.',
   };
   return {
     capabilities: Array.from(new Set(caps)),
@@ -134,6 +171,166 @@ export function countPoolByRole(entries: ModelPoolEntry[]): Record<string, numbe
   return counts;
 }
 
+interface CatalogMetaMatch {
+  bestFor: string;
+  inputLimit?: number;
+  outputLimit?: number;
+  vectorDimensions?: number;
+  freeLimitHint?: string;
+  accessTier?: ModelAccessTier;
+}
+
+const MODEL_CATALOG_RULES: Array<{ match: RegExp; meta: CatalogMetaMatch }> = [
+  { match: /gliner2?-pii|gliner/i, meta: { bestFor: 'PII ও entity extraction', inputLimit: 8192, accessTier: 'trial' } },
+  { match: /synthetic[-_]?video[-_]?detector/i, meta: { bestFor: 'AI ভিডিও ডিটেকশন (non-chat)', accessTier: 'trial' } },
+  { match: /page[-_]?elements|table[-_]?structure|graphic[-_]?elements|nemotron[-_]?parse/i, meta: { bestFor: 'ডকুমেন্ট / টেবিল লেআউট পার্সিং', accessTier: 'trial' } },
+  { match: /nv-embedqa-e5-v5/i, meta: { bestFor: 'RAG সেমান্টিক সার্চ / QA', inputLimit: 512, vectorDimensions: 1024 } },
+  { match: /bge-m3/i, meta: { bestFor: 'মাল্টিলিঙ্গুয়াল (বাংলাসহ) এম্বেডিং', inputLimit: 8192, vectorDimensions: 1024 } },
+  { match: /nv-embed-v1|llama-3\.2-nv-embedqa-1b/i, meta: { bestFor: 'ফাস্ট RAG এম্বেডিং', inputLimit: 4096, vectorDimensions: 4096 } },
+  { match: /text-embedding-3-large/i, meta: { bestFor: 'হাই-অ্যাকুরেসি RAG এম্বেডিং', inputLimit: 8192, vectorDimensions: 3072, accessTier: 'paid' } },
+  { match: /text-embedding-3-small/i, meta: { bestFor: 'ফাস্ট ও সাশ্রয়ী এম্বেডিং', inputLimit: 8192, vectorDimensions: 1536, accessTier: 'paid' } },
+  { match: /gemini-embedding|text-embedding-004/i, meta: { bestFor: 'Google RAG এম্বেডিং', inputLimit: 2048, vectorDimensions: 768, accessTier: 'free', freeLimitHint: 'Gemini free tier' } },
+  { match: /moonshotai\/kimi|kimi[-_]?k[23]/i, meta: { bestFor: 'গভীর রিজনিং, এজেন্ট ও কোডিং', inputLimit: 262_144, outputLimit: 16_384 } },
+  { match: /deepseek-r1/i, meta: { bestFor: 'ডিপ রিজনিং, গণিত ও আর্কিটেকচার', inputLimit: 128_000, outputLimit: 16_384 } },
+  { match: /deepseek-v3/i, meta: { bestFor: 'সাধারণ চ্যাট, কোডিং ও বিশ্লেষণ', inputLimit: 128_000, outputLimit: 8_192 } },
+  { match: /nemotron-3.*ultra|550b/i, meta: { bestFor: 'জটিল প্ল্যানিং ও গভীর রিজনিং', inputLimit: 128_000, outputLimit: 16_384 } },
+  { match: /nemotron-3.*super|120b-a12b/i, meta: { bestFor: 'ভিশন + রিজনিং ও এজেন্ট টাস্ক', inputLimit: 128_000, outputLimit: 16_384 } },
+  { match: /nemotron.*nano.*vl/i, meta: { bestFor: 'স্ক্রিনশট, OCR ও দ্রুত ভিশন', inputLimit: 128_000, outputLimit: 4_096 } },
+  { match: /qwen.*coder/i, meta: { bestFor: 'কোড লেখা, ডিবাগিং ও রিফ্যাক্টর', inputLimit: 128_000, outputLimit: 8_192 } },
+  { match: /starcoder2/i, meta: { bestFor: 'কোড কমপ্লিশন ও স্নিপেট', inputLimit: 16_384, outputLimit: 4_096 } },
+  { match: /codestral|devstral/i, meta: { bestFor: 'কোডিং ও এজেন্টিক রিপো কাজ', inputLimit: 128_000, outputLimit: 8_192 } },
+  { match: /gemma-3-12b/i, meta: { bestFor: 'ব্যালেন্সড চ্যাট ও সারসংক্ষেপ', inputLimit: 128_000, outputLimit: 8_192 } },
+  { match: /gemma-3-4b/i, meta: { bestFor: 'দ্রুত উত্তর ও হালকা কাজ', inputLimit: 128_000, outputLimit: 4_096 } },
+  { match: /minimax.*m3.*flash|minimax-m2/i, meta: { bestFor: 'ফাস্ট চ্যাট ও টুল কলিং', inputLimit: 128_000, outputLimit: 8_192 } },
+  { match: /gemini-2\.5-pro/i, meta: { bestFor: 'জটিল কোডিং ও দীর্ঘ কন্টেক্সট', inputLimit: 1_000_000, outputLimit: 65_536, freeLimitHint: 'Gemini free quota / RPM' } },
+  { match: /gemini-2\.5-flash|gemini-2\.0-flash/i, meta: { bestFor: 'দ্রুত চ্যাট, ভিশন ও লং কন্টেক্সট', inputLimit: 1_000_000, outputLimit: 65_536, accessTier: 'free', freeLimitHint: 'Gemini free tier (~10-15 RPM)' } },
+  { match: /whisper-large-v3-turbo/i, meta: { bestFor: 'দ্রুত বাংলা/ইংরেজি ভয়েস STT', accessTier: 'free', freeLimitHint: 'Groq free STT quota' } },
+  { match: /whisper-large-v3/i, meta: { bestFor: 'হাই-অ্যাকুরেসি ভয়েস STT' } },
+  { match: /flux\.1-dev|flux\.1-schnell/i, meta: { bestFor: 'টেক্সট থেকে ইমেজ জেনারেশন' } },
+  { match: /claude-.*sonnet-4|claude-3-7-sonnet/i, meta: { bestFor: 'সেরা কোডিং ও এজেন্টিক রিজনিং', inputLimit: 200_000, outputLimit: 16_384, accessTier: 'paid' } },
+  { match: /claude-.*opus-4/i, meta: { bestFor: 'গভীর রিজনিং ও আর্কিটেকচার', inputLimit: 200_000, outputLimit: 16_384, accessTier: 'paid' } },
+  { match: /claude-3-5-haiku/i, meta: { bestFor: 'দ্রুত ও সাশ্রয়ী চ্যাট', inputLimit: 200_000, outputLimit: 8_192, accessTier: 'paid' } },
+  { match: /gpt-4\.1\b/i, meta: { bestFor: 'লং কন্টেক্সট কোডিং ও চ্যাট', inputLimit: 1_000_000, outputLimit: 32_768, accessTier: 'paid' } },
+  { match: /gpt-4o-mini/i, meta: { bestFor: 'দ্রুত ও সাশ্রয়ী চ্যাট', inputLimit: 128_000, outputLimit: 16_384, accessTier: 'paid' } },
+  { match: /gpt-4o\b/i, meta: { bestFor: 'মাল্টিমোডাল ভিশন ও চ্যাট', inputLimit: 128_000, outputLimit: 16_384, accessTier: 'paid' } },
+  { match: /llama-3\.3-70b/i, meta: { bestFor: 'সাধারণ চ্যাট ও নির্দেশনা পালন', inputLimit: 128_000, outputLimit: 8_192 } },
+  { match: /llama[-_]?guard|shieldgemma|nemoguard/i, meta: { bestFor: 'সেফটি মডারেশন (non-chat)' } },
+];
+
+function inferProviderFreeLimitHint(baseUrl: string, role: ModelRole): { accessTier: ModelAccessTier; freeLimitHint: string } {
+  const url = (baseUrl || '').toLowerCase();
+  if (/localhost|127\.0\.0\.1/.test(url)) {
+    return { accessTier: 'local', freeLimitHint: 'Local / Unlimited' };
+  }
+  if (url.includes('nvidia.com')) {
+    return { accessTier: 'trial', freeLimitHint: 'NVIDIA trial credits (~40 RPM)' };
+  }
+  if (url.includes('groq.com')) {
+    return {
+      accessTier: 'free',
+      freeLimitHint: role === 'audio' ? 'Groq free STT quota' : 'Groq free tier (RPM/TPM limit)',
+    };
+  }
+  if (url.includes('generativelanguage.googleapis.com')) {
+    return { accessTier: 'free', freeLimitHint: 'Google AI Studio free quota' };
+  }
+  if (url.includes('openrouter.ai')) {
+    return { accessTier: 'unknown', freeLimitHint: 'Depends on OpenRouter plan' };
+  }
+  if (url.includes('openai.com') || url.includes('anthropic.com')) {
+    return { accessTier: 'paid', freeLimitHint: 'Paid API key quota' };
+  }
+  return { accessTier: 'unknown', freeLimitHint: 'API key quota' };
+}
+
+function defaultBestForByRole(role: ModelRole): string {
+  const map: Record<ModelRole, string> = {
+    reasoning: 'গভীর রিজনিং ও প্ল্যানিং',
+    coder: 'কোডিং, ডিবাগিং ও রিফ্যাক্টর',
+    vision: 'ইমেজ/স্ক্রিনশট বিশ্লেষণ ও OCR',
+    fast: 'দ্রুত উত্তর ও হালকা কাজ',
+    general: 'সাধারণ চ্যাট ও সহায়তা',
+    image: 'ইমেজ জেনারেশন',
+    embed: 'RAG ভেক্টর সার্চ এম্বেডিং',
+    audio: 'ভয়েস STT / TTS',
+    moderation: 'সেফটি মডারেশন (non-chat)',
+    extractor: 'তথ্য এক্সট্রাকশন / ডিটেকশন',
+  };
+  return map[role];
+}
+
+export function lookupModelCatalogMeta(
+  modelId: string,
+  baseUrl: string,
+  role: ModelRole,
+): CatalogMetaMatch & { accessTier: ModelAccessTier; freeLimitHint: string } {
+  const providerHint = inferProviderFreeLimitHint(baseUrl, role);
+  const matched = MODEL_CATALOG_RULES.find((r) => r.match.test(modelId));
+  return {
+    bestFor: matched?.meta.bestFor ?? defaultBestForByRole(role),
+    inputLimit: matched?.meta.inputLimit,
+    outputLimit: matched?.meta.outputLimit,
+    vectorDimensions: matched?.meta.vectorDimensions,
+    accessTier: matched?.meta.accessTier ?? providerHint.accessTier,
+    freeLimitHint: matched?.meta.freeLimitHint ?? providerHint.freeLimitHint,
+  };
+}
+
+export function enrichModelPoolEntry(
+  entry: ModelPoolEntry,
+  apiMeta?: ModelDiscoveredMeta,
+): ModelPoolEntry {
+  const role = classifyModelRole(entry.id || '');
+  const descMeta = describeModelCapabilities(entry.id || '', role);
+  const catalog = lookupModelCatalogMeta(entry.id || '', entry.baseUrl || '', role);
+  const estimatedCtx = estimateModelContextWindow(entry.id || '');
+
+  const inputLimit = apiMeta?.inputLimit ?? catalog.inputLimit ?? entry.inputLimit ?? (role === 'embed' ? undefined : estimatedCtx);
+  const outputLimit = apiMeta?.outputLimit ?? catalog.outputLimit ?? entry.outputLimit;
+  const contextWindow =
+    apiMeta?.contextWindow ??
+    apiMeta?.inputLimit ??
+    catalog.inputLimit ??
+    entry.contextWindow ??
+    (role === 'embed' ? undefined : estimatedCtx);
+  const vectorDimensions =
+    entry.vectorDimensions ?? apiMeta?.vectorDimensions ?? catalog.vectorDimensions;
+  const accessTier =
+    apiMeta?.accessTier && apiMeta.accessTier !== 'unknown'
+      ? apiMeta.accessTier
+      : entry.accessTier && entry.accessTier !== 'unknown'
+        ? entry.accessTier
+        : catalog.accessTier;
+  const freeLimitHint =
+    apiMeta?.freeLimitHint ?? entry.freeLimitHint ?? catalog.freeLimitHint;
+
+  let metadataSource: ModelMetadataSource = 'estimated';
+  if (entry.metadataSource === 'probe' || (entry.rateLimitRpm || entry.rateLimitTpm) || (role === 'embed' && entry.vectorDimensions && !catalog.vectorDimensions)) {
+    metadataSource = 'probe';
+  } else if (apiMeta?.metadataSource === 'api' && (apiMeta.inputLimit || apiMeta.outputLimit || apiMeta.description || apiMeta.accessTier === 'free' || apiMeta.accessTier === 'paid')) {
+    metadataSource = 'api';
+  } else if (MODEL_CATALOG_RULES.some((r) => r.match.test(entry.id || ''))) {
+    metadataSource = 'catalog';
+  } else if (entry.metadataSource) {
+    metadataSource = entry.metadataSource;
+  }
+
+  return {
+    ...entry,
+    role,
+    capabilities: descMeta.capabilities,
+    description: apiMeta?.description || entry.description || descMeta.description,
+    bestFor: entry.bestFor || catalog.bestFor,
+    contextWindow,
+    inputLimit,
+    outputLimit,
+    vectorDimensions,
+    freeLimitHint,
+    accessTier,
+    metadataSource,
+  };
+}
+
 export async function syncModelPoolFromProfile(
   profile: ModelProfile,
   existingPool: ModelPoolEntry[] = [],
@@ -151,23 +348,27 @@ export async function syncModelPoolFromProfile(
   const now = Date.now();
   const entries: ModelPoolEntry[] = res.models.map((id) => {
     const role = classifyModelRole(id);
-    const meta = describeModelCapabilities(id, role);
     const prev = prevByKey.get(`${baseKey}::${id.toLowerCase()}`);
-    return {
+    const baseEntry: ModelPoolEntry = {
       id,
       role,
       baseUrl: profile.baseUrl,
       protocol: profile.protocol,
       sourceProfileId: profile.id,
       discoveredAt: now,
-      capabilities: meta.capabilities,
-      description: meta.description,
-      contextWindow: estimateModelContextWindow(id),
       healthStatus: prev?.healthStatus ?? 'unknown',
       latencyMs: prev?.latencyMs,
       healthError: prev?.healthError,
       lastCheckedAt: prev?.lastCheckedAt,
+      rateLimitRpm: prev?.rateLimitRpm,
+      rateLimitTpm: prev?.rateLimitTpm,
+      rateLimitRemainingReq: prev?.rateLimitRemainingReq,
+      rateLimitRemainingTok: prev?.rateLimitRemainingTok,
+      cooldownUntil: prev?.cooldownUntil && prev.cooldownUntil > now ? prev.cooldownUntil : undefined,
+      vectorDimensions: prev?.metadataSource === 'probe' ? prev.vectorDimensions : undefined,
+      metadataSource: prev?.metadataSource === 'probe' ? 'probe' : undefined,
     };
+    return enrichModelPoolEntry(baseEntry, res.metadata?.[id]);
   });
   return {
     ok: true,
@@ -577,16 +778,77 @@ export function buildPoolRosterSummary(params: {
   return lines.join('\n');
 }
 
+function parseRateLimitHeaders(headers: Headers): { rpm?: number; tpm?: number } {
+  const toNum = (v: string | null) => {
+    if (!v) return undefined;
+    const n = Number(v.trim());
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
+  };
+  const rpm =
+    toNum(headers.get('x-ratelimit-limit-requests')) ??
+    toNum(headers.get('x-ratelimit-limit-requests-minute')) ??
+    toNum(headers.get('ratelimit-limit'));
+  const tpm =
+    toNum(headers.get('x-ratelimit-limit-tokens')) ??
+    toNum(headers.get('x-ratelimit-limit-tokens-minute'));
+  return { rpm, tpm };
+}
+
+export async function probeEmbeddingDimension(
+  profile: ModelProfile,
+  modelId: string,
+): Promise<{ ok: boolean; vectorDimensions?: number; rpm?: number; tpm?: number; error?: string }> {
+  const baseUrl = profile.baseUrl.replace(/\/+$/, '');
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const apiKey = cleanApiKey(profile.apiKey);
+  if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+  if (profile.customHeaders) {
+    for (const [k, v] of Object.entries(profile.customHeaders)) {
+      if (k.trim()) headers[k] = v;
+    }
+  }
+  try {
+    const res = await fetch(`${baseUrl}/embeddings`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: modelId,
+        input: 'dimension probe',
+        ...(baseUrl.includes('nvidia.com') ? { input_type: 'query' } : {}),
+      }),
+      signal: AbortSignal.timeout(9000),
+    });
+    const rl = parseRateLimitHeaders(res.headers);
+    if (!res.ok) {
+      const errText = await res.text().catch(() => res.statusText);
+      return { ok: false, ...rl, error: `HTTP ${res.status}: ${errText.slice(0, 120)}` };
+    }
+    const json = (await res.json()) as { data?: Array<{ embedding?: number[] }> };
+    const vec = json.data?.[0]?.embedding;
+    if (Array.isArray(vec) && vec.length > 0) {
+      return { ok: true, vectorDimensions: vec.length, ...rl };
+    }
+    return { ok: false, ...rl, error: 'No embedding vector returned.' };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 export async function probeModelPoolHealth(params: {
   entries: ModelPoolEntry[];
   allProfiles: ModelProfile[];
   limit?: number;
+  onlyUnknown?: boolean;
 }): Promise<{ entries: ModelPoolEntry[]; liveCount: number; checkedCount: number }> {
   const maxProbe = Math.max(1, Math.min(200, params.limit ?? 40));
   const updated = params.entries.map((e) => ({ ...e }));
   const targets = updated
     .map((e, idx) => ({ e, idx }))
-    .filter(({ e }) => isChatCompatibleRole(e.role))
+    .filter(({ e }) => {
+      if (!(isChatCompatibleRole(e.role) || e.role === 'embed')) return false;
+      if (params.onlyUnknown && e.healthStatus && e.healthStatus !== 'unknown') return false;
+      return true;
+    })
     .sort((a, b) => {
       const aUnk = !a.e.healthStatus || a.e.healthStatus === 'unknown' ? 0 : 1;
       const bUnk = !b.e.healthStatus || b.e.healthStatus === 'unknown' ? 0 : 1;
@@ -606,15 +868,75 @@ export async function probeModelPoolHealth(params: {
         const started = Date.now();
         let status: ModelHealthStatus = 'error';
         let healthError: string | undefined;
+        let rateLimitRpm = updated[idx].rateLimitRpm;
+        let rateLimitTpm = updated[idx].rateLimitTpm;
+        let vectorDimensions = updated[idx].vectorDimensions;
+        let metadataSource = updated[idx].metadataSource;
+
         try {
-          await streamCompletion(
-            { ...prof, maxTokens: 8, temperature: 0 },
-            { messages: [{ role: 'user', content: 'hi' }], thinkingEffort: 'off' },
-            {},
-            AbortSignal.timeout(9000),
-          );
-          status = 'live';
-          liveCount += 1;
+          if (e.role === 'embed' && prof.protocol === 'openai-compatible') {
+            const emb = await probeEmbeddingDimension(prof, e.id);
+            if (emb.rpm) rateLimitRpm = emb.rpm;
+            if (emb.tpm) rateLimitTpm = emb.tpm;
+            if (emb.ok && emb.vectorDimensions) {
+              vectorDimensions = emb.vectorDimensions;
+              metadataSource = 'probe';
+              status = 'live';
+              liveCount += 1;
+            } else {
+              const msg = emb.error || 'Embedding probe failed.';
+              healthError = msg.slice(0, 120);
+              if (/\b429\b|rate limit/i.test(msg)) status = 'rate_limited';
+              else if (/\b(401|403|404)\b|unauthorized|forbidden|not found|access/i.test(msg)) status = 'no_access';
+              else status = 'error';
+            }
+          } else if (prof.protocol === 'openai-compatible') {
+            const baseUrl = prof.baseUrl.replace(/\/+$/, '');
+            const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+            const apiKey = cleanApiKey(prof.apiKey);
+            if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+            if (prof.customHeaders) {
+              for (const [k, v] of Object.entries(prof.customHeaders)) {
+                if (k.trim()) headers[k] = v;
+              }
+            }
+            const res = await fetch(`${baseUrl}/chat/completions`, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                model: prof.model,
+                messages: [{ role: 'user', content: 'hi' }],
+                max_tokens: 4,
+                temperature: 0,
+                stream: false,
+              }),
+              signal: AbortSignal.timeout(9000),
+            });
+            const rl = parseRateLimitHeaders(res.headers);
+            if (rl.rpm) {
+              rateLimitRpm = rl.rpm;
+              metadataSource = 'probe';
+            }
+            if (rl.tpm) {
+              rateLimitTpm = rl.tpm;
+              metadataSource = 'probe';
+            }
+            if (!res.ok) {
+              const errText = await res.text().catch(() => res.statusText);
+              throw new Error(`HTTP ${res.status}: ${errText}`);
+            }
+            status = 'live';
+            liveCount += 1;
+          } else {
+            await streamCompletion(
+              { ...prof, maxTokens: 8, temperature: 0 },
+              { messages: [{ role: 'user', content: 'hi' }], thinkingEffort: 'off' },
+              {},
+              AbortSignal.timeout(9000),
+            );
+            status = 'live';
+            liveCount += 1;
+          }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           healthError = msg.slice(0, 120);
@@ -628,6 +950,10 @@ export async function probeModelPoolHealth(params: {
           latencyMs: Date.now() - started,
           lastCheckedAt: Date.now(),
           healthError,
+          rateLimitRpm,
+          rateLimitTpm,
+          vectorDimensions,
+          metadataSource,
         };
       }),
     );
@@ -650,6 +976,11 @@ export function pickRoutedProfile(params: {
     coder?: string;
     vision?: string;
   };
+  poolRolePins?: {
+    reasoning?: string;
+    coder?: string;
+    vision?: string;
+  };
 }): { profile: ModelProfile; reason?: string } {
   const desired = detectDesiredRole(params);
   if (!desired) return { profile: params.activeProfile };
@@ -659,6 +990,31 @@ export function pickRoutedProfile(params: {
     const cd = params.cooldownMap?.get(modelId.toLowerCase()) ?? 0;
     return cd <= now;
   };
+
+  // Prefer explicit pool model role pin when configured, available, and not cooling down
+  const poolPinnedModelId =
+    desired === 'coder'
+      ? params.poolRolePins?.coder
+      : desired === 'vision'
+        ? params.poolRolePins?.vision
+        : desired === 'reasoning'
+          ? params.poolRolePins?.reasoning
+          : undefined;
+  if (
+    poolPinnedModelId &&
+    poolPinnedModelId.toLowerCase() !== params.activeProfile.model.toLowerCase() &&
+    isAvailable(poolPinnedModelId)
+  ) {
+    const pinnedPoolEntry = params.pool.find(
+      (e) => e.id.toLowerCase() === poolPinnedModelId.toLowerCase() && e.healthStatus !== 'no_access',
+    );
+    if (pinnedPoolEntry) {
+      return {
+        profile: buildProfileFromPoolEntry(pinnedPoolEntry, params.allProfiles, params.activeProfile),
+        reason: `${desired} (pinned) → ${pinnedPoolEntry.id}`,
+      };
+    }
+  }
 
   // Prefer explicit user role pin if configured, has credentials, and not cooling down
   const pinnedId =

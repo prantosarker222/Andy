@@ -1,6 +1,7 @@
-import type { ModelProfile } from '../../shared/types';
+import type { ModelDiscoveredMeta, ModelProfile } from '../../shared/types';
 import { sanitizeApiKey } from '../storage/store';
 import {
+  extractRateLimitHeaders,
   LlmCompletionRequest,
   LlmMessage,
   LlmResponse,
@@ -126,6 +127,9 @@ export async function streamGeminiCompletion(
     signal,
   });
 
+  const rl = extractRateLimitHeaders(res.headers);
+  if (rl) callbacks.onRateLimit?.(rl);
+
   if (!res.ok) {
     const errText = await res.text().catch(() => res.statusText);
     throw new Error(`Gemini API error (${res.status}): ${errText}`);
@@ -190,7 +194,12 @@ export async function streamGeminiCompletion(
 
 export async function listGeminiModels(
   profile: ModelProfile,
-): Promise<{ ok: boolean; models: string[]; error?: string }> {
+): Promise<{
+  ok: boolean;
+  models: string[];
+  metadata?: Record<string, ModelDiscoveredMeta>;
+  error?: string;
+}> {
   const baseUrl = profile.baseUrl.replace(/\/+$/, '');
   try {
     const res = await fetch(`${baseUrl}/models?key=${encodeURIComponent(sanitizeApiKey(profile.apiKey))}`, {
@@ -202,14 +211,41 @@ export async function listGeminiModels(
       return { ok: false, models: [], error: `HTTP ${res.status}: ${err}` };
     }
     const json = (await res.json()) as {
-      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+      models?: Array<{
+        name?: string;
+        displayName?: string;
+        description?: string;
+        inputTokenLimit?: number;
+        outputTokenLimit?: number;
+        supportedGenerationMethods?: string[];
+      }>;
     };
-    const models = (json.models ?? [])
-      .filter((m) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'))
-      .map((m) => (m.name || '').replace(/^models\//, ''))
-      .filter(Boolean)
-      .sort();
-    return { ok: true, models };
+    const idSet = new Set<string>();
+    const metadata: Record<string, ModelDiscoveredMeta> = {};
+    for (const m of json.models ?? []) {
+      const methods = m.supportedGenerationMethods;
+      const supportsChat = !methods || methods.includes('generateContent');
+      const supportsEmbed = Boolean(methods?.includes('embedContent') || methods?.includes('batchEmbedContents'));
+      if (!supportsChat && !supportsEmbed) continue;
+      const id = (m.name || '').replace(/^models\//, '').trim();
+      if (!id) continue;
+      idSet.add(id);
+      const inputLimit = typeof m.inputTokenLimit === 'number' && m.inputTokenLimit > 0 ? m.inputTokenLimit : undefined;
+      const outputLimit = typeof m.outputTokenLimit === 'number' && m.outputTokenLimit > 0 ? m.outputTokenLimit : undefined;
+      metadata[id] = {
+        displayName: m.displayName?.trim() || undefined,
+        description: m.description?.trim().slice(0, 220) || undefined,
+        inputLimit,
+        outputLimit,
+        contextWindow: inputLimit,
+        metadataSource: 'api',
+      };
+    }
+    return {
+      ok: true,
+      models: Array.from(idSet).sort(),
+      metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
+    };
   } catch (err) {
     return { ok: false, models: [], error: err instanceof Error ? err.message : String(err) };
   }

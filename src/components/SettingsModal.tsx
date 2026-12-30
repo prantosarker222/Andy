@@ -15,6 +15,7 @@ import {
   ModelCapability,
   ModelPreset,
   ModelProfile,
+  ModelRole,
   OfflineVoiceStatus,
   Persona,
   ReplyLanguage,
@@ -22,7 +23,19 @@ import {
   TelemetrySummaryItem,
 } from '../../shared/types';
 import { useAnddyStore } from '../state/useAnddyStore';
-import { isChatUsableProfile } from '../utils/modelSelector';
+import {
+  detectProfileNameMismatch,
+  formatFreeLimitSummary,
+  formatLastCheckedAgo,
+  formatModelSizeSummary,
+  formatProfilePoolSummary,
+  getProviderLabel,
+  getRemainingCooldownSec,
+  isChatUsableProfile,
+  normalizeEndpointKey,
+  providerOriginKey,
+  suggestMatchedProfileName,
+} from '../utils/modelSelector';
 
 interface MarketplacePluginPreset {
   name: string;
@@ -273,7 +286,15 @@ export const SettingsModal: React.FC = () => {
   const [telemetry, setTelemetry] = useState<TelemetrySummaryItem[]>([]);
   const [dataMsg, setDataMsg] = useState<string>('');
   const [syncingPool, setSyncingPool] = useState(false);
+  const [probingPool, setProbingPool] = useState(false);
   const [poolMsg, setPoolMsg] = useState('');
+  const [poolTableSearch, setPoolTableSearch] = useState('');
+  const [poolTableRole, setPoolTableRole] = useState<'all' | ModelRole>('all');
+  const [hideNoAccess, setHideNoAccess] = useState(false);
+  const [cooldownNow, setCooldownNow] = useState(() => Date.now());
+  const autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastAutoSyncKeyRef = useRef<Record<string, string>>({});
+  const autoSyncInFlightRef = useRef(false);
   const [doctorItems, setDoctorItems] = useState<DoctorCheckItem[]>([]);
   const [doctorChecking, setDoctorChecking] = useState(false);
   const [doctorInstallingId, setDoctorInstallingId] = useState<DoctorItemId | null>(null);
@@ -347,6 +368,20 @@ export const SettingsModal: React.FC = () => {
     }
   }, [showSettings, settings]);
 
+  useEffect(() => {
+    return () => {
+      if (autoSyncTimerRef.current) clearTimeout(autoSyncTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!showSettings || tab !== 'models') return;
+    const anyCooling = (draft?.modelPool ?? []).some((e) => (e.cooldownUntil ?? 0) > Date.now());
+    if (!anyCooling) return;
+    const t = setInterval(() => setCooldownNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [showSettings, tab, draft?.modelPool, cooldownNow]);
+
   if (!showSettings || !draft) return null;
 
   const currentProfile = draft.profiles.find((p) => p.id === selectedProfileId) ?? draft.profiles[0];
@@ -359,6 +394,10 @@ export const SettingsModal: React.FC = () => {
 
   const selectProfile = (id: string) => {
     if (id === selectedProfileId) return;
+    if (autoSyncTimerRef.current) {
+      clearTimeout(autoSyncTimerRef.current);
+      autoSyncTimerRef.current = null;
+    }
     let nextProfiles = draft.profiles;
     if (currentProfile) {
       try {
@@ -434,6 +473,48 @@ export const SettingsModal: React.FC = () => {
       setStatus({ ok: false, text: 'Headers and Extra Body must be valid JSON objects.' });
       return null;
     }
+  };
+
+  const triggerPoolSync = async (prof: ModelProfile, isAuto = false) => {
+    if (autoSyncInFlightRef.current && isAuto) return;
+    if (!prof.baseUrl?.trim() || prof.capability === 'image' || prof.capability === 'video') return;
+    if (prof.baseUrl.toLowerCase().includes('/v1/genai')) return;
+    autoSyncInFlightRef.current = true;
+    setSyncingPool(true);
+    setPoolMsg(isAuto ? 'Auto-syncing models from API key...' : '');
+    try {
+      const res = await window.anddy.llm.syncModelPool(prof);
+      if (res.ok) {
+        const syncedAt = Date.now();
+        lastAutoSyncKeyRef.current[prof.id] = `${normalizeEndpointKey(prof.baseUrl)}::${prof.apiKey.trim()}`;
+        setDraft((prev) => (prev ? { ...prev, modelPool: res.entries, modelPoolSyncedAt: syncedAt } : prev));
+        const summary = Object.entries(res.counts)
+          .map(([role, n]) => `${role}: ${n}`)
+          .join(' · ');
+        setPoolMsg(`${isAuto ? 'Auto-synced' : 'Connected'} ${res.entries.length} models (${summary})`);
+      } else {
+        setPoolMsg(res.error || 'Model pool sync failed.');
+      }
+    } catch (err) {
+      setPoolMsg(err instanceof Error ? err.message : 'Model pool sync failed.');
+    } finally {
+      autoSyncInFlightRef.current = false;
+      setSyncingPool(false);
+    }
+  };
+
+  const scheduleAutoSync = (prof: ModelProfile, delayMs = 900) => {
+    if (autoSyncTimerRef.current) clearTimeout(autoSyncTimerRef.current);
+    const cleanedKey = prof.apiKey.trim();
+    const isLocal = /localhost|127\.0\.0\.1/i.test(prof.baseUrl || '');
+    if (!isLocal && cleanedKey.length < 12) return;
+    if (prof.capability === 'image' || prof.capability === 'video') return;
+    if (prof.baseUrl.toLowerCase().includes('/v1/genai')) return;
+    const syncSig = `${normalizeEndpointKey(prof.baseUrl)}::${cleanedKey}`;
+    if (lastAutoSyncKeyRef.current[prof.id] === syncSig) return;
+    autoSyncTimerRef.current = setTimeout(() => {
+      void triggerPoolSync(prof, true);
+    }, delayMs);
   };
 
   const handleFetchModels = async () => {
@@ -821,7 +902,7 @@ export const SettingsModal: React.FC = () => {
             </label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                Installed Version: <strong>v{appVersion || '1.6.5'}</strong>
+                Installed Version: <strong>v{appVersion || '1.6.6'}</strong>
               </span>
               <button
                 className="btn btn-sm"
@@ -2478,31 +2559,76 @@ export const SettingsModal: React.FC = () => {
                 <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 6, textTransform: 'uppercase' }}>
                   Profiles
                 </div>
-                {draft.profiles.map((p) => (
-                  <div
-                    key={p.id}
-                    className={`chat-row ${currentProfile?.id === p.id ? 'selected' : ''}`}
-                    onClick={() => selectProfile(p.id)}
-                  >
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</div>
-                      <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                        {p.model} {draft.activeProfileId === p.id ? '· Active' : ''}
+                {draft.profiles.map((p) => {
+                  const poolStat = formatProfilePoolSummary(p, draft.modelPool ?? []);
+                  const keySig = p.apiKey.trim();
+                  const isSharedKey =
+                    keySig.length > 0 &&
+                    draft.profiles.filter(
+                      (other) =>
+                        other.id !== p.id &&
+                        other.apiKey.trim() === keySig &&
+                        normalizeEndpointKey(other.baseUrl).split('/v1')[0] ===
+                          normalizeEndpointKey(p.baseUrl).split('/v1')[0],
+                    ).length > 0;
+                  const mismatch = detectProfileNameMismatch(p.name, p.model);
+                  return (
+                    <div
+                      key={p.id}
+                      className={`chat-row ${currentProfile?.id === p.id ? 'selected' : ''}`}
+                      onClick={() => selectProfile(p.id)}
+                    >
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {p.name}
+                          </span>
+                          {mismatch && (
+                            <span
+                              title={`Name implies ${mismatch.impliedLabel}, model is ${mismatch.actualModel}`}
+                              style={{ color: '#fcd34d', fontSize: 10, flexShrink: 0 }}
+                            >
+                              !
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 10.5,
+                            color: poolStat.summary === 'No Key' ? '#fca5a5' : 'var(--text-muted)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {poolStat.summary}
+                          {draft.activeProfileId === p.id ? ' · Active' : ''}
+                        </div>
+                        {isSharedKey && (
+                          <div style={{ marginTop: 2 }}>
+                            <span
+                              className="badge"
+                              style={{ fontSize: 9.5, height: 15, padding: '0 5px', color: 'var(--teal)' }}
+                            >
+                              Shared Key
+                            </span>
+                          </div>
+                        )}
                       </div>
+                      {draft.profiles.length > 1 && (
+                        <button
+                          className="icon-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            deleteProfile(p.id);
+                          }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
                     </div>
-                    {draft.profiles.length > 1 && (
-                      <button
-                        className="icon-btn"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          deleteProfile(p.id);
-                        }}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               <div>
@@ -2587,6 +2713,40 @@ export const SettingsModal: React.FC = () => {
                     </button>
                   </div>
 
+                  {(() => {
+                    const mismatch = detectProfileNameMismatch(currentProfile.name, currentProfile.model);
+                    if (!mismatch) return null;
+                    const suggested = suggestMatchedProfileName(currentProfile.name, currentProfile.model);
+                    return (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          padding: '6px 10px',
+                          borderRadius: 7,
+                          border: '1px solid rgba(252, 211, 77, 0.35)',
+                          background: 'rgba(252, 211, 77, 0.08)',
+                          fontSize: 11.5,
+                        }}
+                      >
+                        <span style={{ color: '#fcd34d' }}>
+                          Name implies <strong>{mismatch.impliedLabel}</strong>, but Model ID is{' '}
+                          <code style={{ fontFamily: 'var(--font-mono)' }}>{mismatch.actualModel}</code>.
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ height: 22, fontSize: 10.5, flexShrink: 0 }}
+                          onClick={() => updateProfile({ name: suggested })}
+                        >
+                          Match Name
+                        </button>
+                      </div>
+                    );
+                  })()}
+
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
                     <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                       <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Name</span>
@@ -2643,17 +2803,24 @@ export const SettingsModal: React.FC = () => {
                         style={{ flex: 1 }}
                         type={showKey ? 'text' : 'password'}
                         value={currentProfile.apiKey}
-                        onChange={(e) => updateProfile({ apiKey: e.target.value })}
+                        onChange={(e) => {
+                          const nextKey = e.target.value;
+                          updateProfile({ apiKey: nextKey });
+                          scheduleAutoSync({ ...currentProfile, apiKey: nextKey }, 900);
+                        }}
                         placeholder="nvapi-... / sk-... / AIza..."
                       />
                       <button
                         className="btn"
                         type="button"
-                        title="Paste API key from clipboard"
+                        title="Paste API key from clipboard and auto-sync models"
                         onClick={() => {
                           void window.anddy.clipboard.readText().then((raw) => {
                             const cleaned = raw.trim().replace(/^Bearer\s+/i, '').replace(/^["']|["']$/g, '');
-                            if (cleaned) updateProfile({ apiKey: cleaned });
+                            if (cleaned) {
+                              updateProfile({ apiKey: cleaned });
+                              scheduleAutoSync({ ...currentProfile, apiKey: cleaned }, 120);
+                            }
                           });
                         }}
                       >
@@ -2662,6 +2829,40 @@ export const SettingsModal: React.FC = () => {
                       <button className="btn" type="button" onClick={() => setShowKey((v) => !v)}>
                         {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
                       </button>
+                      {(() => {
+                        const origin = providerOriginKey(currentProfile.baseUrl);
+                        const siblings = origin
+                          ? draft.profiles.filter(
+                              (p) => p.id !== currentProfile.id && providerOriginKey(p.baseUrl) === origin,
+                            )
+                          : [];
+                        if (siblings.length === 0 || !currentProfile.apiKey.trim()) return null;
+                        return (
+                          <button
+                            className="btn btn-sm"
+                            type="button"
+                            title={`Copy this API key to ${siblings.length} other ${getProviderLabel(currentProfile.baseUrl)} profile(s)`}
+                            onClick={() => {
+                              const key = currentProfile.apiKey.trim();
+                              setDraft((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      profiles: prev.profiles.map((p) =>
+                                        providerOriginKey(p.baseUrl) === origin ? { ...p, apiKey: key } : p,
+                                      ),
+                                    }
+                                  : prev,
+                              );
+                              setPoolMsg(
+                                `Applied key to ${siblings.length + 1} ${getProviderLabel(currentProfile.baseUrl)} profiles.`,
+                              );
+                            }}
+                          >
+                            Apply to all {getProviderLabel(currentProfile.baseUrl)}
+                          </button>
+                        );
+                      })()}
                     </div>
                   </label>
 
@@ -2685,22 +2886,7 @@ export const SettingsModal: React.FC = () => {
                         onClick={async () => {
                           const prof = buildCurrentProfile();
                           if (!prof) return;
-                          setSyncingPool(true);
-                          setPoolMsg('');
-                          try {
-                            const res = await window.anddy.llm.syncModelPool(prof);
-                            if (res.ok) {
-                              setDraft({ ...draft, modelPool: res.entries, modelPoolSyncedAt: Date.now() });
-                              const summary = Object.entries(res.counts)
-                                .map(([role, n]) => `${role}: ${n}`)
-                                .join(' · ');
-                              setPoolMsg(`Connected ${res.entries.length} models (${summary})`);
-                            } else {
-                              setPoolMsg(res.error || 'Model pool sync failed.');
-                            }
-                          } finally {
-                            setSyncingPool(false);
-                          }
+                          await triggerPoolSync(prof, false);
                         }}
                       >
                         {syncingPool ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />} Sync Pool
@@ -2715,50 +2901,353 @@ export const SettingsModal: React.FC = () => {
                       Auto-route & failover across synced models inside the same chat ({draft.modelPool?.length ?? 0} in pool)
                     </label>
                     {poolMsg && <div style={{ fontSize: 11.5, color: 'var(--teal)' }}>{poolMsg}</div>}
-                    {(draft.modelPool?.length ?? 0) > 0 && (
-                      <>
-                        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 2 }}>
-                          {Object.entries(
-                            (draft.modelPool ?? []).reduce<Record<string, number>>((acc, e) => {
-                              acc[e.role] = (acc[e.role] ?? 0) + 1;
-                              return acc;
-                            }, {}),
-                          ).map(([role, count]) => (
-                            <span key={role} className="badge">
-                              {role}: {count}
-                            </span>
-                          ))}
-                        </div>
-                        <div
-                          style={{
-                            maxHeight: 150,
-                            overflowY: 'auto',
-                            marginTop: 4,
-                            padding: 6,
-                            borderRadius: 7,
-                            background: 'var(--bg-elevated)',
-                            border: '1px solid var(--border-subtle)',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 4,
-                          }}
-                        >
-                          {(draft.modelPool ?? []).slice(0, 60).map((m) => (
-                            <div
-                              key={`${m.baseUrl}|${m.id}`}
-                              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: 11 }}
+                    {(draft.modelPool?.length ?? 0) > 0 && (() => {
+                      const allPool = draft.modelPool ?? [];
+                      const roleCounts = allPool.reduce<Record<string, number>>((acc, e) => {
+                        acc[e.role] = (acc[e.role] ?? 0) + 1;
+                        return acc;
+                      }, {});
+                      const roleOrder: Array<'all' | ModelRole> = [
+                        'all',
+                        'reasoning',
+                        'coder',
+                        'vision',
+                        'fast',
+                        'general',
+                        'embed',
+                        'extractor',
+                        'audio',
+                        'moderation',
+                        'image',
+                      ];
+                      const q = poolTableSearch.trim().toLowerCase();
+                      const lastCheckedMax = allPool.reduce((mx, e) => Math.max(mx, e.lastCheckedAt ?? 0), 0);
+                      const unknownCount = allPool.filter(
+                        (e) =>
+                          (!['image', 'audio', 'moderation', 'extractor'].includes(e.role)) &&
+                          (!e.healthStatus || e.healthStatus === 'unknown'),
+                      ).length;
+                      const filteredRows = allPool.filter((m) => {
+                        if (poolTableRole !== 'all' && m.role !== poolTableRole) return false;
+                        if (
+                          hideNoAccess &&
+                          (m.healthStatus === 'no_access' || ['moderation', 'extractor', 'audio', 'image'].includes(m.role))
+                        ) {
+                          return false;
+                        }
+                        if (!q) return true;
+                        return (
+                          m.id.toLowerCase().includes(q) ||
+                          m.role.toLowerCase().includes(q) ||
+                          (m.bestFor ?? '').toLowerCase().includes(q) ||
+                          (m.freeLimitHint ?? '').toLowerCase().includes(q) ||
+                          (m.capabilities ?? []).some((c) => c.toLowerCase().includes(q))
+                        );
+                      });
+                      const priorityIds = draft.modelPriorityIds ?? [];
+                      const rolePins = draft.poolRolePins ?? {};
+                      const movePriority = (modelId: string, dir: -1 | 1) => {
+                        const idx = priorityIds.indexOf(modelId);
+                        if (idx === -1) return;
+                        const nextIdx = idx + dir;
+                        if (nextIdx < 0 || nextIdx >= priorityIds.length) return;
+                        const next = [...priorityIds];
+                        [next[idx], next[nextIdx]] = [next[nextIdx], next[idx]];
+                        setDraft((prev) => (prev ? { ...prev, modelPriorityIds: next } : prev));
+                      };
+                      const runPoolProbe = async (onlyUnknown: boolean) => {
+                        setProbingPool(true);
+                        setPoolMsg(
+                          onlyUnknown
+                            ? 'Probing only untested models...'
+                            : 'Probing live limits & embedding dimensions...',
+                        );
+                        try {
+                          const res = await window.anddy.llm.testModelPool(40, onlyUnknown);
+                          if (res.ok) {
+                            setDraft((prev) => (prev ? { ...prev, modelPool: res.entries } : prev));
+                            setPoolMsg(`Probed ${res.checkedCount} models · ${res.liveCount} live`);
+                          } else {
+                            setPoolMsg(res.error || 'Live probe failed.');
+                          }
+                        } finally {
+                          setProbingPool(false);
+                        }
+                      };
+                      return (
+                        <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                            <input
+                              className="input"
+                              style={{ flex: '1 1 160px', height: 28, fontSize: 11.5 }}
+                              placeholder="Search model ID, best use, role, limit..."
+                              value={poolTableSearch}
+                              onChange={(e) => setPoolTableSearch(e.target.value)}
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ height: 28, fontSize: 11 }}
+                              disabled={probingPool || unknownCount === 0}
+                              title="Only probe untested models so verified free-tier RPM isn't wasted"
+                              onClick={() => void runPoolProbe(true)}
                             >
-                              <span style={{ fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {m.id}
+                              {probingPool ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />} Probe Unknown ({unknownCount})
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ height: 28, fontSize: 11 }}
+                              disabled={probingPool}
+                              title="Probe live rate-limit headers (RPM/TPM) and embedding vector dimensions"
+                              onClick={() => void runPoolProbe(false)}
+                            >
+                              Probe All
+                            </button>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                              <input
+                                type="checkbox"
+                                checked={hideNoAccess}
+                                onChange={(e) => setHideNoAccess(e.target.checked)}
+                              />
+                              Hide no-access/utility
+                            </label>
+                            {lastCheckedMax > 0 && (
+                              <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                                Last probed {formatLastCheckedAgo(lastCheckedMax, cooldownNow)}
                               </span>
-                              <span style={{ color: 'var(--teal)', flexShrink: 0 }}>
-                                {m.role} · {(m.capabilities ?? []).slice(0, 2).join(', ') || 'Chat'}
-                              </span>
-                            </div>
-                          ))}
+                            )}
+                          </div>
+
+                          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                            {roleOrder.map((r) => {
+                              const count = r === 'all' ? allPool.length : roleCounts[r] ?? 0;
+                              if (r !== 'all' && count === 0) return null;
+                              return (
+                                <button
+                                  key={r}
+                                  type="button"
+                                  className={`pill-btn ${poolTableRole === r ? 'active' : ''}`}
+                                  style={{ height: 21, fontSize: 10.5, textTransform: 'capitalize' }}
+                                  onClick={() => setPoolTableRole(r)}
+                                >
+                                  {r}: {count}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <div className="model-pool-table-wrap">
+                            <table className="model-pool-table">
+                              <thead>
+                                <tr>
+                                  <th>মডেল আইডি</th>
+                                  <th>মূল ব্যবহার / বৈশিষ্ট্য</th>
+                                  <th>ইনপুট ও ভেক্টর সাইজ</th>
+                                  <th>সম্ভাব্য ফ্রি লিমিট</th>
+                                  <th>স্ট্যাটাস / অ্যাকশন</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {filteredRows.slice(0, 120).map((m) => {
+                                  const isActive =
+                                    currentProfile.model.toLowerCase() === m.id.toLowerCase() &&
+                                    normalizeEndpointKey(currentProfile.baseUrl) === normalizeEndpointKey(m.baseUrl);
+                                  const isChat = !['embed', 'image', 'audio', 'moderation', 'extractor'].includes(m.role);
+                                  const pIdx = priorityIds.indexOf(m.id);
+                                  const isRag = draft.ragEmbeddingModel === m.id;
+                                  const cooldownSec = getRemainingCooldownSec(m, cooldownNow);
+                                  const currentRolePin =
+                                    rolePins.reasoning === m.id
+                                      ? 'reasoning'
+                                      : rolePins.coder === m.id
+                                        ? 'coder'
+                                        : rolePins.vision === m.id
+                                          ? 'vision'
+                                          : '';
+                                  const dotClass =
+                                    cooldownSec > 0
+                                      ? 'rate_limited'
+                                      : m.healthStatus === 'live'
+                                        ? 'live'
+                                        : m.healthStatus === 'rate_limited'
+                                          ? 'rate_limited'
+                                          : m.healthStatus === 'error' || m.healthStatus === 'no_access'
+                                            ? m.healthStatus
+                                            : 'unknown';
+                                  return (
+                                    <tr key={`${m.baseUrl}|${m.id}`} className={isActive ? 'is-active' : undefined}>
+                                      <td style={{ maxWidth: 220 }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                          <span className={`model-health-dot ${dotClass}`} title={m.healthStatus || 'unknown'} />
+                                          <span
+                                            style={{
+                                              fontFamily: 'var(--font-mono)',
+                                              fontWeight: 600,
+                                              overflow: 'hidden',
+                                              textOverflow: 'ellipsis',
+                                              whiteSpace: 'nowrap',
+                                            }}
+                                            title={m.id}
+                                          >
+                                            {m.id}
+                                          </span>
+                                        </div>
+                                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 3, paddingLeft: 12 }}>
+                                          <span className="model-provider-tag">{getProviderLabel(m.baseUrl)}</span>
+                                          <span className="model-role-tag" style={{ textTransform: 'capitalize' }}>{m.role}</span>
+                                          {m.metadataSource && (
+                                            <span className="model-ctx-tag" title={`Metadata source: ${m.metadataSource}`}>
+                                              {m.metadataSource}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </td>
+                                      <td style={{ maxWidth: 200 }}>
+                                        <div style={{ color: 'var(--text-primary)' }}>
+                                          {m.bestFor || m.description || '—'}
+                                        </div>
+                                        {(m.capabilities ?? []).length > 0 && (
+                                          <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>
+                                            {(m.capabilities ?? []).slice(0, 3).join(', ')}
+                                          </div>
+                                        )}
+                                      </td>
+                                      <td style={{ whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>
+                                        {formatModelSizeSummary(m)}
+                                      </td>
+                                      <td style={{ maxWidth: 165 }}>
+                                        <div style={{ color: m.rateLimitRpm ? 'var(--teal)' : 'var(--text-secondary)' }}>
+                                          {formatFreeLimitSummary(m)}
+                                        </div>
+                                        {m.accessTier && m.accessTier !== 'unknown' && (
+                                          <span className="model-ctx-tag" style={{ display: 'inline-block', marginTop: 2, textTransform: 'uppercase' }}>
+                                            {m.accessTier}
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td style={{ whiteSpace: 'nowrap' }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                                          {m.healthStatus === 'live' && cooldownSec === 0 && (
+                                            <span className="badge" style={{ color: 'var(--teal)' }}>
+                                              Live{m.latencyMs ? ` ${m.latencyMs}ms` : ''}
+                                            </span>
+                                          )}
+                                          {(cooldownSec > 0 || m.healthStatus === 'rate_limited') && (
+                                            <span className="badge" style={{ color: '#fcd34d' }}>
+                                              {cooldownSec > 0 ? `429 · ${cooldownSec}s` : '429'}
+                                            </span>
+                                          )}
+                                          {m.healthStatus === 'no_access' && (
+                                            <span className="badge" style={{ color: '#fca5a5' }}>No Access</span>
+                                          )}
+                                          {isChat ? (
+                                            <>
+                                              <button
+                                                type="button"
+                                                className={`btn btn-sm ${isActive ? 'btn-primary' : ''}`}
+                                                style={{ height: 21, fontSize: 10, padding: '0 6px' }}
+                                                onClick={() => updateProfile({ model: m.id })}
+                                              >
+                                                {isActive ? 'Active' : 'Use'}
+                                              </button>
+                                              <button
+                                                type="button"
+                                                className="btn btn-sm"
+                                                style={{ height: 21, fontSize: 10, padding: '0 5px', color: pIdx !== -1 ? 'var(--teal)' : undefined }}
+                                                title={pIdx !== -1 ? 'Remove from priority failover chain' : 'Pin to priority failover chain'}
+                                                onClick={() => {
+                                                  const next =
+                                                    pIdx !== -1
+                                                      ? priorityIds.filter((id) => id !== m.id)
+                                                      : [...priorityIds, m.id];
+                                                  setDraft((prev) => (prev ? { ...prev, modelPriorityIds: next } : prev));
+                                                }}
+                                              >
+                                                {pIdx !== -1 ? `#${pIdx + 1}` : 'Pin'}
+                                              </button>
+                                              {pIdx !== -1 && (
+                                                <>
+                                                  <button
+                                                    type="button"
+                                                    className="btn btn-sm"
+                                                    style={{ height: 21, fontSize: 10, padding: '0 4px' }}
+                                                    disabled={pIdx === 0}
+                                                    title="Move priority up"
+                                                    onClick={() => movePriority(m.id, -1)}
+                                                  >
+                                                    ↑
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    className="btn btn-sm"
+                                                    style={{ height: 21, fontSize: 10, padding: '0 4px' }}
+                                                    disabled={pIdx === priorityIds.length - 1}
+                                                    title="Move priority down"
+                                                    onClick={() => movePriority(m.id, 1)}
+                                                  >
+                                                    ↓
+                                                  </button>
+                                                </>
+                                              )}
+                                              <select
+                                                className="select"
+                                                style={{ height: 21, fontSize: 9.5, padding: '0 4px', width: 'auto' }}
+                                                title="Assign this pool model directly to an auto-routing role"
+                                                value={currentRolePin}
+                                                onChange={(e) => {
+                                                  const chosen = e.target.value as '' | 'reasoning' | 'coder' | 'vision';
+                                                  setDraft((prev) => {
+                                                    if (!prev) return prev;
+                                                    const nextPins = { ...(prev.poolRolePins ?? {}) };
+                                                    if (nextPins.reasoning === m.id) delete nextPins.reasoning;
+                                                    if (nextPins.coder === m.id) delete nextPins.coder;
+                                                    if (nextPins.vision === m.id) delete nextPins.vision;
+                                                    if (chosen) nextPins[chosen] = m.id;
+                                                    return { ...prev, poolRolePins: nextPins };
+                                                  });
+                                                }}
+                                              >
+                                                <option value="">Auto</option>
+                                                <option value="reasoning">Plan</option>
+                                                <option value="coder">Code</option>
+                                                <option value="vision">Vision</option>
+                                              </select>
+                                            </>
+                                          ) : m.role === 'embed' ? (
+                                            <button
+                                              type="button"
+                                              className={`btn btn-sm ${isRag ? 'btn-primary' : ''}`}
+                                              style={{ height: 21, fontSize: 10, padding: '0 6px' }}
+                                              onClick={() =>
+                                                setDraft((prev) =>
+                                                  prev ? { ...prev, ragEmbeddingModel: isRag ? '' : m.id } : prev,
+                                                )
+                                              }
+                                            >
+                                              {isRag ? 'RAG ✓' : 'Use RAG'}
+                                            </button>
+                                          ) : (
+                                            <span className="badge">{m.role}</span>
+                                          )}
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                                {filteredRows.length === 0 && (
+                                  <tr>
+                                    <td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 14 }}>
+                                      No models match this filter.
+                                    </td>
+                                  </tr>
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
                         </div>
-                      </>
-                    )}
+                      );
+                    })()}
                     {fetchedModels.length > 0 && (
                       <select
                         className="select"

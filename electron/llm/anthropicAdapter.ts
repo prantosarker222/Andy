@@ -1,6 +1,7 @@
-import type { ModelProfile } from '../../shared/types';
+import type { ModelDiscoveredMeta, ModelProfile } from '../../shared/types';
 import { sanitizeApiKey } from '../storage/store';
 import {
+  extractRateLimitHeaders,
   LlmCompletionRequest,
   LlmMessage,
   LlmResponse,
@@ -117,6 +118,9 @@ export async function streamAnthropicCompletion(
     signal,
   });
 
+  const rl = extractRateLimitHeaders(res.headers);
+  if (rl) callbacks.onRateLimit?.(rl);
+
   if (!res.ok) {
     const errText = await res.text().catch(() => res.statusText);
     throw new Error(`Anthropic API error (${res.status}): ${errText}`);
@@ -202,7 +206,12 @@ const ANTHROPIC_FALLBACK_MODELS = [
 
 export async function listAnthropicModels(
   profile: ModelProfile,
-): Promise<{ ok: boolean; models: string[]; error?: string }> {
+): Promise<{
+  ok: boolean;
+  models: string[];
+  metadata?: Record<string, ModelDiscoveredMeta>;
+  error?: string;
+}> {
   const baseUrl = profile.baseUrl.replace(/\/+$/, '');
   try {
     const res = await fetch(`${baseUrl}/models`, {
@@ -214,9 +223,28 @@ export async function listAnthropicModels(
       const err = await res.text().catch(() => res.statusText);
       return { ok: false, models: [], error: `HTTP ${res.status}: ${err}` };
     }
-    const json = (await res.json()) as { data?: Array<{ id?: string }> };
-    const models = (json.data ?? []).map((m) => m.id).filter((id): id is string => Boolean(id));
-    return { ok: true, models: models.length > 0 ? models : ANTHROPIC_FALLBACK_MODELS };
+    const json = (await res.json()) as {
+      data?: Array<{ id?: string; display_name?: string; max_tokens?: number }>;
+    };
+    const ids: string[] = [];
+    const metadata: Record<string, ModelDiscoveredMeta> = {};
+    for (const m of json.data ?? []) {
+      const id = (m.id || '').trim();
+      if (!id) continue;
+      ids.push(id);
+      if (m.display_name || m.max_tokens) {
+        metadata[id] = {
+          displayName: m.display_name?.trim() || undefined,
+          outputLimit: typeof m.max_tokens === 'number' && m.max_tokens > 0 ? m.max_tokens : undefined,
+          metadataSource: 'api',
+        };
+      }
+    }
+    return {
+      ok: true,
+      models: ids.length > 0 ? ids : ANTHROPIC_FALLBACK_MODELS,
+      metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
+    };
   } catch (err) {
     return { ok: false, models: [], error: err instanceof Error ? err.message : String(err) };
   }

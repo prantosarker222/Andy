@@ -37,9 +37,54 @@ export interface LlmCompletionRequest {
   thinkingEffort?: ThinkingEffort;
 }
 
+export interface LlmRateLimitInfo {
+  rpm?: number;
+  tpm?: number;
+  remainingRequests?: number;
+  remainingTokens?: number;
+  retryAfterSec?: number;
+}
+
+export function extractRateLimitHeaders(headers: Headers): LlmRateLimitInfo | null {
+  const toNum = (v: string | null) => {
+    if (!v) return undefined;
+    const n = Number(v.trim());
+    return Number.isFinite(n) && n >= 0 ? Math.round(n) : undefined;
+  };
+  const rpm =
+    toNum(headers.get('x-ratelimit-limit-requests')) ??
+    toNum(headers.get('x-ratelimit-limit-requests-minute')) ??
+    toNum(headers.get('anthropic-ratelimit-requests-limit')) ??
+    toNum(headers.get('ratelimit-limit'));
+  const tpm =
+    toNum(headers.get('x-ratelimit-limit-tokens')) ??
+    toNum(headers.get('x-ratelimit-limit-tokens-minute')) ??
+    toNum(headers.get('anthropic-ratelimit-tokens-limit'));
+  const remainingRequests =
+    toNum(headers.get('x-ratelimit-remaining-requests')) ??
+    toNum(headers.get('x-ratelimit-remaining-requests-minute')) ??
+    toNum(headers.get('anthropic-ratelimit-requests-remaining'));
+  const remainingTokens =
+    toNum(headers.get('x-ratelimit-remaining-tokens')) ??
+    toNum(headers.get('x-ratelimit-remaining-tokens-minute')) ??
+    toNum(headers.get('anthropic-ratelimit-tokens-remaining'));
+  const retryAfterSec = toNum(headers.get('retry-after'));
+  if (
+    rpm === undefined &&
+    tpm === undefined &&
+    remainingRequests === undefined &&
+    remainingTokens === undefined &&
+    retryAfterSec === undefined
+  ) {
+    return null;
+  }
+  return { rpm, tpm, remainingRequests, remainingTokens, retryAfterSec };
+}
+
 export interface LlmStreamCallbacks {
   onTextDelta?: (delta: string) => void;
   onThinkingDelta?: (delta: string) => void;
+  onRateLimit?: (info: LlmRateLimitInfo) => void;
 }
 
 export interface LlmResponse {

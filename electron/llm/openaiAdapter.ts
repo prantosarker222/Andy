@@ -1,6 +1,7 @@
-import type { ModelProfile } from '../../shared/types';
+import type { ModelAccessTier, ModelDiscoveredMeta, ModelProfile } from '../../shared/types';
 import { sanitizeApiKey } from '../storage/store';
 import {
+  extractRateLimitHeaders,
   LlmCompletionRequest,
   LlmMessage,
   LlmResponse,
@@ -153,6 +154,9 @@ export async function streamOpenAiCompletion(
     signal,
   });
 
+  const rl = extractRateLimitHeaders(res.headers);
+  if (rl) callbacks.onRateLimit?.(rl);
+
   if (!res.ok) {
     const errText = await res.text().catch(() => res.statusText);
     if (res.status === 401) {
@@ -274,9 +278,90 @@ export async function streamOpenAiCompletion(
   return { text, thinking, toolCalls, finishReason };
 }
 
+interface RawOpenAiModelItem {
+  id?: string;
+  name?: string;
+  description?: string;
+  context_length?: number;
+  context_window?: number;
+  input_token_limit?: number;
+  output_token_limit?: number;
+  max_output_tokens?: number;
+  max_completion_tokens?: number;
+  top_provider?: {
+    context_length?: number;
+    max_completion_tokens?: number;
+  };
+  pricing?: {
+    prompt?: string | number;
+    completion?: string | number;
+  };
+}
+
+function parsePositiveNum(val: unknown): number | undefined {
+  const n = typeof val === 'number' ? val : typeof val === 'string' ? Number(val) : NaN;
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
+}
+
+function extractOpenAiModelMeta(item: RawOpenAiModelItem, baseUrl: string): ModelDiscoveredMeta | undefined {
+  const inputLimit =
+    parsePositiveNum(item.input_token_limit) ??
+    parsePositiveNum(item.context_length) ??
+    parsePositiveNum(item.context_window) ??
+    parsePositiveNum(item.top_provider?.context_length);
+  const outputLimit =
+    parsePositiveNum(item.output_token_limit) ??
+    parsePositiveNum(item.max_output_tokens) ??
+    parsePositiveNum(item.max_completion_tokens) ??
+    parsePositiveNum(item.top_provider?.max_completion_tokens);
+  const description = typeof item.description === 'string' && item.description.trim()
+    ? item.description.trim().slice(0, 220)
+    : undefined;
+  const displayName = typeof item.name === 'string' && item.name.trim()
+    ? item.name.trim().slice(0, 120)
+    : undefined;
+
+  let accessTier: ModelAccessTier | undefined;
+  let freeLimitHint: string | undefined;
+  if (/localhost|127\.0\.0\.1/i.test(baseUrl)) {
+    accessTier = 'local';
+    freeLimitHint = 'Local / Unlimited';
+  } else if (item.pricing && (item.pricing.prompt !== undefined || item.pricing.completion !== undefined)) {
+    const p = Number(item.pricing.prompt ?? 0);
+    const c = Number(item.pricing.completion ?? 0);
+    if (Number.isFinite(p) && Number.isFinite(c)) {
+      if (p === 0 && c === 0) {
+        accessTier = 'free';
+        freeLimitHint = 'Free tier ($0 pricing)';
+      } else if (p > 0 || c > 0) {
+        accessTier = 'paid';
+      }
+    }
+  }
+
+  if (!inputLimit && !outputLimit && !description && !displayName && !accessTier) {
+    return undefined;
+  }
+  return {
+    displayName,
+    description,
+    inputLimit,
+    outputLimit,
+    contextWindow: inputLimit,
+    accessTier,
+    freeLimitHint,
+    metadataSource: inputLimit || outputLimit || description || accessTier === 'free' || accessTier === 'paid' ? 'api' : 'estimated',
+  };
+}
+
 export async function listOpenAiModels(
   profile: ModelProfile,
-): Promise<{ ok: boolean; models: string[]; error?: string }> {
+): Promise<{
+  ok: boolean;
+  models: string[];
+  metadata?: Record<string, ModelDiscoveredMeta>;
+  error?: string;
+}> {
   const baseUrl = profile.baseUrl.replace(/\/+$/, '');
   try {
     const res = await fetch(`${baseUrl}/models`, {
@@ -287,10 +372,27 @@ export async function listOpenAiModels(
       const err = await res.text().catch(() => res.statusText);
       return { ok: false, models: [], error: `HTTP ${res.status}: ${err}` };
     }
-    const json = (await res.json()) as { data?: Array<{ id?: string }>; models?: Array<{ id?: string; name?: string }> };
-    const fromData = (json.data ?? []).map((m) => m.id).filter((id): id is string => Boolean(id));
-    const fromModels = (json.models ?? []).map((m) => m.id || m.name).filter((id): id is string => Boolean(id));
-    return { ok: true, models: Array.from(new Set([...fromData, ...fromModels])).sort() };
+    const json = (await res.json()) as {
+      data?: RawOpenAiModelItem[];
+      models?: RawOpenAiModelItem[];
+    };
+    const rawItems = [...(json.data ?? []), ...(json.models ?? [])];
+    const idSet = new Set<string>();
+    const metadata: Record<string, ModelDiscoveredMeta> = {};
+    for (const item of rawItems) {
+      const id = (item.id || item.name || '').trim();
+      if (!id) continue;
+      idSet.add(id);
+      const meta = extractOpenAiModelMeta(item, baseUrl);
+      if (meta && !metadata[id]) {
+        metadata[id] = meta;
+      }
+    }
+    return {
+      ok: true,
+      models: Array.from(idSet).sort(),
+      metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
+    };
   } catch (err) {
     return { ok: false, models: [], error: err instanceof Error ? err.message : String(err) };
   }
